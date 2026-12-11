@@ -1,0 +1,19 @@
+#include "pMailRsc.h"
+
+VERSION ID 1 "0.1"
+
+FORM ID MainForm AT (0 0 160 160)
+USABLE
+BEGIN
+  TITLE "pMail"
+END
+
+STRING ID 1000 "pMail"
+
+ICONFAMILY "../build/art/icon-large-1.bmp" "" "../build/art/icon-large-4.bmp" ""
+SMALLICONFAMILY "../build/art/icon-small-1.bmp" "" "../build/art/icon-small-4.bmp" ""
+
+APPLICATIONICONNAME ID 1000 "pMail"
+
+// Marks the app as wide screen aware on the Dana (WideTallApp.rcp in its SDK).
+HEX "wTap" ID 1000 0x00 0x00 0x00 0x01
