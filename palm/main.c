@@ -2,7 +2,7 @@
 #include <PalmOS.h>
 #include "pMailRsc.h"
 
-#define appCreator 'pMal'
+#define appCreator 'RMRF'
 
 /* Grows the form to the whole display, 560 x 160 on a Dana with the wTap resource. */
 static void FormFillScreen(FormPtr frm)
