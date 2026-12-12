@@ -1,6 +1,6 @@
 #include "pMailRsc.h"
 
-VERSION ID 1 "0.1"
+VERSION ID 1 "0.9"
 
 FORM ID MainForm AT (0 0 160 160)
 USABLE

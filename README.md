@@ -1,6 +1,6 @@
 # pMail
 
-A Gmail client for Palm OS, first for the AlphaSmart Dana. Milestone 4: first-run setup, settings, and the Inbox list and message view on the Dana's 560 x 160 screen, with more than one account, tested in Frond.
+A Gmail client for Palm OS, first for the AlphaSmart Dana. Version 0.9: read, write, reply, forward, archive and delete mail in the Inbox and your labels on the Dana's 560 x 160 screen, with more than one account and a cache for reading offline. Tested in Frond against fake servers; not yet run on a real Dana or against real Gmail.
 
 ## Needs
 
@@ -51,3 +51,11 @@ pMail reads its accounts from the "pMail Accounts" database, one record per acco
 - Message: From, Date, Subject and attachments with their sizes at the top, then the text. Up and Down scroll, Space or Fn with the arrows move a page, M loads the rest of a cut-off message, N and P show the next (older) and previous message, Escape or Backspace goes back to the list at the same row. Opening marks the message read, on the server too if connected.
 - The cache keeps the headers of the newest 200 messages and the last 50 opened bodies (each cut to the body size, 4 KB to start) within the cache size (300 KB to start), per account, in a "pMail Cache" database named by the address (core/pm_cache.h has the layout). The list and opened messages show from it without connecting, a sync fetches only what's new and refreshes flags, and a message not cached is fetched and kept. The first sync takes the newest 40 messages. On the host the same code keeps its records under `PM_STORE_DIR` (default build/host/store), and `make host-test` checks it.
 - Escape while it's fetching stops the fetch. Errors show on the header row in plain words; the details, with the server's own text, are in the "pMail Log" database.
+
+## Writing, archiving and labels
+
+- C on the list writes a new message, D opens the account's newest draft. In compose, Tab or Enter moves to the next field, Ctrl-S sends and Escape asks whether to keep a draft. A send that fails keeps a draft and shows why.
+- In a message, R replies, L replies to all and F forwards (attachments aren't forwarded).
+- E archives and # deletes (moves to Trash), on the list or in a message. With no connection the change waits in a queue and is sent the next time pMail connects; the list shows it at once.
+- G opens the label list: Inbox, then Gmail's own folders, then your labels. Enter opens one, which keeps its own cache. pMail opens the folder you last used.
+- pMail keeps the connection open between actions and reconnects by itself when it has dropped.

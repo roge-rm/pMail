@@ -443,6 +443,11 @@ make_room(pm_cache *c, unsigned long need)
 			err = drop_body(c, oldest_body(c));
 		} else if (c->dir.nh > 0) {
 			err = drop_hdr(c, (int)c->dir.nh - 1);
+			if (err == PM_OK && c->dir.nh == 0) {
+				/* Emptied: fetch its newest again from scratch next time. */
+				c->dir.highuid = 0;
+				c->dirty_dir = 1;
+			}
 		} else {
 			return PM_ERR_NOMEM;
 		}

@@ -2140,6 +2140,14 @@ test_store_full(void)
 	CHECK(pm_cache_folder(&c, "Work") == PM_OK);
 	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK && pm_cache_body_count(&c) < 5);
 	pm_posix_store_cap = 0;
+
+	/* Squeezed empty, the current folder is fetched again from scratch. */
+	CHECK(pm_cache_highuid(&c) != 0);
+	pm_cache_squeeze(&c, 100000000UL);
+	CHECK(pm_cache_count(&c) == 0 && pm_cache_highuid(&c) == 0);
+	pm_cache_close(&c);
+	CHECK(pm_cache_open(&c, "full", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK && pm_cache_highuid(&c) == 0);
 	pm_cache_close(&c);
 }
 
