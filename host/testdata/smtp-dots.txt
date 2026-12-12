@@ -1,0 +1,32 @@
+# Lines starting with a dot are doubled, after a soft break too.
+S: 220 smtp.example.com ESMTP ready
+C: EHLO [127.0.0.1]
+S: 250-smtp.example.com
+S: 250 AUTH PLAIN
+C: AUTH PLAIN AHRlc3QudXNlckBleGFtcGxlLmNvbQBhYmNkIGVmZ2ggaWprbCBtbm9w
+S: 235 2.7.0 Accepted
+C: MAIL FROM:<test.user@example.com>
+S: 250 OK
+C: RCPT TO:<alex@example.com>
+S: 250 OK
+C: DATA
+S: 354 Go ahead
+C: Date: Tue, 29 Feb 2028 23:59:59 +0000
+C: From: test.user@example.com
+C: To: alex@example.com
+C: Subject: Dots
+C: Message-ID: <*
+C: MIME-Version: 1.0
+C: Content-Type: text/plain; charset=ISO-8859-1
+C: Content-Transfer-Encoding: quoted-printable
+C:
+C: ..hidden
+C: ..
+C: ...two
+C: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=
+C: ..tail
+C: end.
+C: .
+S: 250 OK
+C: QUIT
+S: 221 Bye

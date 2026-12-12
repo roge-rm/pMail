@@ -13,10 +13,14 @@
  *   then, version 2 and later:
  *      UInt16  body cap in KB (2, 4, 8, 16)
  *      UInt16  cache size in KB (100, 300, 1000)
+ *   then, version 3 and later:
+ *      UInt16  SMTP port (465 for Gmail)
+ *      SMTP host, ending in a NUL
  * Anything past what a version knows is skipped, so later versions can add
- * more (SMTP host) at the end. A version 1 record has the defaults, 4 and
- * 300. An empty IMAP or helper host means the default, imap.gmail.com and
- * 192.168.250.1.
+ * more at the end. A version 1 record has the defaults, 4 and 300, and
+ * version 1 and 2 records smtp.gmail.com:465. An empty IMAP, SMTP or
+ * helper host means the default, imap.gmail.com, smtp.gmail.com and
+ * 192.168.250.1, and a port of 0 the default port.
  *
  * The password is never shown or logged; wipe a loaded account with
  * account_wipe when done with it.
@@ -30,11 +34,13 @@
 
 #define ACCOUNT_DB_NAME  "pMail Accounts"
 #define ACCOUNT_DB_TYPE  'acct'
-#define ACCOUNT_VERSION  2
+#define ACCOUNT_VERSION  3
 #define ACCOUNT_FIXED    8   /* bytes before the strings */
 
 #define ACCOUNT_IMAP_HOST  "imap.gmail.com"
 #define ACCOUNT_IMAP_PORT  993
+#define ACCOUNT_SMTP_HOST  "smtp.gmail.com"
+#define ACCOUNT_SMTP_PORT  465
 
 #define ACCOUNT_BODY_KB   4
 #define ACCOUNT_CACHE_KB  300
@@ -50,10 +56,12 @@ typedef struct {
 	UInt16 flags;
 	UInt16 body_kb;
 	UInt16 cache_kb;
+	UInt16 smtp_port;
 	char address[PM_IMAP_USER_MAX + 1];
 	char password[PM_IMAP_USER_MAX + 1];
 	char imap_host[PM_TLS_HOST_MAX];
 	char helper_host[PM_TLS_HOST_MAX];
+	char smtp_host[PM_TLS_HOST_MAX];
 } pm_account;
 
 /* Number of accounts, 0 if there's no database. */
@@ -67,7 +75,7 @@ void account_conn_cfg(const pm_account *a, pm_conn_cfg *cfg);
 
 void account_wipe(pm_account *a);
 
-/* A new account with the defaults: Pollen, Gmail, 4 KB bodies, 300 KB cache. */
+/* A new account with the defaults: Pollen, Gmail IMAP and SMTP, 4 KB bodies, 300 KB cache. */
 void account_defaults(pm_account *a);
 
 /*

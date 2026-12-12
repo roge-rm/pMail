@@ -1,0 +1,9 @@
+# A 4xx on MAIL FROM, and the server closing.
+S: 220 smtp.example.com ESMTP ready
+C: EHLO [127.0.0.1]
+S: 250-smtp.example.com
+S: 250 AUTH PLAIN
+C: AUTH PLAIN AHRlc3QudXNlckBleGFtcGxlLmNvbQBhYmNkIGVmZ2ggaWprbCBtbm9w
+S: 235 2.7.0 Accepted
+C: MAIL FROM:<test.user@example.com>
+S: 421 4.7.0 Try again later, closing connection.

@@ -1,0 +1,31 @@
+# A Latin-1 subject long enough for two encoded words, a name with an
+# accent, and a Latin-1 body with a tab at a line end.
+S: 220 smtp.example.com ESMTP ready
+C: EHLO [127.0.0.1]
+S: 250-smtp.example.com
+S: 250 AUTH PLAIN
+C: AUTH PLAIN AHRlc3QudXNlckBleGFtcGxlLmNvbQBhYmNkIGVmZ2ggaWprbCBtbm9w
+S: 235 2.7.0 Accepted
+C: MAIL FROM:<test.user@example.com>
+S: 250 OK
+C: RCPT TO:<renee@example.org>
+S: 250 OK
+C: DATA
+S: 354 Go ahead
+C: Date: Fri, 1 Jan 2027 01:30:00 +0530
+C: From: test.user@example.com
+C: To: =?ISO-8859-1?Q?Ren=E9e_Tremblay?= <renee@example.org>
+C: Subject: =?ISO-8859-1?Q?Re=3A_Caf=E9_f=FCr_Ren=E9e=2C_the_long_version_of_a_subj?=
+C:  =?ISO-8859-1?Q?ect_with_=E9_that_needs_more_than_one_encoded_word?=
+C: Message-ID: <*
+C: MIME-Version: 1.0
+C: Content-Type: text/plain; charset=ISO-8859-1
+C: Content-Transfer-Encoding: quoted-printable
+C:
+C: Bonjour Ren=E9e,
+C: =C7a co=FBte 5 $, d'accord?=09
+C: =A9 2026
+C: .
+S: 250 OK
+C: QUIT
+S: 221 Bye

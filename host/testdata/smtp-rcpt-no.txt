@@ -1,0 +1,16 @@
+# The second recipient is refused; the send stops there.
+S: 220 smtp.example.com ESMTP ready
+C: EHLO [127.0.0.1]
+S: 250-smtp.example.com at your service
+S: 250 AUTH=PLAIN
+C: AUTH PLAIN AHRlc3QudXNlckBleGFtcGxlLmNvbQBhYmNkIGVmZ2ggaWprbCBtbm9w
+S: 235 2.7.0 Accepted
+C: MAIL FROM:<test.user@example.com>
+S: 250 2.1.0 OK
+C: RCPT TO:<alex@example.com>
+S: 250 2.1.5 OK
+C: RCPT TO:<nobody@example.invalid>
+S: 550-5.1.1 The email account that you tried to reach does not exist. Please try
+S: 550 5.1.1 double-checking the recipient's email address
+C: QUIT
+S: 221 2.0.0 closing connection

@@ -1,0 +1,43 @@
+# A full send: multiline EHLO, AUTH PLAIN, two To and one Cc, a long line,
+# an equals sign and a trailing space. C: lines ending in * match up to it.
+S: 220 smtp.example.com ESMTP ready
+C: EHLO [127.0.0.1]
+S: 250-smtp.example.com at your service, [10.0.2.15]
+S: 250-SIZE 35882577
+S: 250-8BITMIME
+S: 250-AUTH LOGIN PLAIN XOAUTH2 PLAIN-CLIENTTOKEN OAUTHBEARER XOAUTH
+S: 250-ENHANCEDSTATUSCODES
+S: 250-PIPELINING
+S: 250 SMTPUTF8
+C: AUTH PLAIN AHRlc3QudXNlckBleGFtcGxlLmNvbQBhYmNkIGVmZ2ggaWprbCBtbm9w
+S: 235 2.7.0 Accepted
+C: MAIL FROM:<test.user@example.com>
+S: 250 2.1.0 OK
+C: RCPT TO:<alex@example.com>
+S: 250 2.1.5 OK
+C: RCPT TO:<carol@example.net>
+S: 250 2.1.5 OK
+C: RCPT TO:<dana@example.com>
+S: 250 2.1.5 OK
+C: DATA
+S: 354 Go ahead
+C: Date: Sat, 12 Dec 2026 10:54:55 -0500
+C: From: Test User <test.user@example.com>
+C: To: Alex Martin <alex@example.com>, carol@example.net
+C: Cc: "Lee, Dana" <dana@example.com>
+C: Subject: Lunch on Friday
+C: Message-ID: <*
+C: MIME-Version: 1.0
+C: Content-Type: text/plain; charset=ISO-8859-1
+C: Content-Transfer-Encoding: quoted-printable
+C:
+C: Hi Alex,
+C:
+C: Here is a long line of text that goes past seventy-six characters, so it ha=
+C: s to be broken with a soft line break.
+C: Price: 5 =3D 5=20
+C: Bye
+C: .
+S: 250 2.0.0 OK  1797090895 a1-20020a.0 - gsmtp
+C: QUIT
+S: 221 2.0.0 closing connection

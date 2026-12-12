@@ -88,9 +88,10 @@ CORE_H   = $(wildcard core/*.h)
 
 host: $(HB)/tlsprobe $(HB)/imapcat host-c89
 
-host-test: $(HB)/test_core $(HB)/test_imap
+host-test: $(HB)/test_core $(HB)/test_imap $(HB)/test_smtp
 	$(HB)/test_core
 	$(HB)/test_imap
+	$(HB)/test_smtp
 
 # core/ has to build with gcc 2.95 on the Palm, so check it as C89.
 host-c89:
@@ -120,6 +121,9 @@ $(HB)/imapcat: $(HB)/host/imapcat.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(HB)/li
 	$(HOST_CC) -o $@ $^
 
 $(HB)/test_imap: $(HB)/host/test_imap.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(HB)/libbearssl.a
+	$(HOST_CC) -o $@ $^
+
+$(HB)/test_smtp: $(HB)/host/test_smtp.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(HB)/libbearssl.a
 	$(HOST_CC) -o $@ $^
 
 $(HB)/test_core: $(HB)/host/test_core.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(HB)/libbearssl.a

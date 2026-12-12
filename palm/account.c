@@ -93,6 +93,14 @@ account_load(UInt16 index, pm_account *a)
 			if (p[0] >= 2 && pos + 4 <= size) {
 				a->body_kb = (UInt16)((p[pos] << 8) | p[pos + 1]);
 				a->cache_kb = (UInt16)((p[pos + 2] << 8) | p[pos + 3]);
+				pos += 4;
+				if (p[0] >= 3 && pos + 2 <= size) {
+					a->smtp_port = (UInt16)((p[pos] << 8) | p[pos + 1]);
+					pos += 2;
+					if (!take_str(p, size, &pos, a->smtp_host, sizeof a->smtp_host)) {
+						a->smtp_host[0] = 0;
+					}
+				}
 			}
 		}
 	}
@@ -107,6 +115,12 @@ account_load(UInt16 index, pm_account *a)
 	}
 	if (a->imap_port == 0) {
 		a->imap_port = ACCOUNT_IMAP_PORT;
+	}
+	if (a->smtp_host[0] == 0) {
+		StrCopy(a->smtp_host, ACCOUNT_SMTP_HOST);
+	}
+	if (a->smtp_port == 0) {
+		a->smtp_port = ACCOUNT_SMTP_PORT;
 	}
 	if (a->via != PM_VIA_DIRECT) {
 		a->via = PM_VIA_HELPER;
@@ -145,6 +159,8 @@ account_defaults(pm_account *a)
 	MemSet(a, sizeof *a, 0);
 	a->via = PM_VIA_HELPER;
 	a->imap_port = ACCOUNT_IMAP_PORT;
+	a->smtp_port = ACCOUNT_SMTP_PORT;
+	StrCopy(a->smtp_host, ACCOUNT_SMTP_HOST);
 	a->body_kb = ACCOUNT_BODY_KB;
 	a->cache_kb = ACCOUNT_CACHE_KB;
 }
@@ -173,7 +189,7 @@ account_save(UInt16 index, const pm_account *a)
 	str[1] = a->password;
 	str[2] = a->imap_host;
 	str[3] = a->helper_host;
-	size = ACCOUNT_FIXED + 4;
+	size = ACCOUNT_FIXED + 4 + 2 + StrLen(a->smtp_host) + 1;
 	for (i = 0; i < 4; i ++) {
 		size += StrLen(str[i]) + 1;
 	}
@@ -194,6 +210,10 @@ account_save(UInt16 index, const pm_account *a)
 	}
 	put16(rec + pos, a->body_kb);
 	put16(rec + pos + 2, a->cache_kb);
+	pos += 4;
+	put16(rec + pos, a->smtp_port);
+	pos += 2;
+	MemMove(rec + pos, a->smtp_host, (Int32)(StrLen(a->smtp_host) + 1));
 
 	err = errNone;
 	id = DmFindDatabase(0, ACCOUNT_DB_NAME);

@@ -1,0 +1,10 @@
+# Gmail's answer to a wrong app password, over two lines.
+S: 220 smtp.example.com ESMTP ready
+C: EHLO [127.0.0.1]
+S: 250-smtp.example.com at your service
+S: 250 AUTH LOGIN PLAIN
+C: AUTH PLAIN AHRlc3QudXNlckBleGFtcGxlLmNvbQBhYmNkIGVmZ2ggaWprbCBtbm9w
+S: 535-5.7.8 Username and Password not accepted. For more information, go to
+S: 535 5.7.8  https://support.google.com/mail/?p=BadCredentials x1-2.3 - gsmtp
+C: QUIT
+S: 221 2.0.0 closing connection

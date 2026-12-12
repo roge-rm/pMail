@@ -49,6 +49,14 @@
 #define PM_ERR_NOENT     -51  /* not in the cache */
 #define PM_ERR_CORRUPT   -52  /* cache contents not readable */
 
+/* SMTP and addresses (server text in pm_smtp.text, the address in pm_smtp.bad) */
+#define PM_ERR_SMTP_NO   -60  /* server refused with a 5xx */
+#define PM_ERR_SMTP_TEMP -61  /* server answered 4xx: try again later */
+#define PM_ERR_RCPT      -62  /* server refused a recipient */
+#define PM_ERR_NOAT      -63  /* an address has no @ */
+#define PM_ERR_ADDR      -64  /* an address can't be read */
+#define PM_ERR_NORCPT    -65  /* no one to send to */
+
 /* Short readable text for an error code. */
 const char *pm_err_text(int err);
 
