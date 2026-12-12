@@ -7,9 +7,21 @@
 #define MAILVIEW_H
 
 #include <PalmOS.h>
+#include "account.h"
 
-/* Starts it if there is an account; false if there's none. */
-Boolean mail_start(void);
+/* Starts it on account index first (the first if it's not there); false if there are no accounts. */
+Boolean mail_start(UInt16 first);
+
+/* The account shown. */
+UInt16 mail_account(void);
+
+/*
+ * Connect, greeting, LOGIN and logout with the account, for setup. note
+ * gets progress lines. PM_OK, or the error; server gets the server's own
+ * words for a refusal (max bytes). Escape stops it (PM_ERR_CANCEL).
+ */
+int mail_test_login(const pm_account *a, void (*note)(const char *),
+	char *server, UInt16 max);
 
 /* True once mail_start has taken over the screen. */
 Boolean mail_active(void);

@@ -1,6 +1,6 @@
 # Code sections for the 68k build (tools/palmseg.py). Each is a code
 # resource and has to stay under 32 KB. Files not listed go in the
-# first one with the app: main, plat_palm, libc, bench, core/ and libgcc.
+# first one with the app: main, plat_palm, libc, core/ and libgcc.
 
 ec:   ec_p256_m15 ec_c25519_m15 ec_all_m15 ec_secp256r1 ec_secp384r1 ec_secp521r1
 
@@ -20,4 +20,4 @@ sym:  chacha20_ct poly1305_ctmul32 poly1305_ctmul poly1305_i15 ghash_ctmul32
 
 imap: pm_imap pm_mime pm_cache
 
-ui:   mailview applog account
+ui:   mailview setup applog account

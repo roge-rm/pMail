@@ -63,6 +63,8 @@ account_load(UInt16 index, pm_account *a)
 	Err err;
 
 	MemSet(a, sizeof *a, 0);
+	a->body_kb = ACCOUNT_BODY_KB;
+	a->cache_kb = ACCOUNT_CACHE_KB;
 	db = open_db();
 	if (db == NULL) {
 		return dmErrCantFind;
@@ -76,7 +78,7 @@ account_load(UInt16 index, pm_account *a)
 	p = (const UInt8 *)MemHandleLock(h);
 	size = MemHandleSize(h);
 	err = dmErrCorruptDatabase;
-	if (size >= ACCOUNT_FIXED && p[0] == ACCOUNT_VERSION) {
+	if (size >= ACCOUNT_FIXED && p[0] >= 1 && p[0] <= ACCOUNT_VERSION) {
 		a->via = p[1];
 		a->imap_port = (UInt16)((p[2] << 8) | p[3]);
 		a->helper_port = (UInt16)((p[4] << 8) | p[5]);
@@ -88,6 +90,10 @@ account_load(UInt16 index, pm_account *a)
 			&& take_str(p, size, &pos, a->helper_host, sizeof a->helper_host))
 		{
 			err = errNone;
+			if (p[0] >= 2 && pos + 4 <= size) {
+				a->body_kb = (UInt16)((p[pos] << 8) | p[pos + 1]);
+				a->cache_kb = (UInt16)((p[pos + 2] << 8) | p[pos + 3]);
+			}
 		}
 	}
 	MemHandleUnlock(h);
@@ -104,6 +110,12 @@ account_load(UInt16 index, pm_account *a)
 	}
 	if (a->via != PM_VIA_DIRECT) {
 		a->via = PM_VIA_HELPER;
+	}
+	if (a->body_kb < 1 || a->body_kb > 28) {
+		a->body_kb = ACCOUNT_BODY_KB;
+	}
+	if (a->cache_kb < 50) {
+		a->cache_kb = ACCOUNT_CACHE_KB;
 	}
 	return errNone;
 }
@@ -125,4 +137,147 @@ void
 account_wipe(pm_account *a)
 {
 	MemSet(a, sizeof *a, 0);
+}
+
+void
+account_defaults(pm_account *a)
+{
+	MemSet(a, sizeof *a, 0);
+	a->via = PM_VIA_HELPER;
+	a->imap_port = ACCOUNT_IMAP_PORT;
+	a->body_kb = ACCOUNT_BODY_KB;
+	a->cache_kb = ACCOUNT_CACHE_KB;
+}
+
+static void
+put16(UInt8 *p, UInt16 v)
+{
+	p[0] = (UInt8)(v >> 8);
+	p[1] = (UInt8)v;
+}
+
+Err
+account_save(UInt16 index, const pm_account *a)
+{
+	DmOpenRef db;
+	LocalID id;
+	MemHandle h;
+	UInt8 *rec;
+	UInt32 size, pos;
+	UInt16 n;
+	Err err;
+	const char *str[4];
+	int i;
+
+	str[0] = a->address;
+	str[1] = a->password;
+	str[2] = a->imap_host;
+	str[3] = a->helper_host;
+	size = ACCOUNT_FIXED + 4;
+	for (i = 0; i < 4; i ++) {
+		size += StrLen(str[i]) + 1;
+	}
+	rec = (UInt8 *)MemPtrNew(size);
+	if (rec == NULL) {
+		return memErrNotEnoughSpace;
+	}
+	rec[0] = ACCOUNT_VERSION;
+	rec[1] = a->via;
+	put16(rec + 2, a->imap_port);
+	put16(rec + 4, a->helper_port);
+	put16(rec + 6, a->flags);
+	pos = ACCOUNT_FIXED;
+	for (i = 0; i < 4; i ++) {
+		n = (UInt16)(StrLen(str[i]) + 1);
+		MemMove(rec + pos, str[i], n);
+		pos += n;
+	}
+	put16(rec + pos, a->body_kb);
+	put16(rec + pos + 2, a->cache_kb);
+
+	err = errNone;
+	id = DmFindDatabase(0, ACCOUNT_DB_NAME);
+	if (id == 0) {
+		err = DmCreateDatabase(0, ACCOUNT_DB_NAME, 'RMRF', ACCOUNT_DB_TYPE, false);
+		if (err == errNone) {
+			id = DmFindDatabase(0, ACCOUNT_DB_NAME);
+		}
+	}
+	db = id != 0 ? DmOpenDatabase(0, id, dmModeReadWrite) : NULL;
+	if (db == NULL) {
+		if (err == errNone) {
+			err = DmGetLastErr();
+		}
+		if (err == errNone) {
+			err = dmErrCantFind;
+		}
+	} else {
+		if (index < DmNumRecords(db)) {
+			/* Replace in place: drop the old record, insert the new one there. */
+			DmRemoveRecord(db, index);
+			n = index;
+		} else {
+			n = dmMaxRecordIndex;
+		}
+		h = DmNewRecord(db, &n, size);
+		if (h == NULL) {
+			err = DmGetLastErr();
+			if (err == errNone) {
+				err = memErrNotEnoughSpace;
+			}
+		} else {
+			err = DmWrite(MemHandleLock(h), 0, rec, size);
+			MemHandleUnlock(h);
+			DmReleaseRecord(db, n, true);
+		}
+		DmCloseDatabase(db);
+	}
+	MemSet(rec, size, 0);   /* the password */
+	MemPtrFree(rec);
+	return err;
+}
+
+Err
+account_delete(UInt16 index)
+{
+	DmOpenRef db;
+	LocalID id;
+	Err err;
+
+	id = DmFindDatabase(0, ACCOUNT_DB_NAME);
+	db = id != 0 ? DmOpenDatabase(0, id, dmModeReadWrite) : NULL;
+	if (db == NULL) {
+		return dmErrCantFind;
+	}
+	err = DmRemoveRecord(db, index);
+	DmCloseDatabase(db);
+	return err;
+}
+
+void
+account_cache_name(const char *address, char *name)
+{
+	const char *p;
+	UInt32 hash;
+
+	/* FNV-1a of the lower-case address. */
+	hash = 2166136261UL;
+	for (p = address; *p != 0; p ++) {
+		hash = (hash ^ (UInt8)((*p >= 'A' && *p <= 'Z') ? *p + 32 : *p))
+			* 16777619UL;
+	}
+	StrPrintF(name, "pMail Cache %08lx", (unsigned long)hash);
+}
+
+void
+account_cache_delete(const char *address)
+{
+	char name[32];
+	LocalID id;
+
+	account_cache_name(address, name);
+	id = DmFindDatabase(0, name);
+	if (id != 0) {
+		DmDeleteDatabase(0, id);
+	}
 }

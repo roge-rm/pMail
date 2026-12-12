@@ -10,9 +10,13 @@
  *   6  UInt16  flags, 0 for now
  *   8  strings, each ending in a NUL, in this order: address (the IMAP
  *      user name), app password, IMAP host, helper host
- * Strings past these are skipped, so later versions can add more (SMTP
- * host, settings) at the end. An empty IMAP or helper host means the
- * default, imap.gmail.com and 192.168.250.1.
+ *   then, version 2 and later:
+ *      UInt16  body cap in KB (2, 4, 8, 16)
+ *      UInt16  cache size in KB (100, 300, 1000)
+ * Anything past what a version knows is skipped, so later versions can add
+ * more (SMTP host) at the end. A version 1 record has the defaults, 4 and
+ * 300. An empty IMAP or helper host means the default, imap.gmail.com and
+ * 192.168.250.1.
  *
  * The password is never shown or logged; wipe a loaded account with
  * account_wipe when done with it.
@@ -26,17 +30,26 @@
 
 #define ACCOUNT_DB_NAME  "pMail Accounts"
 #define ACCOUNT_DB_TYPE  'acct'
-#define ACCOUNT_VERSION  1
+#define ACCOUNT_VERSION  2
 #define ACCOUNT_FIXED    8   /* bytes before the strings */
 
 #define ACCOUNT_IMAP_HOST  "imap.gmail.com"
 #define ACCOUNT_IMAP_PORT  993
+
+#define ACCOUNT_BODY_KB   4
+#define ACCOUNT_CACHE_KB  300
+
+/* Bytes of body fetched first and kept, and the cache budget in bytes. */
+#define account_body_cap(a)      ((UInt32)(a)->body_kb * 1024UL)
+#define account_cache_budget(a)  ((UInt32)(a)->cache_kb * 1024UL)
 
 typedef struct {
 	UInt8 via;
 	UInt16 imap_port;
 	UInt16 helper_port;
 	UInt16 flags;
+	UInt16 body_kb;
+	UInt16 cache_kb;
 	char address[PM_IMAP_USER_MAX + 1];
 	char password[PM_IMAP_USER_MAX + 1];
 	char imap_host[PM_TLS_HOST_MAX];
@@ -53,5 +66,22 @@ Err account_load(UInt16 index, pm_account *a);
 void account_conn_cfg(const pm_account *a, pm_conn_cfg *cfg);
 
 void account_wipe(pm_account *a);
+
+/* A new account with the defaults: Pollen, Gmail, 4 KB bodies, 300 KB cache. */
+void account_defaults(pm_account *a);
+
+/*
+ * Write account index (an existing one, or account_count() to add at the
+ * end), making the database if there is none.
+ */
+Err account_save(UInt16 index, const pm_account *a);
+
+Err account_delete(UInt16 index);
+
+/* Name of the address's cache database ("pMail Cache" and 8 hex digits). */
+void account_cache_name(const char *address, char *name);
+
+/* Delete the address's cache database. It must not be open. */
+void account_cache_delete(const char *address);
 
 #endif

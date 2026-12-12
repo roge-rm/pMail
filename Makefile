@@ -9,7 +9,7 @@ BUILD_TIME := $(shell date -u -d 'today 00:00' +%s)
 # int is 32 bits (-mnoshort) so BearSSL and core/ build as on the host.
 # PM_TLS_RSA_ONLY: RSA chains check in about a third of the time of
 # ECDSA ones on the VZ (see PLAN.md). PALM_DEFS adds test switches:
-# -DPM_PALM_TRACE (socket calls on screen), -DPM_PALM_BENCH.
+# -DPM_PALM_TRACE (socket calls on screen).
 # palm/libc stands in for libc headers; prc-tools' libc.a is 16-bit int.
 CFLAGS = -O2 -mnoshort -Wall -Wno-unknown-pragmas -nostdinc -Ipalm/libc -I$(GCCINC) \
          -I$(PALMOS) -I$(PALMOS)/Core -I$(PALMOS)/Core/System \

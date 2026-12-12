@@ -4,8 +4,8 @@
  * connecting, and the list syncs once at launch and on R.
  *
  * List: Up and Down move, Fn with them (or Page Up and Down) a page,
- * Enter or a tap opens, R syncs, A or Tab switches account. S is kept
- * for settings. Message: Up and Down scroll, Space and Fn with the arrows
+ * Enter or a tap opens, R syncs, A or Tab switches account, S opens
+ * settings (setup.c, which stops this and starts it again after). Message: Up and Down scroll, Space and Fn with the arrows
  * a page, M loads the rest of a cut-off body, N and P the next (older) and
  * previous message, Escape or Backspace goes back to the list. Escape
  * while a fetch is running stops it (and drops the connection; the next
@@ -20,6 +20,7 @@
 #include "account.h"
 #include "applog.h"
 #include "plat_palm.h"
+#include "setup.h"
 #include "pm_cache.h"
 #include "pm_imap.h"
 #include "pm_plat.h"
@@ -31,8 +32,6 @@
 #define MAILBOX      "INBOX"
 #define FOLDER_NAME  "Inbox"   /* as shown */
 #define PAGE_HDRS    40        /* headers fetched at a time, 168 bytes each */
-#define BODY_CAP     4096UL    /* first fetch of a body, bytes as sent; 4c makes it a setting */
-#define CACHE_BUDGET PM_CACHE_BUDGET   /* 4c makes it a setting too */
 #define TEXT_MAX     32000UL   /* decoded text kept for one message */
 #define LINES_MAX    2000
 
@@ -64,7 +63,7 @@
 
 enum { SCR_LOG, SCR_LIST, SCR_VIEW };
 enum { K_NONE, K_UP, K_DOWN, K_PGUP, K_PGDN, K_ENTER, K_BACK, K_MORE, K_RELOAD,
-	K_NEXT, K_PREV, K_ACCT };
+	K_NEXT, K_PREV, K_ACCT, K_SETUP };
 
 typedef struct {
 	pm_account acct;
@@ -209,6 +208,42 @@ progress(void *ctx, unsigned long bytes)
 
 /* Connection */
 
+/* The TLS state for the direct path. PM_OK, or what failed. */
+static int
+tls_alloc(void)
+{
+	int err;
+
+	tls = (pm_tls *)MemPtrNew(sizeof *tls);
+	rnd = (pm_rand *)MemPtrNew(sizeof *rnd);
+	tlsbuf = (unsigned char *)MemPtrNew(TLS_BUFSIZE);
+	if (tls == NULL || rnd == NULL || tlsbuf == NULL) {
+		return PM_ERR_NOMEM;
+	}
+	err = pm_rand_init(rnd);
+	return err;
+}
+
+static void
+tls_free(void)
+{
+	if (tlsbuf != NULL) {
+		MemSet(tlsbuf, TLS_BUFSIZE, 0);
+		MemPtrFree(tlsbuf);
+	}
+	if (rnd != NULL) {
+		MemSet(rnd, sizeof *rnd, 0);
+		MemPtrFree(rnd);
+	}
+	if (tls != NULL) {
+		MemSet(tls, sizeof *tls, 0);   /* holds the session keys */
+		MemPtrFree(tls);
+	}
+	tlsbuf = NULL;
+	rnd = NULL;
+	tls = NULL;
+}
+
 /* pm_conn's read, timed, to tell waiting on the network from the rest. */
 static long
 timed_read(void *ctx, void *buf, unsigned long len)
@@ -312,16 +347,9 @@ session_open(void)
 	im = &ms->im;
 	account_conn_cfg(&ms->acct, &cfg);
 	if (cfg.via == PM_VIA_DIRECT && tls == NULL) {
-		tls = (pm_tls *)MemPtrNew(sizeof *tls);
-		rnd = (pm_rand *)MemPtrNew(sizeof *rnd);
-		tlsbuf = (unsigned char *)MemPtrNew(TLS_BUFSIZE);
-		if (tls == NULL || rnd == NULL || tlsbuf == NULL) {
-			fail("Memory", PM_ERR_NOMEM);
-			return PM_ERR_NOMEM;
-		}
-		err = pm_rand_init(rnd);
+		err = tls_alloc();
 		if (err != PM_OK) {
-			fail("Random", err);
+			fail(err == PM_ERR_NOMEM ? "Memory" : "Random", err);
 			return err;
 		}
 	}
@@ -997,7 +1025,7 @@ open_msg(int i)
 	make_att();
 	if (ms->msg.text >= 0) {
 		pm_imap_body_init(&ms->body, &ms->msg, ms->msg.text);
-		if (fetch_body(BODY_CAP, "Body") != PM_OK) {
+		if (fetch_body(account_body_cap(&ms->acct), "Body") != PM_OK) {
 			back_to_list();
 			return;
 		}
@@ -1152,6 +1180,9 @@ map_key(EventPtr e)
 	case 'A':
 	case chrHorizontalTabulation:
 		return K_ACCT;
+	case 's':
+	case 'S':
+		return K_SETUP;
 	default:
 		return K_NONE;
 	}
@@ -1197,6 +1228,8 @@ mail_key(EventPtr e)
 			reload();
 		} else if (k == K_ACCT) {
 			switch_account();
+		} else if (k == K_SETUP) {
+			setup_settings();
 		}
 		break;
 	case SCR_VIEW:
@@ -1219,6 +1252,10 @@ mail_key(EventPtr e)
 		}
 		break;
 	default:
+		if (k == K_SETUP) {
+			setup_settings();
+			break;
+		}
 		if (!ready) {
 			break;
 		}
@@ -1280,8 +1317,6 @@ open_account(UInt16 idx)
 	/* Longest status line: address, three hosts' worth of text and ports. */
 	char s[96 + PM_IMAP_USER_MAX + 2 * PM_TLS_HOST_MAX + 40];
 	char name[32];
-	const char *p;
-	UInt32 hash;
 	Err err;
 	int perr;
 
@@ -1312,14 +1347,9 @@ open_account(UInt16 idx)
 	say_heap("at start");
 	ready = true;
 
-	/* FNV-1a of the lower-case address names the account's cache. */
-	hash = 2166136261UL;
-	for (p = ms->acct.address; *p != 0; p ++) {
-		hash = (hash ^ (UInt8)((*p >= 'A' && *p <= 'Z') ? *p + 32 : *p))
-			* 16777619UL;
-	}
-	StrPrintF(name, "pMail Cache %08lx", (unsigned long)hash);
-	perr = pm_cache_open(&ms->cache, name, CACHE_BUDGET, BODY_CAP);
+	account_cache_name(ms->acct.address, name);
+	perr = pm_cache_open(&ms->cache, name, account_cache_budget(&ms->acct),
+		account_body_cap(&ms->acct));
 	if (perr == PM_OK) {
 		perr = pm_cache_folder(&ms->cache, MAILBOX);
 	}
@@ -1346,8 +1376,14 @@ mail_active(void)
 	return active;
 }
 
+UInt16
+mail_account(void)
+{
+	return acct_idx;
+}
+
 Boolean
-mail_start(void)
+mail_start(UInt16 first)
 {
 	char s[100];
 	UInt16 count;
@@ -1355,6 +1391,9 @@ mail_start(void)
 	count = account_count();
 	if (count == 0) {
 		return false;
+	}
+	if (first >= count) {
+		first = 0;
 	}
 	active = true;
 	ready = false;
@@ -1383,7 +1422,7 @@ mail_start(void)
 		(unsigned long)(LINES_MAX * sizeof *lines));
 	say(s);
 
-	if (!open_account(0)) {
+	if (!open_account(first)) {
 		return true;
 	}
 	if (nhdr > 0) {
@@ -1417,23 +1456,95 @@ mail_stop(void)
 	if (lines != NULL) {
 		MemPtrFree(lines);
 	}
-	if (tlsbuf != NULL) {
-		MemSet(tlsbuf, TLS_BUFSIZE, 0);
-		MemPtrFree(tlsbuf);
-	}
-	if (rnd != NULL) {
-		MemSet(rnd, sizeof *rnd, 0);
-		MemPtrFree(rnd);
-	}
-	if (tls != NULL) {
-		MemSet(tls, sizeof *tls, 0);   /* holds the session keys */
-		MemPtrFree(tls);
-	}
+	tls_free();
 	text = NULL;
 	lines = NULL;
-	tlsbuf = NULL;
-	rnd = NULL;
-	tls = NULL;
 	applog_close();
 	active = false;
+}
+
+/* Login test */
+
+static Boolean test_esc;
+
+static int
+test_progress(void *ctx, unsigned long bytes)
+{
+	SysEventType e;
+
+	(void)ctx;
+	pm_palm_stir((UInt32)bytes);
+	if (!EvtKeyQueueEmpty() && EvtDequeueKeyEvent(&e, 1) == errNone
+		&& is_escape(e.data.keyDown.chr, e.data.keyDown.keyCode))
+	{
+		EvtDequeueKeyEvent(&e, 0);
+		test_esc = true;
+		return 1;
+	}
+	return 0;
+}
+
+int
+mail_test_login(const pm_account *a, void (*note)(const char *), char *server,
+	UInt16 max)
+{
+	struct { pm_conn conn; pm_imap im; } *t;
+	void (*old)(const char *);
+	pm_conn_cfg cfg;
+	pm_imap_io io;
+	Boolean opened;
+	int err;
+
+	server[0] = 0;
+	t = MemPtrNew(sizeof *t);
+	if (t == NULL) {
+		return PM_ERR_NOMEM;
+	}
+	MemSet(t, sizeof *t, 0);
+	old = pm_palm_status;
+	pm_palm_status = note;
+	err = PM_OK;
+	account_conn_cfg(a, &cfg);
+	if (cfg.via == PM_VIA_DIRECT && tls == NULL) {
+		err = tls_alloc();
+	}
+	if (err == PM_OK && pm_palm_net_open() != errNone) {
+		err = PM_ERR_CONNECT;
+	}
+	opened = false;
+	if (err == PM_OK) {
+		if (tls != NULL) {
+			pm_tls_init(tls, tlsbuf, TLS_BUFSIZE);
+		}
+		pm_conn_init(&t->conn, &cfg, tls, rnd);
+		err = pm_conn_open(&t->conn, a->imap_host[0] != 0 ? a->imap_host
+			: ACCOUNT_IMAP_HOST, a->imap_port != 0 ? a->imap_port
+			: ACCOUNT_IMAP_PORT, TIMEOUT_MS);
+		opened = err == PM_OK;
+	}
+	if (opened) {
+		pm_imap_io_conn(&io, &t->conn);
+		pm_imap_init(&t->im, &io);
+		t->im.progress = test_progress;
+		test_esc = false;
+		note("Logging in");
+		err = pm_imap_greeting(&t->im);
+		if (err == PM_OK) {
+			err = pm_imap_login(&t->im, a->address, a->password);
+		}
+		if (err == PM_OK) {
+			pm_imap_logout(&t->im);
+		} else if (t->im.text[0] != 0 && err != PM_ERR_CANCEL) {
+			StrNCopy(server, t->im.text, (Int16)(max - 1));
+			server[max - 1] = 0;
+		}
+		pm_conn_close(&t->conn);
+	}
+	pm_palm_status = old;
+	if (!active) {
+		tls_free();
+	}
+	MemSet(t, sizeof *t, 0);
+	MemPtrFree(t);
+	return err;
 }
