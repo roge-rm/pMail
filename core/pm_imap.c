@@ -26,6 +26,7 @@
 #define M_UIDHDRS 4
 #define M_FLAGS   5
 #define M_ENV     6
+#define M_LIST    7
 
 #define MAX_DEPTH 8
 
@@ -462,6 +463,12 @@ cap_word(pm_imap *im, const char *w)
 		im->caps |= PM_CAP_GMAIL;
 	} else if (pm_mime_ieq(w, "UIDPLUS")) {
 		im->caps |= PM_CAP_UIDPLUS;
+	} else if (pm_mime_ieq(w, "MOVE")) {
+		im->caps |= PM_CAP_MOVE;
+	} else if (pm_mime_ieq(w, "SPECIAL-USE")) {
+		im->caps |= PM_CAP_SPECIALUSE;
+	} else if (pm_mime_ieq(w, "LIST-EXTENDED")) {
+		im->caps |= PM_CAP_LISTEXT;
 	}
 }
 
@@ -1363,6 +1370,52 @@ fetch_items(pm_imap *im, unsigned long seq)
 	return PM_OK;
 }
 
+/*
+ * "* LIST (attributes) delimiter name" while pm_imap_specials asks: the
+ * first mailbox with \Trash and the first with \All are kept.
+ */
+static int
+list_line(pm_imap *im)
+{
+	char *dst;
+	int t, use;
+
+	use = 0;
+	t = next(im);
+	if (t != T_LP) {
+		return t < 0 ? t : t == T_EOL ? PM_OK : skip_line(im);
+	}
+	for (;;) {
+		t = next(im);
+		if (t < 0 || t == T_EOL) {
+			return t < 0 ? t : (im->err = PM_ERR_PROTO);
+		}
+		if (t == T_RP) {
+			break;
+		}
+		if (t == T_ATOM && pm_mime_ieq(im->tok, "\\Trash")) {
+			use = 1;
+		} else if (t == T_ATOM && pm_mime_ieq(im->tok, "\\All")) {
+			use = 2;
+		}
+	}
+	t = next(im);   /* the delimiter */
+	if (t < 0 || t == T_EOL) {
+		return t < 0 ? t : PM_OK;
+	}
+	t = next(im);
+	if (t < 0 || t == T_EOL) {
+		return t < 0 ? t : PM_OK;
+	}
+	if (use != 0 && (t == T_STR || t == T_ATOM) && im->toklen < PM_IMAP_BOX) {
+		dst = use == 1 ? im->trash : im->allmail;
+		if (dst[0] == 0) {
+			strcpy(dst, im->tok);
+		}
+	}
+	return skip_line(im);
+}
+
 /* "* ..." after the star. */
 static int
 untagged(pm_imap *im)
@@ -1406,6 +1459,9 @@ untagged(pm_imap *im)
 	if (pm_mime_ieq(im->tok, "CAPABILITY")) {
 		t = read_caps(im, '\n');
 		return t < 0 ? t : skip_line(im);
+	}
+	if (im->mode == M_LIST && pm_mime_ieq(im->tok, "LIST")) {
+		return list_line(im);
 	}
 	if (pm_mime_ieq(im->tok, "BYE")) {
 		im->bye = 1;
@@ -1620,6 +1676,9 @@ pm_imap_greeting(pm_imap *im)
 	t = next(im);
 	if (t < 0) {
 		return t;
+	}
+	if (im->mode == M_LIST && pm_mime_ieq(im->tok, "LIST")) {
+		return list_line(im);
 	}
 	if (pm_mime_ieq(im->tok, "BYE")) {
 		im->bye = 1;
@@ -2006,6 +2065,90 @@ pm_imap_seen(pm_imap *im, unsigned long uid)
 	cmd_num(im, uid);
 	cmd_add(im, " +FLAGS.SILENT (\\Seen)");
 	return command(im);
+}
+
+int
+pm_imap_specials(pm_imap *im)
+{
+	int err;
+
+	if (im->specials) {
+		return PM_OK;
+	}
+	im->trash[0] = 0;
+	im->allmail[0] = 0;
+	cmd_begin(im);
+	if ((im->caps & PM_CAP_SPECIALUSE) && (im->caps & PM_CAP_LISTEXT)) {
+		cmd_add(im, "LIST (SPECIAL-USE) \"\" \"*\"");
+	} else {
+		cmd_add(im, "LIST \"\" \"*\"");
+	}
+	im->mode = M_LIST;
+	err = command(im);
+	/* A refused LIST still leaves Gmail's names to try. */
+	if (err != PM_OK && err != PM_ERR_IMAP_NO && err != PM_ERR_IMAP_BAD) {
+		return err;
+	}
+	if (im->trash[0] == 0) {
+		strcpy(im->trash, "[Gmail]/Trash");
+	}
+	if (im->allmail[0] == 0) {
+		strcpy(im->allmail, "[Gmail]/All Mail");
+	}
+	im->specials = 1;
+	return PM_OK;
+}
+
+static void
+cmd_uid(pm_imap *im, const char *what, unsigned long uid)
+{
+	cmd_begin(im);
+	cmd_add(im, what);
+	cmd_num(im, uid);
+}
+
+int
+pm_imap_move(pm_imap *im, unsigned long uid, const char *mailbox)
+{
+	char q[2 * PM_IMAP_BOX + 4];
+	int err;
+
+	if (uid == 0 || !pm_imap_quote(mailbox, q, sizeof q)) {
+		return PM_ERR_PARAM;
+	}
+	cmd_uid(im, (im->caps & PM_CAP_MOVE) ? "UID MOVE " : "UID COPY ", uid);
+	cmd_add(im, " ");
+	cmd_add(im, q);
+	err = command(im);
+	if (err != PM_OK || (im->caps & PM_CAP_MOVE)) {
+		return err;
+	}
+	cmd_uid(im, "UID STORE ", uid);
+	cmd_add(im, " +FLAGS.SILENT (\\Deleted)");
+	err = command(im);
+	if (err != PM_OK || !(im->caps & PM_CAP_UIDPLUS)) {
+		return err;
+	}
+	cmd_uid(im, "UID EXPUNGE ", uid);
+	return command(im);
+}
+
+int
+pm_imap_trash(pm_imap *im, unsigned long uid)
+{
+	int err;
+
+	err = pm_imap_specials(im);
+	return err != PM_OK ? err : pm_imap_move(im, uid, im->trash);
+}
+
+int
+pm_imap_archive(pm_imap *im, unsigned long uid)
+{
+	int err;
+
+	err = pm_imap_specials(im);
+	return err != PM_OK ? err : pm_imap_move(im, uid, im->allmail);
 }
 
 int

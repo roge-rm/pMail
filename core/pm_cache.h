@@ -101,13 +101,22 @@ int pm_cache_hdr(pm_cache *c, int i, pm_imap_hdr *h);
 /* Set the flags kept for a header (the list shows them). PM_ERR_NOENT if not held. */
 int pm_cache_hdr_flags(pm_cache *c, unsigned long uid, unsigned char flags);
 
+/* Index of the header with this UID, -1 if it isn't held. */
+int pm_cache_hdr_find(const pm_cache *c, unsigned long uid);
+
+/*
+ * Drop a message from the current folder, header and body, as when it's
+ * deleted or archived. PM_ERR_NOENT if it isn't held.
+ */
+int pm_cache_drop(pm_cache *c, unsigned long uid);
+
 /* Does the folder have this body cached? */
 int pm_cache_has_body(const pm_cache *c, unsigned long uid);
 
 /*
  * Add headers, newest first (more than the highest UID seen; others are
- * skipped). Past PM_CACHE_HDRS the oldest go. Bodies and then older
- * headers go too if the budget needs it.
+ * skipped, and so are those marked \Deleted). Past PM_CACHE_HDRS the
+ * oldest go. Bodies and then older headers go too if the budget needs it.
  */
 int pm_cache_hdr_add(pm_cache *c, const pm_imap_hdr *h, int n);
 

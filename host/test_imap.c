@@ -13,6 +13,7 @@
 #include "pm_plat.h"
 #include "pm_imap.h"
 #include "pm_mime.h"
+#include "pm_queue.h"
 #include "pm_reply.h"
 #include "pm_smtp.h"
 
@@ -1264,6 +1265,155 @@ test_cache_sync(int chunk)
 	pm_cache_close(&c);
 }
 
+/* Delete and archive: MOVE with SPECIAL-USE names, COPY and EXPUNGE, and Gmail's names. */
+static void
+test_move(int chunk)
+{
+	pm_imap im;
+
+	if (fake_load(&fk, "move-gmail.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK((im.caps & PM_CAP_MOVE) && (im.caps & PM_CAP_SPECIALUSE)
+			&& (im.caps & PM_CAP_LISTEXT));
+		CHECK(pm_imap_select(&im, "INBOX") == PM_OK);
+		CHECK(pm_imap_trash(&im, 150) == PM_OK);
+		CHECK_STR(im.trash, "[Gmail]/Trash");
+		CHECK_STR(im.allmail, "[Gmail]/All Mail");
+		CHECK(pm_imap_archive(&im, 151) == PM_OK);
+		CHECK(im.exists == 28);
+		check_done(&fk, __LINE__);
+	}
+	if (fake_load(&fk, "move-copy.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(!(im.caps & PM_CAP_MOVE) && (im.caps & PM_CAP_UIDPLUS));
+		CHECK(pm_imap_select(&im, "INBOX") == PM_OK);
+		CHECK(pm_imap_trash(&im, 101) == PM_OK);
+		CHECK_STR(im.trash, "[Google Mail]/Papierkorb");
+		CHECK_STR(im.allmail, "[Google Mail]/Alle Nachrichten");
+		check_done(&fk, __LINE__);
+	}
+	if (fake_load(&fk, "move-nolist.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_select(&im, "INBOX") == PM_OK);
+		CHECK(pm_imap_archive(&im, 102) == PM_OK);
+		CHECK_STR(im.trash, "[Gmail]/Trash");
+		check_done(&fk, __LINE__);
+	}
+	CHECK(pm_imap_move(&im, 0, "x") == PM_ERR_PARAM);
+}
+
+/* Headers 100 to 105 in a fresh cache with UIDVALIDITY 7. */
+static void
+queue_cache(pm_cache *c)
+{
+	pm_imap_hdr h[6];
+	int i;
+
+	CHECK(pm_cache_open(c, "t5", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_clear(c) == PM_OK);
+	CHECK(pm_cache_folder(c, "INBOX") == PM_OK);
+	CHECK(pm_cache_check_validity(c, 7) == 1);
+	for (i = 0; i < 6; i ++) {
+		mk_hdr(&h[i], 105 - (unsigned long)i, 0);
+	}
+	CHECK(pm_cache_hdr_add(c, h, 6) == PM_OK);
+	CHECK(pm_cache_count(c) == 6);
+}
+
+/* The queue: kept in its store, shown in the cache, sent before a sync. */
+static void
+test_queue(int chunk)
+{
+	pm_queue q, q2;
+	pm_cache c;
+	pm_imap im;
+	pm_imap_hdr tmp[40], g;
+	int sent, nnew, i;
+
+	store_wipe();
+	queue_cache(&c);
+	CHECK(put_body(&c, 104, 40, 0) == PM_OK);
+	CHECK(pm_cache_drop(&c, 999) == PM_ERR_NOENT);
+
+	CHECK(pm_queue_open(&q, "q1") == PM_OK && q.n == 0);
+	CHECK(pm_queue_add(&q, PM_Q_SEEN, "INBOX", 7, 105) == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_TRASH, "INBOX", 7, 104) == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_ARCHIVE, "INBOX", 7, 103) == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_TRASH, "INBOX", 7, 102) == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_SEEN, "INBOX", 7, 100) == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_SEEN, "Work", 7, 101) == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_TRASH, "INBOX", 6, 99) == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_TRASH, "INBOX", 7, 104) == PM_OK);   /* kept once */
+	CHECK(pm_queue_add(&q, 9, "INBOX", 7, 1) == PM_ERR_PARAM);
+	CHECK(q.n == 7 && pm_queue_count(&q, "INBOX") == 6 && pm_queue_count(&q, NULL) == 7);
+
+	/* Read back from the store. */
+	CHECK(pm_queue_open(&q2, "q1") == PM_OK && q2.n == 7);
+	CHECK(q2.e[5].uid == 101 && q2.e[5].op == PM_Q_SEEN);
+	CHECK_STR(q2.e[5].folder, "Work");
+	CHECK(q2.e[6].uidvalidity == 6);
+
+	/* In the cache at once: 104, 103 and 102 gone (104's body too), 105 and 100 read. */
+	CHECK(pm_queue_apply(&q, &c, "INBOX") == PM_OK);
+	CHECK(pm_cache_count(&c) == 3 && pm_cache_body_count(&c) == 0);
+	CHECK(pm_cache_hdr(&c, 0, &g) == PM_OK && g.uid == 105 && g.flags == PM_IMAP_SEEN);
+	CHECK(pm_cache_hdr(&c, 1, &g) == PM_OK && g.uid == 101 && g.flags == 0);
+	CHECK(pm_cache_hdr(&c, 2, &g) == PM_OK && g.uid == 100 && g.flags == PM_IMAP_SEEN);
+	CHECK(pm_cache_hdr_find(&c, 101) == 1 && pm_cache_hdr_find(&c, 104) < 0);
+
+	/* Sent: 105 and 104 go through, 103 is gone, 102 and 100 are refused and stay. */
+	if (fake_load(&fk, "queue-send.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_select(&im, "INBOX") == PM_OK);
+		CHECK(pm_queue_send(&q, &im, "INBOX", 0, &sent) == PM_OK);
+		CHECK(sent == 2 && q.n == 3);
+		CHECK(q.e[0].uid == 102 && q.e[0].tries == 1);
+		CHECK(q.e[1].uid == 100 && q.e[1].tries == 1);
+		CHECK(q.e[2].uid == 101);
+		CHECK(pm_queue_open(&q2, "q1") == PM_OK && q2.n == 3 && q2.e[0].tries == 1);
+
+		/* A cache cleared before the sync gets 102 back from the server, and 100 unread. */
+		CHECK(pm_cache_clear(&c) == PM_OK && pm_cache_folder(&c, "INBOX") == PM_OK);
+		CHECK(pm_cache_sync(&c, &im, tmp, 40, &nnew) == PM_OK);
+		CHECK(nnew == 4 && pm_cache_hdr_find(&c, 102) >= 0);
+		check_done(&fk, __LINE__);
+		CHECK(pm_queue_apply(&q, &c, "INBOX") == PM_OK);
+		CHECK(pm_cache_count(&c) == 3 && pm_cache_hdr_find(&c, 102) < 0);
+		i = pm_cache_hdr_find(&c, 100);
+		CHECK(i >= 0 && pm_cache_hdr(&c, i, &g) == PM_OK && g.flags == PM_IMAP_SEEN);
+	}
+
+	/* Refused PM_QUEUE_TRIES times in all, it's given up. */
+	q.n = 1;
+	q.e[0].tries = PM_QUEUE_TRIES - 1;
+	if (fake_load(&fk, "queue-tries.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_select(&im, "INBOX") == PM_OK);
+		CHECK(pm_queue_send(&q, &im, "INBOX", 0, &sent) == PM_OK);
+		CHECK(sent == 0 && q.n == 0);
+		check_done(&fk, __LINE__);
+	}
+
+	/* A dropped connection keeps everything. */
+	CHECK(pm_queue_open(&q, "q2") == PM_OK && q.n == 0);
+	CHECK(pm_queue_add(&q, PM_Q_SEEN, "INBOX", 7, 102) == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_TRASH, "INBOX", 7, 101) == PM_OK);
+	if (fake_load(&fk, "queue-lost.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_select(&im, "INBOX") == PM_OK);
+		CHECK(pm_queue_send(&q, &im, "INBOX", 102, &sent) < 0);
+		CHECK(sent == 0 && q.n == 2);
+		CHECK(pm_queue_open(&q2, "q2") == PM_OK && q2.n == 2 && q2.e[0].tries == 0);
+	}
+	pm_cache_close(&c);
+}
+
 
 /* The reply fields kept with a body, and a body from before them. */
 static void
@@ -1497,8 +1647,11 @@ main(void)
 	test_reply();
 	for (chunk = 0; chunk <= 7; chunk += 7) {
 		test_cache_sync(chunk);
+		test_move(chunk);
+		test_queue(chunk);
 	}
-	printf("sizes: pm_cache %u, ", (unsigned)sizeof(pm_cache));
+	printf("sizes: pm_cache %u, pm_queue %u, ", (unsigned)sizeof(pm_cache),
+		(unsigned)sizeof(pm_queue));
 	printf("pm_imap %u, pm_imap_msg %u, pm_imap_body %u, pm_imap_hdr %u, pm_imap_env %u\n",
 		(unsigned)sizeof(pm_imap), (unsigned)sizeof(pm_imap_msg),
 		(unsigned)sizeof(pm_imap_body), (unsigned)sizeof(pm_imap_hdr),

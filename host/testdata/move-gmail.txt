@@ -1,0 +1,21 @@
+# Delete and archive on a server with MOVE and SPECIAL-USE, as Gmail. One LIST for both.
+S: * OK [CAPABILITY IMAP4rev1 UIDPLUS MOVE LIST-EXTENDED SPECIAL-USE] ready
+C: a1 SELECT "INBOX"
+S: * 30 EXISTS
+S: * OK [UIDVALIDITY 7] UIDs valid.
+S: * OK [UIDNEXT 200] Predicted next UID.
+S: a1 OK [READ-WRITE] INBOX selected.
+C: a2 LIST (SPECIAL-USE) "" "*"
+S: * LIST (\All \HasNoChildren) "/" "[Gmail]/All Mail"
+S: * LIST (\Drafts \HasNoChildren) "/" "[Gmail]/Drafts"
+S: * LIST (\HasNoChildren \Sent) "/" "[Gmail]/Sent Mail"
+S: * LIST (\HasNoChildren \Trash) "/" "[Gmail]/Trash"
+S: a2 OK Success
+C: a3 UID MOVE 150 "[Gmail]/Trash"
+S: * OK [COPYUID 3 150 9]
+S: * 12 EXPUNGE
+S: a3 OK Done
+C: a4 UID MOVE 151 "[Gmail]/All Mail"
+S: * OK [COPYUID 4 151 3301]
+S: * 12 EXPUNGE
+S: a4 OK Done

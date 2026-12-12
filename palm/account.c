@@ -277,19 +277,31 @@ account_delete(UInt16 index)
 	return err;
 }
 
-void
-account_cache_name(const char *address, char *name)
+/* FNV-1a of the lower-case address. */
+static UInt32
+address_hash(const char *address)
 {
 	const char *p;
 	UInt32 hash;
 
-	/* FNV-1a of the lower-case address. */
 	hash = 2166136261UL;
 	for (p = address; *p != 0; p ++) {
 		hash = (hash ^ (UInt8)((*p >= 'A' && *p <= 'Z') ? *p + 32 : *p))
 			* 16777619UL;
 	}
-	StrPrintF(name, "pMail Cache %08lx", (unsigned long)hash);
+	return hash;
+}
+
+void
+account_cache_name(const char *address, char *name)
+{
+	StrPrintF(name, "pMail Cache %08lx", (unsigned long)address_hash(address));
+}
+
+void
+account_queue_name(const char *address, char *name)
+{
+	StrPrintF(name, "pMail Queue %08lx", (unsigned long)address_hash(address));
 }
 
 void
@@ -299,6 +311,11 @@ account_cache_delete(const char *address)
 	LocalID id;
 
 	account_cache_name(address, name);
+	id = DmFindDatabase(0, name);
+	if (id != 0) {
+		DmDeleteDatabase(0, id);
+	}
+	account_queue_name(address, name);
 	id = DmFindDatabase(0, name);
 	if (id != 0) {
 		DmDeleteDatabase(0, id);

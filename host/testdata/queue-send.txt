@@ -1,0 +1,55 @@
+# Sending the queue: \Seen, a delete, an archive of a message that's gone (dropped),
+# a delete and a \Seen refused while the message is there (kept). Then a sync from
+# an emptied cache, which brings 102 back until the queue is applied again.
+S: * OK [CAPABILITY IMAP4rev1 UIDPLUS MOVE LIST-EXTENDED SPECIAL-USE] ready
+C: a1 SELECT "INBOX"
+S: * 5 EXISTS
+S: * OK [UIDVALIDITY 7] UIDs valid.
+S: * OK [UIDNEXT 106] Predicted next UID.
+S: a1 OK [READ-WRITE] INBOX selected.
+C: a2 UID STORE 105 +FLAGS.SILENT (\Seen)
+S: a2 OK Success
+C: a3 LIST (SPECIAL-USE) "" "*"
+S: * LIST (\All \HasNoChildren) "/" "[Gmail]/All Mail"
+S: * LIST (\HasNoChildren \Trash) "/" "[Gmail]/Trash"
+S: a3 OK Success
+C: a4 UID MOVE 104 "[Gmail]/Trash"
+S: * OK [COPYUID 3 104 9]
+S: * 4 EXPUNGE
+S: a4 OK Done
+C: a5 UID MOVE 103 "[Gmail]/All Mail"
+S: a5 NO No such message
+C: a6 UID FETCH 103:103 (FLAGS)
+S: a6 OK Success
+C: a7 UID MOVE 102 "[Gmail]/Trash"
+S: a7 NO [UNAVAILABLE] Try again later
+C: a8 UID FETCH 102:102 (FLAGS)
+S: * 3 FETCH (UID 102 FLAGS ())
+S: a8 OK Success
+C: a9 UID STORE 100 +FLAGS.SILENT (\Seen)
+S: a9 BAD Not now
+C: a10 UID FETCH 100:100 (FLAGS)
+S: * 1 FETCH (UID 100 FLAGS ())
+S: a10 OK Success
+C: a11 FETCH 1:4 (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])
+S: * 1 FETCH (UID 100 FLAGS () RFC822.SIZE 500 BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {*}
+| From: one@example.com
+| Subject: One
+|
+S: )
+S: * 2 FETCH (UID 101 FLAGS () RFC822.SIZE 500 BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {*}
+| From: two@example.com
+| Subject: Two
+|
+S: )
+S: * 3 FETCH (UID 102 FLAGS () RFC822.SIZE 500 BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {*}
+| From: three@example.com
+| Subject: Three
+|
+S: )
+S: * 4 FETCH (UID 105 FLAGS (\Seen) RFC822.SIZE 500 BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {*}
+| From: five@example.com
+| Subject: Five
+|
+S: )
+S: a11 OK Success

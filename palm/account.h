@@ -89,7 +89,10 @@ Err account_delete(UInt16 index);
 /* Name of the address's cache database ("pMail Cache" and 8 hex digits). */
 void account_cache_name(const char *address, char *name);
 
-/* Delete the address's cache database. It must not be open. */
+/* Name of the address's queue of changes for the server ("pMail Queue" and the same digits). */
+void account_queue_name(const char *address, char *name);
+
+/* Delete the address's cache and queue databases. They must not be open. */
 void account_cache_delete(const char *address);
 
 #endif

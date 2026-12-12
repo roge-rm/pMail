@@ -31,6 +31,7 @@ void pm_imap_io_conn(pm_imap_io *io, pm_conn *c);
 #define PM_IMAP_TEXT   120   /* server text kept for messages */
 #define PM_IMAP_CODE   24
 #define PM_IMAP_USER_MAX 100 /* longest user name or password */
+#define PM_IMAP_BOX    48    /* mailbox names kept, longer ones skipped */
 
 /* Capabilities seen */
 #define PM_CAP_IMAP4REV1  0x01UL
@@ -40,6 +41,9 @@ void pm_imap_io_conn(pm_imap_io *io, pm_conn *c);
 #define PM_CAP_IDLE       0x10UL
 #define PM_CAP_GMAIL      0x20UL   /* X-GM-EXT-1 */
 #define PM_CAP_UIDPLUS    0x40UL
+#define PM_CAP_MOVE       0x100UL
+#define PM_CAP_SPECIALUSE 0x200UL
+#define PM_CAP_LISTEXT    0x400UL  /* LIST-EXTENDED */
 #define PM_CAP_KNOWN      0x80000000UL
 
 /* One list entry, fields cut to fit. */
@@ -171,6 +175,10 @@ typedef struct {
 	int stopped;
 	unsigned long over;            /* entries past the room given */
 	pm_imap_hdr oh;                /* the entry being read past it */
+	/* Trash and All Mail, once pm_imap_specials has run */
+	int specials;
+	char trash[PM_IMAP_BOX];
+	char allmail[PM_IMAP_BOX];
 	pm_hdrscan hs;
 	pm_envscan es;
 	/*
@@ -246,6 +254,27 @@ int pm_imap_body_fetch(pm_imap *im, pm_imap_body *b, unsigned long cap,
 
 /* Set \Seen on a message (UID STORE), as opening it should. */
 int pm_imap_seen(pm_imap *im, unsigned long uid);
+
+/*
+ * Find the Trash and All Mail mailboxes by their SPECIAL-USE attributes
+ * (\Trash, \All) with one LIST, into im->trash and im->allmail. LIST
+ * (SPECIAL-USE) when the server has LIST-EXTENDED and SPECIAL-USE, else a
+ * plain LIST of everything. One not found gets Gmail's name, [Gmail]/Trash
+ * or [Gmail]/All Mail. Runs once a session; later calls return at once.
+ */
+int pm_imap_specials(pm_imap *im);
+
+/*
+ * Move a message from the selected mailbox to another: UID MOVE if the
+ * server has MOVE, else UID COPY, \Deleted and UID EXPUNGE (only with
+ * UIDPLUS; without it the message is left marked \Deleted). Servers answer
+ * OK for a UID that's gone.
+ */
+int pm_imap_move(pm_imap *im, unsigned long uid, const char *mailbox);
+
+/* Delete (move to Trash) and archive (move to All Mail, out of the Inbox). */
+int pm_imap_trash(pm_imap *im, unsigned long uid);
+int pm_imap_archive(pm_imap *im, unsigned long uid);
 
 int pm_imap_logout(pm_imap *im);
 

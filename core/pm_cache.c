@@ -597,6 +597,44 @@ pm_cache_hdr_flags(pm_cache *c, unsigned long uid, unsigned char flags)
 
 static int body_find(const pm_cache *c, unsigned long uid);
 
+int
+pm_cache_hdr_find(const pm_cache *c, unsigned long uid)
+{
+	unsigned long i;
+
+	for (i = 0; c->cur >= 0 && i < c->dir.nh; i ++) {
+		if (c->dir.hdr[i].uid == uid) {
+			return (int)i;
+		}
+	}
+	return -1;
+}
+
+int
+pm_cache_drop(pm_cache *c, unsigned long uid)
+{
+	int i, bi, err;
+
+	i = pm_cache_hdr_find(c, uid);
+	if (i < 0) {
+		return PM_ERR_NOENT;
+	}
+	err = PM_OK;
+	bi = body_find(c, uid);
+	if (bi >= 0) {
+		err = drop_body(c, bi);
+	}
+	if (err == PM_OK) {
+		err = drop_hdr(c, i);
+	}
+	if (err == PM_OK) {
+		err = commit(c);
+	} else {
+		commit(c);
+	}
+	return err;
+}
+
 static int
 hdrs_add(pm_cache *c, const pm_imap_hdr *h, int n)
 {
@@ -607,6 +645,12 @@ hdrs_add(pm_cache *c, const pm_imap_hdr *h, int n)
 	/* Oldest of the new ones first, each going in at the front. */
 	for (i = n - 1; i >= 0; i --) {
 		if (h[i].uid <= c->dir.highuid) {
+			continue;
+		}
+		if (h[i].flags & PM_IMAP_DELETED) {
+			/* Moved away by a client without UIDPLUS, waiting for an expunge. */
+			c->dir.highuid = h[i].uid;
+			c->dirty_dir = 1;
 			continue;
 		}
 		len = hdr_pack(&h[i], b);

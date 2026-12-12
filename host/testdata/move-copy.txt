@@ -1,0 +1,20 @@
+# No MOVE and no SPECIAL-USE: a plain LIST (localised names, a second \Trash ignored), then COPY, STORE and UID EXPUNGE.
+S: * OK [CAPABILITY IMAP4rev1 UIDPLUS] ready
+C: a1 SELECT "INBOX"
+S: * 3 EXISTS
+S: * OK [UIDVALIDITY 7] UIDs valid.
+S: a1 OK [READ-WRITE] INBOX selected.
+C: a2 LIST "" "*"
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * LIST (\HasChildren \Noselect) "/" "[Google Mail]"
+S: * LIST (\HasNoChildren \All) "/" "[Google Mail]/Alle Nachrichten"
+S: * LIST (\HasNoChildren \Trash) "/" "[Google Mail]/Papierkorb"
+S: * LIST (\HasNoChildren \Trash) "/" "Other/Trash"
+S: a2 OK Success
+C: a3 UID COPY 101 "[Google Mail]/Papierkorb"
+S: a3 OK [COPYUID 3 101 9] Done
+C: a4 UID STORE 101 +FLAGS.SILENT (\Deleted)
+S: a4 OK Done
+C: a5 UID EXPUNGE 101
+S: * 1 EXPUNGE
+S: a5 OK Done

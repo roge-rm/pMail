@@ -5,12 +5,18 @@
  *
  * List: Up and Down move, Fn with them (or Page Up and Down) a page,
  * Enter or a tap opens, R syncs, A or Tab switches account, S opens
- * settings (setup.c, which stops this and starts it again after). Message: Up and Down scroll, Space and Fn with the arrows
- * a page, M loads the rest of a cut-off body, N and P the next (older) and
- * previous message, R replies, L replies to all, F forwards (compose.c),
- * Escape or Backspace goes back to the list. Escape
+ * settings (setup.c, which stops this and starts it again after). Message:
+ * Up and Down scroll, Space and Fn with the arrows a page, M loads the
+ * rest of a cut-off body, N and P the next (older) and previous message,
+ * R replies, L replies to all, F forwards (compose.c), Escape or Backspace
+ * goes back to the list. On both, E archives and # (or Delete) deletes,
+ * as in Gmail; the view then shows the next message. Escape
  * while a fetch is running stops it (and drops the connection; the next
  * action reconnects).
+ *
+ * Archive, delete and \Seen go through the account's queue (core/pm_queue):
+ * the cache changes at once, and they're sent at once if connected, else
+ * when a connection is next opened, before the sync.
  *
  * Errors show on the header row, in the cache's and pm_err's words; the
  * details go to the "pMail Log" database. With no list yet they show on a
@@ -26,6 +32,7 @@
 #include "pm_cache.h"
 #include "pm_imap.h"
 #include "pm_plat.h"
+#include "pm_queue.h"
 #include "pm_reply.h"
 
 #define TIMEOUT_MS   30000UL
@@ -66,13 +73,15 @@
 
 enum { SCR_LOG, SCR_LIST, SCR_VIEW };
 enum { K_NONE, K_UP, K_DOWN, K_PGUP, K_PGDN, K_ENTER, K_BACK, K_MORE, K_RELOAD,
-	K_NEXT, K_PREV, K_ACCT, K_SETUP, K_COMPOSE, K_DRAFT, K_REPLYALL, K_FORWARD };
+	K_NEXT, K_PREV, K_ACCT, K_SETUP, K_COMPOSE, K_DRAFT, K_REPLYALL, K_FORWARD,
+	K_ARCHIVE, K_DELETE };
 
 typedef struct {
 	pm_account acct;
 	pm_conn conn;
 	pm_imap im;
 	pm_cache cache;
+	pm_queue queue;                 /* changes waiting for the server */
 	pm_imap_hdr hdr[PAGE_HDRS];     /* scratch for a sync */
 	pm_imap_hdr rowh, curh;         /* a list row, the open message */
 	pm_imap_msg msg;
@@ -336,7 +345,36 @@ say_took(const char *what, UInt32 t0, const char *more)
 	say(s);
 }
 
-/* Connect, greeting, login, select. PM_OK, or the error shown. */
+/*
+ * Sends what's waiting in the queue (only uid's if not 0) on the open
+ * session and logs it. A connection that failed is left to the caller,
+ * with im.err set; a failed write of the queue only means it's sent again.
+ */
+static int
+queue_send(unsigned long uid, int *sent)
+{
+	char s[80], a[16];
+	UInt32 t0;
+	int err;
+
+	*sent = 0;
+	if (!online || pm_queue_count(&ms->queue, MAILBOX) == 0) {
+		return PM_OK;
+	}
+	prog_what = "Changes";
+	t0 = pm_plat_msec();
+	err = pm_queue_send(&ms->queue, &ms->im, MAILBOX, uid, sent);
+	fmt_ms(a, pm_plat_msec() - t0);
+	StrPrintF(s, "Changes %s s: %ld sent, %ld waiting", a, (long)*sent,
+		(long)pm_queue_count(&ms->queue, MAILBOX));
+	if (err != PM_OK) {
+		StrPrintF(s + StrLen(s), ", %s (%ld)", pm_err_text(err), (long)err);
+	}
+	say(s);
+	return err == PM_ERR_STORE ? PM_OK : err;
+}
+
+/* Connect, greeting, login, select, then the queue. PM_OK, or the error shown. */
 static int
 session_open(void)
 {
@@ -346,7 +384,7 @@ session_open(void)
 	char s[120], a[16], b[16];
 	UInt32 t0;
 	Err nerr;
-	int err;
+	int err, n;
 
 	im = &ms->im;
 	account_conn_cfg(&ms->acct, &cfg);
@@ -428,6 +466,12 @@ session_open(void)
 	}
 	StrPrintF(s, ": %lu messages, uidnext %lu", im->exists, im->uidnext);
 	say_took("Select " MAILBOX, t0, s);
+
+	err = queue_send(0, &n);
+	if (err != PM_OK) {
+		fail("Changes", err);
+		return err;
+	}
 	return PM_OK;
 }
 
@@ -610,6 +654,11 @@ reload(void)
 		}
 		StrPrintF(s, ": %lu messages", ms->im.exists);
 		say_took("Select " MAILBOX, t0, s);
+		err = queue_send(0, &n);
+		if (err != PM_OK) {
+			fail("Changes", err);
+			return;
+		}
 	} else if (!ensure_online()) {
 		return;
 	}
@@ -622,6 +671,8 @@ reload(void)
 		fail("Sync", err);
 		return;
 	}
+	/* What's still queued stays out of the list (or read) whatever the server said. */
+	pm_queue_apply(&ms->queue, &ms->cache, MAILBOX);
 	exists = ms->im.exists;
 	nhdr = pm_cache_count(&ms->cache);
 	fmt_ms(a, pm_plat_msec() - t0);
@@ -972,29 +1023,27 @@ back_to_list(void)
 	applog("Showing list");
 }
 
-/* The open message is read: in the list now, and on the server if connected. */
+/* The open message is read: in the list now, and on the server now or when next connected. */
 static void
 mark_seen(void)
 {
 	char s[80];
-	int err;
+	int err, sent;
 
 	if (ms->curh.flags & PM_IMAP_SEEN) {
 		return;
 	}
 	ms->curh.flags |= PM_IMAP_SEEN;
 	pm_cache_hdr_flags(&ms->cache, ms->curh.uid, ms->curh.flags);
-	if (!online) {
-		return;   /* the next sync brings the server's flags; milestone 6 queues this */
-	}
-	prog_what = "Mark read";
-	err = pm_imap_seen(&ms->im, ms->curh.uid);
+	err = pm_queue_add(&ms->queue, PM_Q_SEEN, MAILBOX,
+		pm_cache_uidvalidity(&ms->cache), ms->curh.uid);
 	if (err != PM_OK) {
-		StrPrintF(s, "Mark read: %s (%ld)", pm_err_text(err), (long)err);
+		StrPrintF(s, "Mark read not kept: %s (%ld)", pm_err_text(err), (long)err);
 		say(s);
-		if (ms->im.err != PM_OK) {
-			session_close(false);
-		}
+		return;
+	}
+	if (online && queue_send(ms->curh.uid, &sent) != PM_OK && ms->im.err != PM_OK) {
+		session_close(false);
 	}
 }
 
@@ -1135,6 +1184,101 @@ view_step(int by)
 		return;
 	}
 	open_msg(to);
+}
+
+/* Archive and delete */
+
+/*
+ * Deletes (moves to Trash) or archives message uid: out of the cache and
+ * the list at once, through the queue, sent now if connected. False if it
+ * couldn't be queued, which the header row says.
+ */
+static Boolean
+remove_msg(int op, unsigned long uid)
+{
+	char s[80];
+	const char *what;
+	int err, sent, waiting;
+
+	what = op == PM_Q_TRASH ? "Deleted" : "Archived";
+	err = pm_queue_add(&ms->queue, op, MAILBOX, pm_cache_uidvalidity(&ms->cache), uid);
+	if (err != PM_OK) {
+		StrPrintF(s, "%s uid %lu not queued: %s (%ld)", what, uid, pm_err_text(err),
+			(long)err);
+		say(s);
+		StrCopy(status, err == PM_ERR_NOMEM ? "Too many changes waiting, sync first"
+			: "Storage full, nothing changed");
+		status_err = true;
+		head_refresh();
+		return false;
+	}
+	pm_cache_drop(&ms->cache, uid);
+	nhdr = pm_cache_count(&ms->cache);
+	if (exists > 0) {
+		exists --;
+	}
+	sent = 0;
+	if (online && queue_send(uid, &sent) != PM_OK && ms->im.err != PM_OK) {
+		session_close(false);
+	}
+	waiting = pm_queue_count(&ms->queue, MAILBOX);
+	StrPrintF(s, "%s uid %lu, %s, %ld waiting, %ld in the list", what, uid,
+		sent > 0 ? "sent" : "queued", (long)waiting, (long)nhdr);
+	say(s);
+	if (waiting > 0) {
+		StrPrintF(status, "%s, %ld change%s to send", what, (long)waiting,
+			waiting > 1 ? "s" : "");
+	} else {
+		StrCopy(status, what);
+	}
+	status_err = false;
+	return true;
+}
+
+/* E or # on the list: the selected message. */
+static void
+list_remove(int op)
+{
+	if (nhdr == 0 || pm_cache_hdr(&ms->cache, sel, &ms->rowh) != PM_OK
+		|| !remove_msg(op, ms->rowh.uid))
+	{
+		return;
+	}
+	if (nhdr == 0) {
+		sel = ltop = 0;
+	} else {
+		list_select(sel);
+		if (ltop > 0 && ltop + ROWS > nhdr) {
+			ltop = nhdr > ROWS ? nhdr - ROWS : 0;
+		}
+	}
+	draw_list();
+}
+
+/*
+ * E or # in the view: the open message, then the next (older) one. Back
+ * to the list when there's none, or when it isn't cached and there's no
+ * connection.
+ */
+static void
+view_remove(int op)
+{
+	if (!remove_msg(op, ms->curh.uid)) {
+		return;
+	}
+	if (cur < nhdr && pm_cache_hdr(&ms->cache, cur, &ms->rowh) == PM_OK
+		&& (online || pm_cache_has_body(&ms->cache, ms->rowh.uid)))
+	{
+		open_msg(cur);
+		return;
+	}
+	sel = cur < nhdr ? cur : nhdr - 1;
+	if (sel < 0) {
+		sel = 0;
+	}
+	ltop = 0;
+	list_select(sel);
+	back_to_list();
 }
 
 /* Reply, reply all and forward */
@@ -1340,6 +1484,12 @@ map_key(EventPtr e)
 	case 'f':
 	case 'F':
 		return K_FORWARD;
+	case 'e':
+	case 'E':
+		return K_ARCHIVE;
+	case '#':
+	case chrDelete:
+		return K_DELETE;
 	default:
 		return K_NONE;
 	}
@@ -1392,6 +1542,10 @@ mail_key(EventPtr e)
 		} else if (k == K_DRAFT) {
 			compose_draft();
 			head_refresh();
+		} else if (k == K_ARCHIVE) {
+			list_remove(PM_Q_ARCHIVE);
+		} else if (k == K_DELETE) {
+			list_remove(PM_Q_TRASH);
 		}
 		break;
 	case SCR_VIEW:
@@ -1415,6 +1569,10 @@ mail_key(EventPtr e)
 			reply(RE_ALL);
 		} else if (k == K_FORWARD) {
 			reply(RE_FWD);
+		} else if (k == K_ARCHIVE) {
+			view_remove(PM_Q_ARCHIVE);
+		} else if (k == K_DELETE) {
+			view_remove(PM_Q_TRASH);
 		} else if (k == K_BACK) {
 			back_to_list();
 		}
@@ -1536,6 +1694,17 @@ open_account(UInt16 idx)
 		(long)pm_cache_count(&ms->cache), (long)pm_cache_body_count(&ms->cache),
 		pm_cache_uidvalidity(&ms->cache));
 	say(s);
+	account_queue_name(ms->acct.address, name);
+	perr = pm_queue_open(&ms->queue, name);
+	if (perr != PM_OK) {
+		StrPrintF(s, "Queue: %s (%ld)", pm_err_text(perr), (long)perr);
+		say(s);
+	} else if (ms->queue.n > 0) {
+		/* Already in the cache unless it was cleared since. */
+		pm_queue_apply(&ms->queue, &ms->cache, MAILBOX);
+		StrPrintF(s, "Queue: %ld changes waiting", (long)ms->queue.n);
+		say(s);
+	}
 	nhdr = pm_cache_count(&ms->cache);
 	sel = 0;
 	ltop = 0;
