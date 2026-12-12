@@ -20,7 +20,7 @@ static const unsigned char scalar[48] = {
 	0x12, 0xe3, 0x88, 0x31, 0x6f, 0xc4, 0x09, 0x9a, 0x2d, 0x77, 0xb0, 0x45
 };
 
-static void (*say)(const char *);
+static void (*bench_say)(const char *);
 
 static UInt32
 ms_of(UInt32 ticks)
@@ -41,7 +41,7 @@ report_kb(const char *name, UInt32 ticks, UInt32 n)
 	ms10 = ms_of(ticks) * 10 / n;
 	StrPrintF(s, "%s: %lu.%lu ms/KB", name, (unsigned long)(ms10 / 10),
 		(unsigned long)(ms10 % 10));
-	say(s);
+	bench_say(s);
 }
 
 static void
@@ -50,7 +50,7 @@ report_op(const char *name, UInt32 ticks, UInt32 n)
 	char s[64];
 
 	StrPrintF(s, "%s: %lu ms", name, (unsigned long)(ms_of(ticks) / n));
-	say(s);
+	bench_say(s);
 }
 
 /* Runs fn until at least a second has gone by. */
@@ -165,7 +165,7 @@ bench_rsa(const char *name, size_t bytes)
 
 	n = (unsigned char *)MemPtrNew((UInt32)bytes * 2);
 	if (n == NULL) {
-		say("RSA: no memory");
+		bench_say("RSA: no memory");
 		return;
 	}
 	x = n + bytes;
@@ -187,9 +187,9 @@ pm_palm_bench(void (*out)(const char *))
 {
 	UInt32 ticks, n;
 
-	say = out;
+	bench_say = out;
 	MemSet(data, sizeof data, 0x5a);
-	say("Benchmarks (1 KB blocks)");
+	bench_say("Benchmarks (1 KB blocks)");
 	TIME_LOOP(ticks, n, br_chacha20_ct_run(key, key, 1, data, DATA_LEN));
 	report_kb("ChaCha20 ct", ticks, n);
 	bench_poly("Poly1305 ctmul32", br_poly1305_ctmul32_run);
@@ -207,5 +207,5 @@ pm_palm_bench(void (*out)(const char *))
 	bench_muladd("P-256 m15 muladd", &br_ec_p256_m15, BR_EC_secp256r1, 32);
 	bench_muladd("P-256 i15 muladd", &br_ec_prime_i15, BR_EC_secp256r1, 32);
 	bench_muladd("P-384 i15 muladd", &br_ec_prime_i15, BR_EC_secp384r1, 48);
-	say("Benchmarks done");
+	bench_say("Benchmarks done");
 }

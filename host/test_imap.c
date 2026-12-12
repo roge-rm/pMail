@@ -1,0 +1,777 @@
+/*
+ * Offline tests for pm_mime and pm_imap. IMAP sessions are replayed from
+ * transcripts in host/testdata (S: server line, C: the line the client
+ * must send, "| " lines make up a literal for an S line ending in {*}),
+ * served in small pieces and then whole. Body tests that need the server
+ * to answer what was asked use a server written in C here.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "pm_imap.h"
+#include "pm_mime.h"
+
+static int failures;
+
+#define CHECK(cond) check((cond), #cond, __LINE__)
+#define CHECK_STR(a, b) check_str((a), (b), __LINE__)
+
+static void
+check(int ok, const char *what, int line)
+{
+	if (!ok) {
+		printf("FAIL line %d: %s\n", line, what);
+		failures ++;
+	}
+}
+
+static void
+check_str(const char *got, const char *want, int line)
+{
+	if (strcmp(got, want) != 0) {
+		printf("FAIL line %d: got \"%s\", want \"%s\"\n", line, got, want);
+		failures ++;
+	}
+}
+
+/* Fake server */
+
+#define FAKE_OUT   (256 * 1024)
+#define MAX_ITEMS  256
+
+typedef struct {
+	int client;              /* 1: a line the client sends, 0: server bytes */
+	char *data;
+	unsigned long len;
+} item;
+
+typedef struct fake fake;
+struct fake {
+	unsigned char out[FAKE_OUT];
+	unsigned long olen, opos;
+	char line[1024];
+	unsigned long llen;
+	item items[MAX_ITEMS];
+	int nitems, pos;
+	int chunk, turn;
+	int closed;
+	void (*on_line)(fake *f, const char *line);
+	const char *body;        /* for the body server */
+	unsigned long body_len;
+	int fetches;
+};
+
+static fake fk;
+
+static void
+queue(fake *f, const void *p, unsigned long n)
+{
+	if (f->opos == f->olen) {
+		f->opos = f->olen = 0;
+	}
+	if (f->olen + n > sizeof f->out) {
+		printf("fake server: queue full\n");
+		exit(2);
+	}
+	memcpy(f->out + f->olen, p, n);
+	f->olen += n;
+}
+
+static void
+queue_s(fake *f, const char *s)
+{
+	queue(f, s, strlen(s));
+}
+
+/* Queue the server items up to the next client line. */
+static void
+script_run(fake *f)
+{
+	while (f->pos < f->nitems && !f->items[f->pos].client) {
+		queue(f, f->items[f->pos].data, f->items[f->pos].len);
+		f->pos ++;
+	}
+	if (f->pos >= f->nitems) {
+		f->closed = 1;
+	}
+}
+
+static void
+script_line(fake *f, const char *line)
+{
+	if (f->pos >= f->nitems || !f->items[f->pos].client
+		|| strcmp(f->items[f->pos].data, line) != 0) {
+		printf("FAIL client sent \"%s\", want \"%s\"\n", line,
+			f->pos < f->nitems ? f->items[f->pos].data : "(nothing)");
+		failures ++;
+		f->closed = 1;
+		return;
+	}
+	f->pos ++;
+	script_run(f);
+}
+
+static long
+fake_read(void *ctx, void *buf, unsigned long len)
+{
+	fake *f;
+	unsigned long n;
+
+	f = (fake *)ctx;
+	if (f->opos >= f->olen) {
+		return f->closed ? PM_ERR_CLOSED : PM_ERR_TIMEOUT;
+	}
+	n = f->olen - f->opos;
+	if (f->chunk > 0) {
+		/* 1 to chunk bytes, varying, to cut tokens at odd places. */
+		f->turn = f->turn % f->chunk + 1;
+		if (n > (unsigned long)f->turn) {
+			n = (unsigned long)f->turn;
+		}
+	}
+	if (n > len) {
+		n = len;
+	}
+	memcpy(buf, f->out + f->opos, n);
+	f->opos += n;
+	return (long)n;
+}
+
+static int
+fake_write(void *ctx, const void *buf, unsigned long len)
+{
+	fake *f;
+	const char *p;
+	unsigned long i;
+
+	f = (fake *)ctx;
+	p = (const char *)buf;
+	for (i = 0; i < len; i ++) {
+		if (p[i] == '\n') {
+			if (f->llen > 0 && f->line[f->llen - 1] == '\r') {
+				f->llen --;
+			}
+			f->line[f->llen] = 0;
+			f->llen = 0;
+			f->on_line(f, f->line);
+		} else if (f->llen + 1 < sizeof f->line) {
+			f->line[f->llen ++] = p[i];
+		}
+	}
+	return PM_OK;
+}
+
+static int
+fake_flush(void *ctx)
+{
+	(void)ctx;
+	return PM_OK;
+}
+
+static void
+fake_reset(fake *f, int chunk)
+{
+	int i;
+
+	for (i = 0; i < f->nitems; i ++) {
+		free(f->items[i].data);
+	}
+	memset(f, 0, sizeof *f);
+	f->chunk = chunk;
+	f->on_line = script_line;
+}
+
+static void
+add_item(fake *f, int client, const char *data, unsigned long len)
+{
+	item *it;
+
+	if (f->nitems >= MAX_ITEMS) {
+		printf("fake server: too many items\n");
+		exit(2);
+	}
+	it = &f->items[f->nitems ++];
+	it->client = client;
+	it->data = malloc(len + 1);
+	memcpy(it->data, data, len);
+	it->data[len] = 0;
+	it->len = len;
+}
+
+/* Load a transcript and start it. */
+static int
+fake_load(fake *f, const char *name, int chunk)
+{
+	char path[256], line[2048], lit[8192], *s;
+	unsigned long n, litlen;
+	int inlit;
+	FILE *fp;
+
+	fake_reset(f, chunk);
+	sprintf(path, "host/testdata/%s", name);
+	fp = fopen(path, "r");
+	if (fp == NULL) {
+		printf("FAIL can't open %s\n", path);
+		failures ++;
+		return 0;
+	}
+	inlit = 0;
+	litlen = 0;
+	while (fgets(line, sizeof line, fp) != NULL) {
+		n = strlen(line);
+		while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) {
+			line[-- n] = 0;
+		}
+		if (line[0] == '|') {
+			s = line[1] == ' ' ? line + 2 : line + 1;
+			n = strlen(s);
+			memcpy(lit + litlen, s, n);
+			litlen += n;
+			lit[litlen ++] = '\r';
+			lit[litlen ++] = '\n';
+			continue;
+		}
+		if (inlit) {
+			char head[32];
+
+			sprintf(head, "{%lu}\r\n", litlen);
+			add_item(f, 0, head, strlen(head));
+			add_item(f, 0, lit, litlen);
+			inlit = 0;
+			litlen = 0;
+		}
+		if (line[0] == '#' || line[0] == 0) {
+			continue;
+		}
+		if (strncmp(line, "C: ", 3) == 0) {
+			add_item(f, 1, line + 3, strlen(line + 3));
+		} else if (strncmp(line, "S: ", 3) == 0 || strcmp(line, "S:") == 0) {
+			s = line[2] != 0 ? line + 3 : line + 2;
+			n = strlen(s);
+			if (n >= 3 && strcmp(s + n - 3, "{*}") == 0) {
+				add_item(f, 0, s, n - 3);
+				inlit = 1;
+			} else {
+				memcpy(line + 3 + n, "\r\n", 3);
+				add_item(f, 0, s, n + 2);
+			}
+		}
+	}
+	fclose(fp);
+	script_run(f);
+	return 1;
+}
+
+static void
+fake_imap(pm_imap *im, fake *f)
+{
+	pm_imap_io io;
+
+	io.read = fake_read;
+	io.write = fake_write;
+	io.flush = fake_flush;
+	io.ctx = f;
+	pm_imap_init(im, &io);
+}
+
+/* Every client line was sent and every server byte read. */
+static void
+check_done(fake *f, int line)
+{
+	if (f->pos != f->nitems || f->opos != f->olen) {
+		printf("FAIL line %d: transcript not finished (item %d of %d, %lu bytes left)\n",
+			line, f->pos, f->nitems, f->olen - f->opos);
+		failures ++;
+	}
+}
+
+/* MIME units */
+
+static void
+test_mime_words(void)
+{
+	char out[128];
+
+	pm_mime_header("=?UTF-8?Q?Caf=C3=A9_ouvert?=", out, sizeof out);
+	CHECK_STR(out, "Caf\xe9 ouvert");
+	/* Adjacent words join, the folding space goes. */
+	pm_mime_header("=?UTF-8?B?UmU6IHBpY25pYyDigJMgc2F0dXJkYXk/?=\r\n =?UTF-8?B?IOKAnHNvb27igJ0=?=",
+		out, sizeof out);
+	CHECK_STR(out, "Re: picnic - saturday? \"soon\"");
+	/* A UTF-8 character split over two words. */
+	pm_mime_header("=?utf-8?q?caf=C3?= =?utf-8?q?=A9?=", out, sizeof out);
+	CHECK_STR(out, "caf\xe9");
+	/* Words and plain text keep their spaces. */
+	pm_mime_header("Hello =?iso-8859-1?q?J=F6rg?= and friends", out, sizeof out);
+	CHECK_STR(out, "Hello J\xf6rg and friends");
+	/* Raw UTF-8, windows-1252 and broken words. */
+	pm_mime_header("Na\xc3\xafve \x93quoted\x94 =?bogus", out, sizeof out);
+	CHECK_STR(out, "Na\xefve \"quoted\" =?bogus");
+	pm_mime_header("=?UTF-8?Q?=F0=9F=98=80_smile?=", out, sizeof out);
+	CHECK_STR(out, "? smile");
+	pm_mime_header("  lots   of\t space  ", out, sizeof out);
+	CHECK_STR(out, "lots of space");
+	pm_mime_header("=?ISO-8859-15?Q?=A4uro?= =?windows-1252?Q?=85?=", out, sizeof out);
+	CHECK_STR(out, "EURuro...");
+	/* Cut to fit. */
+	pm_mime_header("abcdefghij", out, 5);
+	CHECK_STR(out, "abcd");
+}
+
+static void
+test_mime_from(void)
+{
+	char out[40];
+
+	pm_mime_from("\"Example News\" <news@example.com>", out, sizeof out);
+	CHECK_STR(out, "Example News");
+	pm_mime_from("=?ISO-8859-1?Q?Ren=E9e_Tremblay?= <renee@example.org>", out, sizeof out);
+	CHECK_STR(out, "Ren\xe9" "e Tremblay");
+	pm_mime_from("bob@example.net", out, sizeof out);
+	CHECK_STR(out, "bob@example.net");
+	pm_mime_from("<only@example.net>", out, sizeof out);
+	CHECK_STR(out, "only@example.net");
+	pm_mime_from("carol@example.net (Carol C.)", out, sizeof out);
+	CHECK_STR(out, "Carol C.");
+	pm_mime_from("\"Doe, Jane \\\"JD\\\"\" <jane@example.com>, other@example.com", out, sizeof out);
+	CHECK_STR(out, "Doe, Jane \"JD\"");
+	pm_mime_from("first@example.com, second@example.com", out, sizeof out);
+	CHECK_STR(out, "first@example.com");
+}
+
+static void
+test_mime_date(void)
+{
+	pm_date d;
+	char out[16];
+
+	CHECK(pm_mime_date("Wed, 9 Dec 2026 08:15:02 -0800", &d));
+	CHECK(d.year == 2026 && d.mon == 12 && d.day == 9 && d.hour == 8);
+	CHECK(d.tz == -480);
+	CHECK(d.when == 1796832902UL);
+	pm_mime_date_short(&d, out);
+	CHECK_STR(out, "9 Dec 2026");
+	CHECK(pm_mime_date("Thu, 10 Dec 2026 23:59:00 +0000 (UTC)", &d));
+	CHECK(d.when == 1796947140UL);
+	pm_mime_date_short(&d, out);
+	CHECK_STR(out, "10 Dec 2026");
+	CHECK(pm_mime_date("11 Dec 26 07:00 EST", &d));
+	CHECK(d.year == 2026 && d.tz == -300);
+	CHECK(pm_mime_date("Mon, 1 Jan 2001 00:00:00 PDT", &d) && d.tz == -420);
+	CHECK(pm_mime_date("1 Mar 2027 12:00:00 CET", &d) && d.tz == 0);
+	CHECK(pm_mime_date("1 January 1970 00:00:01 GMT", &d) && d.when == 1);
+	CHECK(!pm_mime_date("yesterday", &d));
+	CHECK(!pm_mime_date("", &d));
+}
+
+static void
+test_mime_qp_b64(void)
+{
+	static const char qp[] = "caf=C3=A9 =\r\nsoft=3Dx =ZZ end=";
+	static const char qp_want[] = "caf\xc3\xa9 soft=x =ZZ end";
+	unsigned char out[64];
+	char enc[64];
+	unsigned long n;
+
+	n = pm_mime_qp(qp, strlen(qp), out, sizeof out);
+	CHECK(n == strlen(qp_want) && memcmp(out, qp_want, n) == 0);
+	n = pm_mime_qp("a= \r\nb", 6, out, sizeof out);
+	CHECK(n == 2 && memcmp(out, "ab", 2) == 0);
+	n = pm_mime_b64("SGVs\r\nbG8h", 10, out, sizeof out);
+	CHECK(n == 6 && memcmp(out, "Hello!", 6) == 0);
+	n = pm_mime_b64("SGk=", 4, out, sizeof out);
+	CHECK(n == 2 && memcmp(out, "Hi", 2) == 0);
+	n = pm_mime_b64("SGVsbG8", 7, out, sizeof out);
+	CHECK(n == 3);
+	n = pm_mime_b64_encode((const unsigned char *)"\0u\0p", 4, enc, sizeof enc);
+	CHECK(n == 8);
+	CHECK_STR(enc, "AHUAcA==");
+	CHECK(pm_mime_b64_encode((const unsigned char *)"abcd", 4, enc, 8) == 0);
+}
+
+static void
+decode(int te, int cs, int html, const char *in, char *out)
+{
+	pm_textdec d;
+	unsigned long i, n;
+
+	pm_textdec_init(&d, te, cs, html);
+	n = 0;
+	for (i = 0; in[i] != 0; i ++) {
+		n += (unsigned long)pm_textdec_byte(&d, (unsigned char)in[i], out + n);
+	}
+	n += (unsigned long)pm_textdec_end(&d, out + n);
+	out[n] = 0;
+}
+
+static void
+test_mime_text(void)
+{
+	char out[512];
+
+	decode(PM_TE_QP, PM_CS_UTF8, 0,
+		"Hi Ren=C3=A9e,\r\n\r\nThe =E2=80=9Cnew=E2=80=9D caf=C3=A9 =E2=80=94 there=E2=\r\n=80=A6\r\n", out);
+	CHECK_STR(out, "Hi Ren\xe9" "e,\n\nThe \"new\" caf\xe9 - there...\n");
+	decode(PM_TE_NONE, PM_CS_CP1252, 0, "tab\there \x80 \x92ok\x92\r\n", out);
+	CHECK_STR(out, "tab here EUR 'ok'\n");
+	decode(PM_TE_NONE, PM_CS_LATIN9, 0, "\xa4 \xbd \xe9", out);
+	CHECK_STR(out, "EUR oe \xe9");
+	decode(PM_TE_NONE, PM_CS_ASCII, 0, "a\xe9z", out);
+	CHECK_STR(out, "a\xe9z");
+	decode(PM_TE_NONE, PM_CS_UNKNOWN, 0, "a\xe9z", out);
+	CHECK_STR(out, "a?z");
+	/* Truncated UTF-8 at the end and a bad byte inside. */
+	decode(PM_TE_NONE, PM_CS_UTF8, 0, "x\xc3y\xe2\x80", out);
+	CHECK_STR(out, "x\xc3y\xe2" "EUR");
+}
+
+static void
+test_mime_html(void)
+{
+	char out[512];
+
+	decode(PM_TE_NONE, PM_CS_UTF8, 1,
+		"<html><head><style>p{color:red}</style><title>T</title></head><body>"
+		"<p>Hello&nbsp;there &amp; welcome!</p><ul><li>One</li><li>Two &rarr; three</li></ul>"
+		"<script>var a=1<2;</script><div>Caf&eacute; &#8220;ok&#8221; &#x263A;</div>"
+		"<br><br><br>End</body></html>", out);
+	CHECK_STR(out, "Hello there & welcome!\n\n* One\n* Two -> three\n\nCaf\xe9 \"ok\" ?\n\nEnd");
+	decode(PM_TE_NONE, PM_CS_UTF8, 1,
+		"<!-- a > b -- c -->AT&T &bogus; &lt;tag&gt; <a href=\"x>y\">link</a>"
+		"<table><tr><td>a</td><td>b</td></tr></table>&ETH;&yuml;&#150;&", out);
+	CHECK_STR(out, "AT&T &bogus; <tag> link\n\na b\n\n\xd0\xff-&");
+	decode(PM_TE_NONE, PM_CS_UTF8, 1, "<pre>a\n  b</pre>c   d<br/>e", out);
+	CHECK_STR(out, "a\n  b\n\nc d\ne");
+}
+
+static void
+test_hdrscan(void)
+{
+	pm_hdrscan s;
+	const char *h = "Subject: one\r\n two\r\nX-Other: no\r\nfrom: a@b\r\nSubject: again\r\n\r\n";
+
+	pm_hdrscan_init(&s);
+	while (*h != 0) {
+		pm_hdrscan_byte(&s, (unsigned char)*h ++);
+	}
+	pm_hdrscan_end(&s);
+	CHECK_STR(s.subj, " one two");
+	CHECK_STR(s.from, " a@b");
+	CHECK_STR(s.date, "");
+}
+
+static void
+test_quote(void)
+{
+	char out[32];
+
+	CHECK(pm_imap_quote("a\"b\\c", out, sizeof out));
+	CHECK_STR(out, "\"a\\\"b\\\\c\"");
+	CHECK(!pm_imap_quote("p\xc3\xa4ss", out, sizeof out));
+	CHECK(!pm_imap_quote("a\r\nb", out, sizeof out));
+	CHECK(!pm_imap_quote("much too long for this buffer here", out, sizeof out));
+}
+
+/* Sessions from transcripts, each served in pieces and whole. */
+
+static void
+test_gmail_list(int chunk)
+{
+	pm_imap im;
+	pm_imap_hdr h[5];
+	int n;
+
+	if (!fake_load(&fk, "gmail-list.txt", chunk)) {
+		return;
+	}
+	fake_imap(&im, &fk);
+	CHECK(pm_imap_greeting(&im) == PM_OK);
+	CHECK(pm_imap_login(&im, "test.user@example.com", "abcd efgh ijkl mnop") == PM_OK);
+	CHECK(im.caps & PM_CAP_GMAIL);
+	CHECK(im.caps & PM_CAP_UIDPLUS);
+	CHECK(pm_imap_select(&im, "INBOX") == PM_OK);
+	CHECK(im.exists == 57 && im.uidvalidity == 3 && im.uidnext == 4130);
+	CHECK(pm_imap_headers(&im, 0, h, 3, &n) == PM_OK);
+	CHECK(n == 3);
+	if (n == 3) {
+		CHECK(h[0].uid == 4129 && h[0].seq == 57 && h[0].size == 812);
+		CHECK(h[0].flags == (PM_IMAP_SEEN | PM_IMAP_FLAGGED));
+		CHECK_STR(h[0].from, "bob@example.net");
+		CHECK_STR(h[0].subject, "a very long subject line that goes on and on past the eighty characters the lis");
+		CHECK_STR(h[0].date, "11 Dec 2026");
+		CHECK(h[1].uid == 4125 && h[1].flags == 0 && h[1].size == 20480);
+		CHECK_STR(h[1].from, "Ren\xe9" "e Tremblay");
+		CHECK_STR(h[1].subject, "Re: picnic - saturday? \"soon\"");
+		CHECK(h[1].when == 1796947140UL);
+		CHECK(h[2].uid == 4120 && h[2].flags == PM_IMAP_SEEN);
+		CHECK_STR(h[2].from, "Example News");
+		CHECK_STR(h[2].subject, "Caf\xe9 menu - this week");
+		CHECK_STR(h[2].date, "9 Dec 2026");
+	}
+	CHECK(pm_imap_logout(&im) == PM_OK);
+	check_done(&fk, __LINE__);
+}
+
+static void
+test_logins(int chunk)
+{
+	pm_imap im;
+
+	if (fake_load(&fk, "login-no.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_login(&im, "test.user@example.com", "wrong pass") == PM_ERR_LOGIN);
+		CHECK_STR(im.code, "AUTHENTICATIONFAILED");
+		CHECK_STR(im.text, "Invalid credentials (Failure)");
+		check_done(&fk, __LINE__);
+	}
+	if (fake_load(&fk, "login-alert.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(im.caps & PM_CAP_SASLIR);
+		CHECK(pm_imap_login(&im, "test.user@example.com", "account password") == PM_ERR_LOGIN);
+		CHECK(strncmp(im.alert, "Application-specific password required", 38) == 0);
+		check_done(&fk, __LINE__);
+	}
+	if (fake_load(&fk, "login-plain.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(im.caps & PM_CAP_LOGINDIS);
+		CHECK(pm_imap_login(&im, "test.user@example.com", "abcd efgh ijkl mnop") == PM_OK);
+		CHECK(im.caps == (PM_CAP_KNOWN | PM_CAP_IMAP4REV1 | PM_CAP_IDLE));
+		CHECK(pm_imap_select(&im, "Archive") == PM_ERR_NOMAILBOX);
+		CHECK_STR(im.code, "NONEXISTENT");
+		check_done(&fk, __LINE__);
+	}
+	if (fake_load(&fk, "login-saslir.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_login(&im, "test.user@example.com", "p\xc3\xa4ssw\xc3\xb6rd") == PM_OK);
+		check_done(&fk, __LINE__);
+	}
+}
+
+static void
+test_greeting_bye(void)
+{
+	pm_imap im;
+
+	fake_reset(&fk, 0);
+	add_item(&fk, 0, "* BYE [UNAVAILABLE] Too many connections\r\n",
+		strlen("* BYE [UNAVAILABLE] Too many connections\r\n"));
+	script_run(&fk);
+	fake_imap(&im, &fk);
+	CHECK(pm_imap_greeting(&im) == PM_ERR_IMAP_BYE);
+	CHECK_STR(im.text, "Too many connections");
+
+	/* LOGINDISABLED and no AUTH=PLAIN: nothing to log in with. */
+	fake_reset(&fk, 0);
+	queue_s(&fk, "* OK [CAPABILITY IMAP4rev1 LOGINDISABLED STARTTLS] hi\r\n");
+	fk.closed = 1;
+	fake_imap(&im, &fk);
+	CHECK(pm_imap_greeting(&im) == PM_OK);
+	CHECK(pm_imap_login(&im, "u", "p") == PM_ERR_NOAUTH);
+}
+
+static void
+read_body(pm_imap *im, const pm_imap_msg *m, char *out, unsigned long max)
+{
+	pm_imap_body b;
+	unsigned long len;
+
+	pm_imap_body_init(&b, m, m->text);
+	CHECK(pm_imap_body_fetch(im, &b, 4096, out, max, &len) == PM_OK);
+	CHECK(!b.more);
+	CHECK(len == strlen(out));
+}
+
+static void
+test_bodies(int chunk)
+{
+	pm_imap im;
+	pm_imap_msg m;
+	char out[1024];
+
+	if (fake_load(&fk, "body-alt.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_structure(&im, 4125, &m) == PM_OK);
+		CHECK(m.nparts == 2 && m.text == 0 && !m.text_html);
+		CHECK_STR(m.part[0].section, "1");
+		CHECK_STR(m.part[1].section, "2");
+		CHECK_STR(m.part[1].subtype, "html");
+		CHECK(m.part[0].enc == PM_TE_QP && m.part[0].cs == PM_CS_UTF8);
+		CHECK(m.part[0].size == 116 && m.part[1].size == 1893);
+		read_body(&im, &m, out, sizeof out);
+		CHECK_STR(out, "Hi Ren\xe9" "e,\n\nThe \"new\" caf\xe9 opens Friday - see you there...\n");
+		check_done(&fk, __LINE__);
+	}
+	if (fake_load(&fk, "body-mixed.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_structure(&im, 4200, &m) == PM_OK);
+		CHECK(m.nparts == 6 && m.dropped == 0);
+		CHECK(m.text == 0);
+		CHECK_STR(m.part[0].section, "1.1");
+		CHECK_STR(m.part[1].section, "1.2");
+		CHECK_STR(m.part[2].section, "2");
+		CHECK_STR(m.part[2].name, "Report Q4.pdf");
+		CHECK(m.part[2].attach && m.part[2].size == 48212);
+		CHECK(m.part[2].enc == PM_TE_BASE64);
+		CHECK_STR(m.part[3].type, "image");
+		CHECK_STR(m.part[3].name, "photo \"1\".png");
+		CHECK(m.part[3].attach);
+		CHECK_STR(m.part[4].name, "r\xe9sum\xe9.txt");
+		CHECK(m.part[4].attach);
+		CHECK_STR(m.part[5].section, "5");
+		CHECK_STR(m.part[5].subtype, "rfc822");
+		CHECK(m.part[5].attach && m.part[5].size == 2100);
+		read_body(&im, &m, out, sizeof out);
+		CHECK_STR(out, "Price: 5 \xa3 \xe9t\xe9\n");
+		check_done(&fk, __LINE__);
+	}
+	if (fake_load(&fk, "body-html.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_structure(&im, 4300, &m) == PM_OK);
+		CHECK(m.nparts == 1 && m.text == 0 && m.text_html);
+		CHECK_STR(m.part[0].section, "1");
+		read_body(&im, &m, out, sizeof out);
+		CHECK_STR(out, "Hello there & welcome!\n\n* One\n* Two -> three\n\nCaf\xe9 \"ok\" ?\n\nEnd");
+		CHECK(pm_imap_structure(&im, 9999, &m) == PM_ERR_GONE);
+		check_done(&fk, __LINE__);
+	}
+}
+
+/* A server that answers BODY.PEEK[1]<off.cap> from f->body. */
+static void
+body_line(fake *f, const char *line)
+{
+	const char *p;
+	char head[96];
+	unsigned long off, cap, n;
+
+	p = strstr(line, "BODY.PEEK[1]<");
+	if (p == NULL || sscanf(p, "BODY.PEEK[1]<%lu.%lu>", &off, &cap) != 2) {
+		printf("FAIL body server got \"%s\"\n", line);
+		failures ++;
+		f->closed = 1;
+		return;
+	}
+	f->fetches ++;
+	n = off < f->body_len ? f->body_len - off : 0;
+	if (n > cap) {
+		n = cap;
+	}
+	sprintf(head, "* 9 FETCH (UID 77 BODY[1]<%lu> {%lu}\r\n", off, n);
+	queue_s(f, head);
+	queue(f, f->body + off, n);
+	queue_s(f, ")\r\n");
+	sprintf(head, "%.*s OK done\r\n", (int)(strchr(line, ' ') - line), line);
+	queue_s(f, head);
+}
+
+/* Read the whole part in steps of cap, with an out buffer of max. */
+static int
+body_steps(const char *body, int te, unsigned long cap, unsigned long max,
+	char *all, int chunk)
+{
+	pm_imap im;
+	pm_imap_msg m;
+	pm_imap_body b;
+	char out[2048];
+	unsigned long len, total;
+
+	fake_reset(&fk, chunk);
+	fk.on_line = body_line;
+	fk.body = body;
+	fk.body_len = strlen(body);
+	fake_imap(&im, &fk);
+	memset(&m, 0, sizeof m);
+	m.uid = 77;
+	m.nparts = 1;
+	strcpy(m.part[0].section, "1");
+	strcpy(m.part[0].type, "text");
+	strcpy(m.part[0].subtype, "plain");
+	m.part[0].size = fk.body_len;
+	m.part[0].enc = (unsigned char)te;
+	m.part[0].cs = PM_CS_UTF8;
+	pm_imap_body_init(&b, &m, 0);
+	total = 0;
+	do {
+		if (pm_imap_body_fetch(&im, &b, cap, out, max, &len) != PM_OK) {
+			CHECK(0);
+			break;
+		}
+		memcpy(all + total, out, len);
+		total += len;
+	} while (b.more && fk.fetches < 200);
+	all[total] = 0;
+	CHECK(b.offset == fk.body_len);
+	return fk.fetches;
+}
+
+static void
+test_body_cap(int chunk)
+{
+	static const char qp[] =
+		"Line one caf=C3=A9 =E2=80=9Cquoted=E2=80=9D and a soft=\r\n"
+		"break, then =E2=80=94 more text past the cap.\r\n"
+		"Second paragraph with an ellipsis=E2=80=A6 and done.\r\n";
+	char want[512], got[2048], big[3000];
+	int fetches, i;
+
+	decode(PM_TE_QP, PM_CS_UTF8, 0, qp, want);
+	/* Caps that cut "=C3=A9" and UTF-8 sequences in the middle. */
+	fetches = body_steps(qp, PM_TE_QP, 7, 1024, got, chunk);
+	CHECK_STR(got, want);
+	CHECK(fetches == (int)((sizeof qp - 1 + 6) / 7));
+	fetches = body_steps(qp, PM_TE_QP, 100, 1024, got, chunk);
+	CHECK_STR(got, want);
+	CHECK(fetches == 2);
+	/* The out buffer fills before the cap: the next fetch picks up there. */
+	fetches = body_steps(qp, PM_TE_QP, 4096, PM_TEXTDEC_OUT + 1 + 20, got, chunk);
+	CHECK_STR(got, want);
+	CHECK(fetches > 2);
+
+	/* A body exactly the cap: one more fetch finds nothing left. */
+	for (i = 0; i < 100; i ++) {
+		big[i] = (char)('a' + i % 26);
+	}
+	big[100] = 0;
+	fetches = body_steps(big, PM_TE_NONE, 100, 1024, got, chunk);
+	CHECK_STR(got, big);
+	CHECK(fetches == 1);
+}
+
+int
+main(void)
+{
+	int chunk;
+
+	test_mime_words();
+	test_mime_from();
+	test_mime_date();
+	test_mime_qp_b64();
+	test_mime_text();
+	test_mime_html();
+	test_hdrscan();
+	test_quote();
+	for (chunk = 0; chunk <= 7; chunk += 7) {
+		test_gmail_list(chunk);
+		test_logins(chunk);
+		test_bodies(chunk);
+		test_body_cap(chunk);
+	}
+	test_greeting_bye();
+	printf("sizes: pm_imap %u, pm_imap_msg %u, pm_imap_body %u, pm_imap_hdr %u\n",
+		(unsigned)sizeof(pm_imap), (unsigned)sizeof(pm_imap_msg),
+		(unsigned)sizeof(pm_imap_body), (unsigned)sizeof(pm_imap_hdr));
+	if (failures != 0) {
+		printf("%d failed\n", failures);
+		return 1;
+	}
+	printf("all imap tests passed\n");
+	return 0;
+}

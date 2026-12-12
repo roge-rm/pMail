@@ -86,10 +86,11 @@ CORE_OBJ = $(patsubst %.c,$(HB)/%.o,$(CORE_SRC))
 BR_OBJ   = $(patsubst %.c,$(HB)/%.o,$(BR_SRC))
 CORE_H   = $(wildcard core/*.h)
 
-host: $(HB)/tlsprobe host-c89
+host: $(HB)/tlsprobe $(HB)/imapcat host-c89
 
-host-test: $(HB)/test_core
+host-test: $(HB)/test_core $(HB)/test_imap
 	$(HB)/test_core
+	$(HB)/test_imap
 
 # core/ has to build with gcc 2.95 on the Palm, so check it as C89.
 host-c89:
@@ -113,6 +114,12 @@ $(HB)/libbearssl.a: $(BR_OBJ)
 	ar rcs $@ $^
 
 $(HB)/tlsprobe: $(HB)/host/tlsprobe.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(HB)/libbearssl.a
+	$(HOST_CC) -o $@ $^
+
+$(HB)/imapcat: $(HB)/host/imapcat.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(HB)/libbearssl.a
+	$(HOST_CC) -o $@ $^
+
+$(HB)/test_imap: $(HB)/host/test_imap.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(HB)/libbearssl.a
 	$(HOST_CC) -o $@ $^
 
 $(HB)/test_core: $(HB)/host/test_core.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(HB)/libbearssl.a

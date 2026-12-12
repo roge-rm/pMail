@@ -32,6 +32,15 @@ pm_err_text(int err)
 	case PM_ERR_H_REACH:  return "Can't reach Pollen";
 	case PM_ERR_H_NOREPLY: return "Pollen: no answer";
 	case PM_ERR_H_RESET:  return "Pollen: connection broken (server or TLS error)";
+	case PM_ERR_LOGIN:    return "Login rejected, check the user name and app password";
+	case PM_ERR_IMAP_NO:  return "The server refused";
+	case PM_ERR_IMAP_BAD: return "The server didn't understand a command";
+	case PM_ERR_NOMAILBOX: return "Mailbox not found";
+	case PM_ERR_PROTO:    return "Server reply not understood";
+	case PM_ERR_IMAP_BYE: return "The server ended the session";
+	case PM_ERR_NOAUTH:   return "The server has no login method pMail can use";
+	case PM_ERR_GONE:     return "Message no longer on the server";
+	case PM_ERR_CANCEL:   return "Stopped";
 	default:              return "Unknown error";
 	}
 }

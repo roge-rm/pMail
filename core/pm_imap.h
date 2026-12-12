@@ -1,0 +1,187 @@
+/*
+ * IMAP4rev1 client for reading mail: greeting, login, SELECT, a page of
+ * headers newest first, a message's structure and a text part's body.
+ *
+ * Each call sends one command and blocks until its tagged reply, reading
+ * through pm_imap_io (pm_conn on a device, a recorded transcript in the
+ * tests). Fixed buffers only; literals are read in pieces as they come.
+ * Errors are PM_ERR_* codes; the server's own text, if any, is in
+ * im->text (and its [CODE] in im->code), an [ALERT] in im->alert.
+ */
+#ifndef PM_IMAP_H
+#define PM_IMAP_H
+
+#include "pm_conn.h"
+#include "pm_mime.h"
+
+/* Byte source and sink under the client. read returns > 0 or an error. */
+typedef struct {
+	long (*read)(void *ctx, void *buf, unsigned long len);
+	int (*write)(void *ctx, const void *buf, unsigned long len);
+	int (*flush)(void *ctx);
+	void *ctx;
+} pm_imap_io;
+
+/* An io that reads and writes an open pm_conn. */
+void pm_imap_io_conn(pm_imap_io *io, pm_conn *c);
+
+#define PM_IMAP_RBUF   256   /* read buffer */
+#define PM_IMAP_TOK    128   /* atoms and strings kept, longer cut */
+#define PM_IMAP_CMD    384   /* one command line */
+#define PM_IMAP_TEXT   120   /* server text kept for messages */
+#define PM_IMAP_CODE   24
+#define PM_IMAP_USER_MAX 100 /* longest user name or password */
+
+/* Capabilities seen */
+#define PM_CAP_IMAP4REV1  0x01UL
+#define PM_CAP_LOGINDIS   0x02UL
+#define PM_CAP_AUTHPLAIN  0x04UL
+#define PM_CAP_SASLIR     0x08UL
+#define PM_CAP_IDLE       0x10UL
+#define PM_CAP_GMAIL      0x20UL   /* X-GM-EXT-1 */
+#define PM_CAP_UIDPLUS    0x40UL
+#define PM_CAP_KNOWN      0x80000000UL
+
+/* One list entry, fields cut to fit. */
+#define PM_IMAP_FROM   40
+#define PM_IMAP_SUBJ   80
+#define PM_IMAP_DATE   12
+
+#define PM_IMAP_SEEN      0x01
+#define PM_IMAP_ANSWERED  0x02
+#define PM_IMAP_FLAGGED   0x04
+#define PM_IMAP_DELETED   0x08
+
+typedef struct {
+	unsigned long seq, uid, size;
+	unsigned long when;            /* seconds since 1970 UTC, 0 if unknown */
+	unsigned char flags;
+	char from[PM_IMAP_FROM];       /* display name, Latin-1 */
+	char subject[PM_IMAP_SUBJ];
+	char date[PM_IMAP_DATE];       /* "9 Dec 2026", sender's day */
+} pm_imap_hdr;
+
+/* A leaf part from BODYSTRUCTURE. */
+#define PM_IMAP_PARTS  12
+#define PM_IMAP_SECT   16
+#define PM_IMAP_NAME   40
+
+typedef struct {
+	char section[PM_IMAP_SECT];    /* "1", "2.1" */
+	char type[12];                 /* lower case, cut */
+	char subtype[16];
+	char name[PM_IMAP_NAME];       /* file name, Latin-1, "" if none */
+	unsigned long size;            /* bytes as sent (encoded) */
+	unsigned char cs;              /* PM_CS_* */
+	unsigned char enc;             /* PM_TE_* */
+	unsigned char attach;          /* disposition attachment, or a named non-text part */
+} pm_imap_part;
+
+typedef struct {
+	unsigned long uid;
+	int nparts;
+	int dropped;                   /* leaves past PM_IMAP_PARTS */
+	int text;                      /* part to show, -1 if none */
+	int text_html;                 /* it's text/html */
+	pm_imap_part part[PM_IMAP_PARTS];
+} pm_imap_msg;
+
+/*
+ * A body being read in pieces. Keep it between calls to "load the
+ * rest": decoding carries on where it left off.
+ */
+typedef struct {
+	unsigned long uid;
+	char section[PM_IMAP_SECT];
+	unsigned long size;            /* part size, from BODYSTRUCTURE */
+	unsigned long offset;          /* bytes as sent read so far */
+	int more;                      /* there's more past offset */
+	pm_textdec dec;
+} pm_imap_body;
+
+typedef struct {
+	pm_imap_io io;
+	unsigned char rbuf[PM_IMAP_RBUF];
+	unsigned rpos, rlen;
+	unsigned long tagn;
+	char tag[12];
+	/* lexer */
+	int tt;
+	char tok[PM_IMAP_TOK];
+	unsigned long toklen;          /* full length; tok is cut */
+	unsigned long lit;             /* literal bytes still unread */
+	int again;                     /* give the last token again */
+	/* state */
+	unsigned long caps;
+	unsigned long exists, recent, uidvalidity, uidnext;
+	int selected;
+	int bye;
+	int err;                       /* sticky: the stream is unusable */
+	char text[PM_IMAP_TEXT];
+	char code[PM_IMAP_CODE];
+	char alert[PM_IMAP_TEXT];
+	char cmd[PM_IMAP_CMD];
+	unsigned long cmdlen;
+	/* what the current command collects */
+	int mode;
+	void *dst;
+	unsigned long lo, hi, n;
+	char *obuf;                    /* body text out */
+	unsigned long omax, olen, fed, litlen;
+	int stopped;
+	pm_hdrscan hs;
+	/*
+	 * Called as data comes in, with the bytes read so far for this
+	 * command. Return nonzero to stop (the call returns PM_ERR_CANCEL
+	 * and the connection has to be closed).
+	 */
+	int (*progress)(void *ctx, unsigned long bytes);
+	void *pctx;
+	unsigned long rx;
+} pm_imap;
+
+void pm_imap_init(pm_imap *im, const pm_imap_io *io);
+
+/* Read the server's greeting. PM_ERR_IMAP_BYE if it turned us away. */
+int pm_imap_greeting(pm_imap *im);
+
+/*
+ * Log in: LOGIN with quoted user and password, or AUTHENTICATE PLAIN if
+ * the server has LOGINDISABLED or the password can't be quoted. Asks
+ * for CAPABILITY first if the greeting didn't give it.
+ */
+int pm_imap_login(pm_imap *im, const char *user, const char *pass);
+
+/* SELECT a mailbox; fills exists, uidvalidity and uidnext. */
+int pm_imap_select(pm_imap *im, const char *mailbox);
+
+/*
+ * Headers for messages top down to top - max + 1 (sequence numbers,
+ * top 0 for the newest), newest first. *n gets how many were filled.
+ */
+int pm_imap_headers(pm_imap *im, unsigned long top, pm_imap_hdr *h,
+	int max, int *n);
+
+/* BODYSTRUCTURE of a message, and the part to show picked. */
+int pm_imap_structure(pm_imap *im, unsigned long uid, pm_imap_msg *m);
+
+/* Start reading part (index into m->part, usually m->text) of the message. */
+void pm_imap_body_init(pm_imap_body *b, const pm_imap_msg *m, int part);
+
+/*
+ * Fetch up to cap bytes of the part from where the last call stopped
+ * and decode them into out (max bytes, NUL-terminated). *len gets the
+ * text length; b->more says if there's more to load. Stops early if
+ * out fills, and the next call starts from there.
+ */
+int pm_imap_body_fetch(pm_imap *im, pm_imap_body *b, unsigned long cap,
+	char *out, unsigned long max, unsigned long *len);
+
+int pm_imap_logout(pm_imap *im);
+
+/* Exposed for tests. */
+
+/* IMAP quoted string of s into out. 0 if s can't be quoted or won't fit. */
+int pm_imap_quote(const char *s, char *out, unsigned long max);
+
+#endif

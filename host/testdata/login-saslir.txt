@@ -1,0 +1,4 @@
+# A password that can't be quoted (8-bit): AUTHENTICATE PLAIN in one line.
+S: * OK [CAPABILITY IMAP4rev1 SASL-IR AUTH=PLAIN] ready
+C: a1 AUTHENTICATE PLAIN AHRlc3QudXNlckBleGFtcGxlLmNvbQBww6Rzc3fDtnJk
+S: a1 OK logged in

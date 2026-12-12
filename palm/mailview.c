@@ -1,0 +1,1045 @@
+/*
+ * The milestone 3 test screen, see mailview.h.
+ *
+ * List: Up and Down move, Page Up and Page Down (Fn with the arrows) a
+ * page, Enter opens, R reloads. Message: Up and Down scroll, Page keys
+ * and Space a page, M loads the rest, Escape or Backspace goes back to
+ * the list. Escape while a fetch is running stops it (and drops the
+ * connection; the next action reconnects).
+ *
+ * Everything shown in the log screen and every timing goes into the
+ * "pMail Log" database too. The password is never shown or logged.
+ */
+#include <PalmOS.h>
+#include "mailview.h"
+#include "account.h"
+#include "applog.h"
+#include "plat_palm.h"
+#include "pm_imap.h"
+#include "pm_plat.h"
+
+#define TIMEOUT_MS   30000UL
+/* 16 KB in, 512 out: the smallest buffer Gmail works with. */
+#define TLS_BUFSIZE  (BR_SSL_BUFSIZE_INPUT + 597)
+
+#define MAILBOX      "INBOX"
+#define PAGE_HDRS    40        /* headers fetched, 168 bytes each */
+#define BODY_CAP     4096UL    /* first fetch of a body, bytes as sent */
+#define TEXT_MAX     32000UL   /* decoded text kept for one message */
+#define LINES_MAX    2000
+
+/* Screen: a header row, a rule, then rows of text. */
+#define SCR_W     560
+#define HEAD_H    12
+#define ROW_TOP   14
+#define ROW_H     11
+#define ROWS      ((160 - ROW_TOP) / ROW_H)
+#define TEXT_X    3
+#define TEXT_W    (SCR_W - 2 * TEXT_X)
+#define HEAD_SPLIT 300           /* left part of the header row ends here */
+
+/* List columns */
+#define COL_MARK  3
+#define COL_FROM  12
+#define W_FROM    150
+#define COL_SUBJ  170
+#define W_SUBJ    316
+#define W_DATE    68
+
+/* Dana keyboard events: chr AS_VIRTUAL_KEY, keyCode an icode with modifiers. */
+#define AS_VIRTUAL_KEY    0x2000
+#define ICODE_DOWN_ARROW  0x0D
+#define ICODE_UP_ARROW    0x4B
+#define ICODE_RETURN      0x40
+#define ICODE_ESC         0x48
+#define ICODE_FUNCTION    0x2000
+
+enum { SCR_LOG, SCR_LIST, SCR_VIEW };
+enum { K_NONE, K_UP, K_DOWN, K_PGUP, K_PGDN, K_ENTER, K_BACK, K_MORE, K_RELOAD };
+
+typedef struct {
+	pm_account acct;
+	pm_conn conn;
+	pm_imap im;
+	pm_imap_hdr hdr[PAGE_HDRS];
+	pm_imap_msg msg;
+	pm_imap_body body;
+} mail_state;
+
+static mail_state *ms;
+static char *text;              /* decoded body, Latin-1, LF line ends */
+static UInt16 *lines;           /* start of each wrapped line in text */
+static pm_tls *tls;             /* direct path only */
+static pm_rand *rnd;
+static unsigned char *tlsbuf;
+
+static Boolean active, online, net_logged;
+static int screen;
+static int nhdr, sel, ltop;     /* list */
+static int cur;                 /* message open, index into hdr */
+static UInt32 textlen;
+static UInt16 nlines, vtop;     /* view */
+static char att[160];           /* attachment line, "" if none */
+static char status[100];        /* right side of the list's header row */
+static const char *prog_what;
+static Boolean was_online;
+static pm_imap_io conn_io;      /* pm_conn's own io, under timed_read */
+static UInt32 read_ms;          /* time spent waiting in reads */
+
+static void draw_list(void);
+static void draw_view(void);
+
+/* Drawing */
+
+static void
+erase(Coord x, Coord y, Coord w, Coord h)
+{
+	RectangleType r;
+
+	r.topLeft.x = x;
+	r.topLeft.y = y;
+	r.extent.x = w;
+	r.extent.y = h;
+	WinEraseRectangle(&r, 0);
+}
+
+/* s drawn to end at x + w, cut to w. */
+static void
+draw_right(const char *s, Coord x, Coord y, Coord w)
+{
+	Int16 len, tw;
+
+	len = (Int16)StrLen(s);
+	tw = FntCharsWidth(s, len);
+	if (tw > w) {
+		WinDrawTruncChars(s, len, x, y, w);
+	} else {
+		WinDrawChars(s, len, (Coord)(x + w - tw), y);
+	}
+}
+
+/* Header row: left in bold, right in plain, and the rule under it. */
+static void
+draw_head(const char *left, const char *right)
+{
+	erase(0, 0, SCR_W, HEAD_H + 1);
+	FntSetFont(boldFont);
+	WinDrawTruncChars(left, (Int16)StrLen(left), 2, 0, HEAD_SPLIT - 6);
+	FntSetFont(stdFont);
+	draw_right(right, HEAD_SPLIT, 0, SCR_W - HEAD_SPLIT - 2);
+	WinDrawLine(0, HEAD_H, SCR_W - 1, HEAD_H);
+}
+
+/* A progress or status note over the right of the header row. */
+static void
+draw_status(const char *s)
+{
+	erase(HEAD_SPLIT, 0, SCR_W - HEAD_SPLIT, HEAD_H);
+	FntSetFont(stdFont);
+	draw_right(s, HEAD_SPLIT, 0, SCR_W - HEAD_SPLIT - 2);
+}
+
+/* pm_palm_status lines ("Looking up ..."): logged, and shown somewhere. */
+static void
+net_status(const char *msg)
+{
+	if (say_on_screen) {
+		say(msg);
+	} else {
+		applog(msg);
+		draw_status(msg);
+	}
+}
+
+static Boolean
+is_escape(WChar c, UInt16 code)
+{
+	return c == chrEscape || (c == AS_VIRTUAL_KEY && (code & 0xFF) == ICODE_ESC);
+}
+
+/*
+ * Called as pm_imap reads; Escape stops the command. It only peeks at
+ * the key queue: running the event loop here would let other work
+ * (Frond's console calls, for one) run inside the fetch.
+ */
+static int
+progress(void *ctx, unsigned long bytes)
+{
+	char s[64];
+	SysEventType e;
+
+	(void)ctx;
+	StrPrintF(s, "%s: %lu bytes, Esc stops", prog_what, bytes);
+	draw_status(s);
+	pm_palm_stir((UInt32)bytes);
+	if (!EvtKeyQueueEmpty() && EvtDequeueKeyEvent(&e, 1) == errNone
+		&& is_escape(e.data.keyDown.chr, e.data.keyDown.keyCode))
+	{
+		EvtDequeueKeyEvent(&e, 0);
+		return 1;
+	}
+	return 0;
+}
+
+static void
+show_log_screen(void)
+{
+	if (screen == SCR_LOG) {
+		return;
+	}
+	screen = SCR_LOG;
+	say_on_screen = true;
+	WinEraseWindow();
+	draw_head("pMail", "");
+	say_clear();
+}
+
+/* Connection */
+
+/* pm_conn's read, timed, to tell waiting on the network from the rest. */
+static long
+timed_read(void *ctx, void *buf, unsigned long len)
+{
+	UInt32 t0;
+	long r;
+
+	t0 = pm_plat_msec();
+	r = conn_io.read(ctx, buf, len);
+	read_ms += pm_plat_msec() - t0;
+	return r;
+}
+
+static void
+session_close(Boolean logout)
+{
+	if (!online) {
+		return;
+	}
+	if (logout && ms->im.err == PM_OK) {
+		prog_what = "Logout";
+		pm_imap_logout(&ms->im);
+	}
+	pm_conn_close(&ms->conn);
+	online = false;
+}
+
+/*
+ * Shows what failed on the log screen: the error, the server's text and
+ * any [ALERT]. Drops the connection if it can't go on.
+ */
+static void
+fail(const char *what, int err)
+{
+	char s[40 + PM_IMAP_TEXT + PM_IMAP_CODE];
+	pm_imap *im;
+
+	im = &ms->im;
+	show_log_screen();
+	StrPrintF(s, "%s: %s (%ld)", what, pm_err_text(err), (long)err);
+	say(s);
+	if (online && (im->code[0] != 0 || im->text[0] != 0)) {
+		StrPrintF(s, "Server: %s%s%s%s", im->code[0] != 0 ? "[" : "", im->code,
+			im->code[0] != 0 ? "] " : "", im->text);
+		say(s);
+	}
+	if (online && im->alert[0] != 0) {
+		StrPrintF(s, "Alert: %s", im->alert);
+		say(s);
+	}
+	if (online && (im->err != PM_OK || !im->selected)) {
+		session_close(false);
+	}
+	say_heap("after error");
+	say_stack();
+	draw_status(nhdr > 0 ? "Enter connects again, Esc back to the list"
+		: "Enter connects again");
+	applog("Failed");
+}
+
+static void
+say_took(const char *what, UInt32 t0, const char *more)
+{
+	char s[120], a[16];
+
+	fmt_ms(a, pm_plat_msec() - t0);
+	StrPrintF(s, "%s %s s%s", what, a, more);
+	say(s);
+}
+
+/* Connect, greeting, login, select. PM_OK, or the error shown. */
+static int
+session_open(void)
+{
+	pm_conn_cfg cfg;
+	pm_imap_io io;
+	pm_imap *im;
+	char s[120], a[16], b[16];
+	UInt32 t0;
+	Err nerr;
+	int err;
+
+	im = &ms->im;
+	account_conn_cfg(&ms->acct, &cfg);
+	if (cfg.via == PM_VIA_DIRECT && tls == NULL) {
+		tls = (pm_tls *)MemPtrNew(sizeof *tls);
+		rnd = (pm_rand *)MemPtrNew(sizeof *rnd);
+		tlsbuf = (unsigned char *)MemPtrNew(TLS_BUFSIZE);
+		if (tls == NULL || rnd == NULL || tlsbuf == NULL) {
+			fail("Memory", PM_ERR_NOMEM);
+			return PM_ERR_NOMEM;
+		}
+		err = pm_rand_init(rnd);
+		if (err != PM_OK) {
+			fail("Random", err);
+			return err;
+		}
+	}
+	if (tls != NULL) {
+		pm_tls_init(tls, tlsbuf, TLS_BUFSIZE);
+	}
+
+	nerr = pm_palm_net_open();
+	if (nerr != errNone) {
+		StrPrintF(s, "NetLib open failed: 0x%lx", (unsigned long)nerr);
+		say(s);
+		fail("Connect", PM_ERR_CONNECT);
+		return PM_ERR_CONNECT;
+	}
+	if (!net_logged) {
+		say_heap("NetLib open");
+		net_logged = true;
+	}
+
+	pm_conn_init(&ms->conn, &cfg, tls, rnd);
+	err = pm_conn_open(&ms->conn, ms->acct.imap_host, ms->acct.imap_port,
+		TIMEOUT_MS);
+	if (err != PM_OK) {
+		fail(cfg.via == PM_VIA_DIRECT ? "TLS" : "Connect", err);
+		return err;
+	}
+	fmt_ms(a, ms->conn.connect_ms);
+	fmt_ms(b, ms->conn.ready_ms);
+	StrPrintF(s, cfg.via == PM_VIA_DIRECT ? "Connect %s s, handshake %s s"
+		: "Connect %s s, OK %s s later", a, b);
+	say(s);
+	online = true;
+	was_online = true;
+
+	pm_imap_io_conn(&conn_io, &ms->conn);
+	io = conn_io;
+	io.read = timed_read;
+	pm_imap_init(im, &io);
+	im->progress = progress;
+
+	prog_what = "Greeting";
+	t0 = pm_plat_msec();
+	err = pm_imap_greeting(im);
+	if (err != PM_OK) {
+		fail("Greeting", err);
+		return err;
+	}
+	say_took("Greeting", t0, "");
+
+	prog_what = "Login";
+	t0 = pm_plat_msec();
+	err = pm_imap_login(im, ms->acct.address, ms->acct.password);
+	if (err != PM_OK) {
+		fail("Login", err);
+		return err;
+	}
+	say_took("Login", t0, "");
+	status[0] = 0;
+	if (im->alert[0] != 0) {
+		StrPrintF(s, "Alert: %s", im->alert);
+		say(s);
+		StrNCopy(status, s, sizeof status - 1);
+		status[sizeof status - 1] = 0;
+	}
+
+	prog_what = "Select";
+	t0 = pm_plat_msec();
+	err = pm_imap_select(im, MAILBOX);
+	if (err != PM_OK) {
+		fail("Select", err);
+		return err;
+	}
+	StrPrintF(s, ": %lu messages, uidnext %lu", im->exists, im->uidnext);
+	say_took("Select " MAILBOX, t0, s);
+	return PM_OK;
+}
+
+/* Connects again if the connection was dropped. */
+static Boolean
+ensure_online(void)
+{
+	if (online) {
+		return true;
+	}
+	if (screen != SCR_LOG) {
+		say_on_screen = false;
+		draw_status("Connecting");
+	}
+	if (was_online) {
+		applog("Connecting again");
+	}
+	return session_open() == PM_OK;
+}
+
+/* List */
+
+static void
+reload(void)
+{
+	char s[80], a[16], b[16];
+	UInt32 t0;
+	int err, n;
+
+	if (online) {
+		/* SELECT again for a fresh count. */
+		prog_what = "Select";
+		t0 = pm_plat_msec();
+		err = pm_imap_select(&ms->im, MAILBOX);
+		if (err != PM_OK) {
+			fail("Select", err);
+			return;
+		}
+		StrPrintF(s, ": %lu messages", ms->im.exists);
+		say_took("Select " MAILBOX, t0, s);
+	} else if (!ensure_online()) {
+		return;
+	}
+
+	prog_what = "Headers";
+	t0 = pm_plat_msec();
+	read_ms = 0;
+	err = pm_imap_headers(&ms->im, 0, ms->hdr, PAGE_HDRS, &n);
+	if (err != PM_OK) {
+		fail("Headers", err);
+		return;
+	}
+	nhdr = n;
+	fmt_ms(a, pm_plat_msec() - t0);
+	fmt_ms(b, read_ms);
+	StrPrintF(s, "Headers %ld in %s s (reading %s s), %lu bytes", (long)n, a,
+		b, ms->im.rx);
+	say(s);
+	say_heap("with the list");
+	say_stack();
+
+	sel = 0;
+	ltop = 0;
+	screen = SCR_LIST;
+	say_on_screen = false;
+	draw_list();
+	applog("Showing list");
+}
+
+static void
+draw_row(int i)
+{
+	RectangleType r;
+	pm_imap_hdr *h;
+	const char *subj;
+	Coord y;
+
+	y = (Coord)(ROW_TOP + (i - ltop) * ROW_H);
+	erase(0, y, SCR_W, ROW_H);
+	h = &ms->hdr[i];
+	FntSetFont((h->flags & PM_IMAP_SEEN) ? stdFont : boldFont);
+	if (!(h->flags & PM_IMAP_SEEN)) {
+		WinDrawChar(0x95, COL_MARK, y);   /* bullet */
+	}
+	WinDrawTruncChars(h->from, (Int16)StrLen(h->from), COL_FROM, y, W_FROM);
+	subj = h->subject[0] != 0 ? h->subject : "(no subject)";
+	WinDrawTruncChars(subj, (Int16)StrLen(subj), COL_SUBJ, y, W_SUBJ);
+	draw_right(h->date, SCR_W - W_DATE - 3, y, W_DATE);
+	if (i == sel) {
+		r.topLeft.x = 0;
+		r.topLeft.y = y;
+		r.extent.x = SCR_W;
+		r.extent.y = ROW_H;
+		WinInvertRectangle(&r, 0);
+	}
+}
+
+static void
+draw_list(void)
+{
+	char s[40];
+	int i;
+
+	StrPrintF(s, MAILBOX ", %lu messages", ms->im.exists);
+	draw_head(s, status[0] != 0 ? status : ms->acct.address);
+	erase(0, ROW_TOP, SCR_W, 160 - ROW_TOP);
+	if (nhdr == 0) {
+		FntSetFont(stdFont);
+		WinDrawChars("No messages", 11, TEXT_X, ROW_TOP);
+		return;
+	}
+	for (i = ltop; i < nhdr && i < ltop + ROWS; i ++) {
+		draw_row(i);
+	}
+}
+
+static void
+list_move(int to)
+{
+	if (nhdr == 0) {
+		return;
+	}
+	if (to < 0) {
+		to = 0;
+	}
+	if (to >= nhdr) {
+		to = nhdr - 1;
+	}
+	sel = to;
+	if (sel < ltop) {
+		ltop = sel;
+	} else if (sel >= ltop + ROWS) {
+		ltop = sel - ROWS + 1;
+	}
+	draw_list();
+}
+
+/* Message view */
+
+/* Control characters (tabs and the like) as spaces. */
+static void
+clean_text(char *p, UInt32 n)
+{
+	for (; n > 0; p ++, n --) {
+		if ((UInt8)*p < 0x20 && *p != '\n') {
+			*p = ' ';
+		}
+	}
+}
+
+static void
+wrap(void)
+{
+	UInt32 pos;
+	UInt16 n;
+
+	FntSetFont(stdFont);
+	nlines = 0;
+	pos = 0;
+	while (pos < textlen && nlines < LINES_MAX) {
+		lines[nlines ++] = (UInt16)pos;
+		n = FntWordWrap(text + pos, TEXT_W);
+		if (n == 0) {
+			n = 1;
+		}
+		pos += n;
+	}
+}
+
+/* Size as sent to roughly the file's own size. */
+static UInt32
+part_bytes(const pm_imap_part *p)
+{
+	return p->enc == PM_TE_BASE64 ? p->size / 4 * 3 : p->size;
+}
+
+static void
+fmt_size(char *s, UInt32 n)
+{
+	if (n < 1024) {
+		StrPrintF(s, "%lu bytes", (unsigned long)n);
+	} else {
+		StrPrintF(s, "%lu KB", (unsigned long)((n + 512) / 1024));
+	}
+}
+
+static void
+make_att(void)
+{
+	pm_imap_part *p;
+	char s[PM_IMAP_NAME + 48], z[16];
+	UInt16 len;
+	int i, n;
+
+	att[0] = 0;
+	n = 0;
+	for (i = 0; i < ms->msg.nparts; i ++) {
+		p = &ms->msg.part[i];
+		if (!p->attach) {
+			continue;
+		}
+		fmt_size(z, part_bytes(p));
+		if (p->name[0] != 0) {
+			StrPrintF(s, "%s%s (%s)", n == 0 ? "Attached: " : ", ", p->name, z);
+		} else {
+			StrPrintF(s, "%s%s/%s (%s)", n == 0 ? "Attached: " : ", ", p->type,
+				p->subtype, z);
+		}
+		len = (UInt16)StrLen(att);
+		StrNCopy(att + len, s, (Int16)(sizeof att - 1 - len));
+		att[sizeof att - 1] = 0;
+		n ++;
+	}
+	if (ms->msg.dropped > 0) {
+		StrPrintF(s, "%s%ld more parts not listed", n == 0 ? "" : ", ",
+			(long)ms->msg.dropped);
+		len = (UInt16)StrLen(att);
+		StrNCopy(att + len, s, (Int16)(sizeof att - 1 - len));
+		att[sizeof att - 1] = 0;
+	}
+}
+
+static Boolean
+has_footer(void)
+{
+	return ms->msg.text < 0 || ms->body.more;
+}
+
+/* Rows in the view: attachments, the text, then the footer. */
+static UInt16
+view_rows(void)
+{
+	return (UInt16)((att[0] != 0) + nlines + has_footer());
+}
+
+static void
+view_row(UInt16 i, Coord y)
+{
+	char s[80], a[16], b[16];
+	UInt32 start, end;
+
+	erase(0, y, SCR_W, ROW_H);
+	if (att[0] != 0) {
+		if (i == 0) {
+			FntSetFont(boldFont);
+			WinDrawTruncChars(att, (Int16)StrLen(att), TEXT_X, y, TEXT_W);
+			return;
+		}
+		i --;
+	}
+	FntSetFont(stdFont);
+	if (i < nlines) {
+		start = lines[i];
+		end = i + 1 < nlines ? lines[i + 1] : textlen;
+		while (end > start && (text[end - 1] == '\n' || text[end - 1] == ' ')) {
+			end --;
+		}
+		WinDrawTruncChars(text + start, (Int16)(end - start), TEXT_X, y, TEXT_W);
+		return;
+	}
+	FntSetFont(boldFont);
+	if (ms->msg.text < 0) {
+		StrCopy(s, "No text in this message");
+	} else if (textlen + 1 >= TEXT_MAX) {
+		fmt_size(a, ms->body.offset);
+		StrPrintF(s, "Cut off at %s, the most this screen holds", a);
+	} else {
+		fmt_size(a, ms->body.offset);
+		fmt_size(b, ms->body.size);
+		StrPrintF(s, "%s of %s loaded. M loads the rest", a, b);
+	}
+	WinDrawTruncChars(s, (Int16)StrLen(s), TEXT_X, y, TEXT_W);
+}
+
+static void
+draw_view(void)
+{
+	pm_imap_hdr *h;
+	char s[PM_IMAP_FROM + PM_IMAP_DATE + 40], a[16], b[16];
+	UInt16 i, n;
+
+	h = &ms->hdr[cur];
+	if (ms->body.more) {
+		fmt_size(a, ms->body.offset);
+		fmt_size(b, ms->body.size);
+		StrPrintF(s, "%s, %s, %s of %s", h->from, h->date, a, b);
+	} else {
+		StrPrintF(s, "%s, %s", h->from, h->date);
+	}
+	draw_head(h->subject[0] != 0 ? h->subject : "(no subject)", s);
+	erase(0, ROW_TOP, SCR_W, 160 - ROW_TOP);
+	n = view_rows();
+	for (i = 0; i < ROWS && vtop + i < n; i ++) {
+		view_row((UInt16)(vtop + i), (Coord)(ROW_TOP + i * ROW_H));
+	}
+}
+
+static void
+view_scroll(int by)
+{
+	int top, max;
+
+	max = (int)view_rows() - ROWS;
+	if (max < 0) {
+		max = 0;
+	}
+	top = (int)vtop + by;
+	if (top > max) {
+		top = max;
+	}
+	if (top < 0) {
+		top = 0;
+	}
+	if (top != vtop) {
+		vtop = (UInt16)top;
+		draw_view();
+	}
+}
+
+/* One body fetch of up to cap bytes onto the end of text. */
+static int
+fetch_body(UInt32 cap, const char *what)
+{
+	char s[120], a[16], b[16];
+	unsigned long len, from;
+	UInt32 t0;
+	int err;
+
+	prog_what = what;
+	from = ms->body.offset;
+	t0 = pm_plat_msec();
+	read_ms = 0;
+	err = pm_imap_body_fetch(&ms->im, &ms->body, cap, text + textlen,
+		TEXT_MAX - textlen, &len);
+	if (err != PM_OK) {
+		fail(what, err);
+		return err;
+	}
+	clean_text(text + textlen, len);
+	textlen += len;
+	fmt_ms(a, pm_plat_msec() - t0);
+	fmt_ms(b, read_ms);
+	StrPrintF(s, "%s %lu of %lu bytes in %s s (reading %s s), %lu characters%s",
+		what, ms->body.offset - from, ms->body.size, a, b, len,
+		ms->body.more ? ", more" : "");
+	say(s);
+	return PM_OK;
+}
+
+static void
+say_showing(void)
+{
+	char s[40 + PM_IMAP_SUBJ];
+
+	say_heap("with the message");
+	say_stack();
+	StrPrintF(s, "Showing uid %lu, %lu rows: %s", ms->hdr[cur].uid,
+		(unsigned long)view_rows(), ms->hdr[cur].subject);
+	applog(s);
+}
+
+static void
+open_msg(int i)
+{
+	pm_imap_part *p;
+	char s[100], a[16];
+	UInt32 t0;
+	int err;
+
+	if (i < 0 || i >= nhdr || !ensure_online()) {
+		return;
+	}
+	cur = i;
+	textlen = 0;
+	text[0] = 0;
+	nlines = 0;
+	vtop = 0;
+	att[0] = 0;
+	MemSet(&ms->msg, sizeof ms->msg, 0);
+	ms->msg.text = -1;
+	MemSet(&ms->body, sizeof ms->body, 0);
+	screen = SCR_VIEW;
+	say_on_screen = false;
+	draw_view();
+
+	prog_what = "Structure";
+	t0 = pm_plat_msec();
+	err = pm_imap_structure(&ms->im, ms->hdr[i].uid, &ms->msg);
+	if (err != PM_OK) {
+		ms->msg.text = -1;
+		fail("Structure", err);
+		return;
+	}
+	fmt_ms(a, pm_plat_msec() - t0);
+	if (ms->msg.text >= 0) {
+		p = &ms->msg.part[ms->msg.text];
+		StrPrintF(s, "Open uid %lu: structure %s s, %ld parts, text %s %s/%s",
+			ms->hdr[i].uid, a, (long)ms->msg.nparts, p->section, p->type,
+			p->subtype);
+	} else {
+		StrPrintF(s, "Open uid %lu: structure %s s, %ld parts, no text",
+			ms->hdr[i].uid, a, (long)ms->msg.nparts);
+	}
+	say(s);
+	make_att();
+	if (ms->msg.text >= 0) {
+		pm_imap_body_init(&ms->body, &ms->msg, ms->msg.text);
+		if (fetch_body(BODY_CAP, "Body") != PM_OK) {
+			return;
+		}
+	}
+	wrap();
+	draw_view();
+	say_showing();
+}
+
+/* Loads the rest of the body, as much as text has room for. */
+static void
+load_rest(void)
+{
+	if (ms->msg.text < 0 || !ms->body.more) {
+		return;
+	}
+	if (textlen + 1 >= TEXT_MAX) {
+		draw_status("No room for more");
+		return;
+	}
+	if (!ensure_online()) {
+		return;
+	}
+	if (fetch_body(TEXT_MAX - 1 - textlen, "Rest") != PM_OK) {
+		return;
+	}
+	wrap();
+	draw_view();
+	say_showing();
+}
+
+/* Keys */
+
+static int
+map_key(EventPtr e)
+{
+	WChar c;
+	UInt16 code;
+
+	c = e->data.keyDown.chr;
+	code = e->data.keyDown.keyCode;
+	if (c == AS_VIRTUAL_KEY) {
+		switch (code & 0xFF) {
+		case ICODE_UP_ARROW:
+			return (code & ICODE_FUNCTION) ? K_PGUP : K_UP;
+		case ICODE_DOWN_ARROW:
+			return (code & ICODE_FUNCTION) ? K_PGDN : K_DOWN;
+		case ICODE_RETURN:
+			return K_ENTER;
+		case ICODE_ESC:
+			return K_BACK;
+		default:
+			return K_NONE;
+		}
+	}
+	switch (c) {
+	case chrUpArrow:
+	case vchrPrevField:
+		return K_UP;
+	case chrDownArrow:
+	case vchrNextField:
+		return K_DOWN;
+	case vchrPageUp:
+		return K_PGUP;
+	case vchrPageDown:
+	case ' ':
+		return K_PGDN;
+	case chrLineFeed:
+	case chrCarriageReturn:
+		return K_ENTER;
+	case chrEscape:
+	case chrBackspace:
+		return K_BACK;
+	case 'm':
+	case 'M':
+		return K_MORE;
+	case 'r':
+	case 'R':
+		return K_RELOAD;
+	default:
+		return K_NONE;
+	}
+}
+
+Boolean
+mail_key(EventPtr e)
+{
+	char s[48];
+	int k;
+
+	k = map_key(e);
+	if (k == K_NONE) {
+		/* System keys (Home, Find and so on) go on to Palm OS. */
+		if (e->data.keyDown.modifiers & commandKeyMask) {
+			return false;
+		}
+		StrPrintF(s, "Key 0x%lx code 0x%lx mods 0x%lx",
+			(unsigned long)e->data.keyDown.chr,
+			(unsigned long)e->data.keyDown.keyCode,
+			(unsigned long)e->data.keyDown.modifiers);
+		applog(s);
+		return true;
+	}
+	switch (screen) {
+	case SCR_LIST:
+		if (k == K_UP) {
+			list_move(sel - 1);
+		} else if (k == K_DOWN) {
+			list_move(sel + 1);
+		} else if (k == K_PGUP) {
+			list_move(sel - (ROWS - 1));
+		} else if (k == K_PGDN) {
+			list_move(sel + (ROWS - 1));
+		} else if (k == K_ENTER) {
+			open_msg(sel);
+		} else if (k == K_RELOAD) {
+			say_on_screen = false;
+			reload();
+		}
+		break;
+	case SCR_VIEW:
+		if (k == K_UP) {
+			view_scroll(-1);
+		} else if (k == K_DOWN) {
+			view_scroll(1);
+		} else if (k == K_PGUP) {
+			view_scroll(-(ROWS - 1));
+		} else if (k == K_PGDN) {
+			view_scroll(ROWS - 1);
+		} else if (k == K_MORE) {
+			load_rest();
+		} else if (k == K_BACK) {
+			screen = SCR_LIST;
+			draw_list();
+			applog("Showing list");
+		}
+		break;
+	default:
+		if (k == K_ENTER || k == K_RELOAD) {
+			say_clear();
+			reload();
+		} else if (k == K_BACK && nhdr > 0) {
+			screen = SCR_LIST;
+			say_on_screen = false;
+			draw_list();
+			applog("Showing list");
+		}
+		break;
+	}
+	return true;
+}
+
+void
+mail_draw(void)
+{
+	switch (screen) {
+	case SCR_LIST:
+		draw_list();
+		break;
+	case SCR_VIEW:
+		draw_view();
+		break;
+	default:
+		break;
+	}
+}
+
+Boolean
+mail_active(void)
+{
+	return active;
+}
+
+Boolean
+mail_start(void)
+{
+	char s[40 + 2 * PM_TLS_HOST_MAX + PM_IMAP_USER_MAX];
+	UInt16 count;
+	Err err;
+
+	count = account_count();
+	if (count == 0) {
+		return false;
+	}
+	active = true;
+	applog_open();
+	screen = SCR_LOG;
+	say_on_screen = true;
+	WinEraseWindow();
+	draw_head("pMail", "Enter connects again");
+	say_clear();
+	pm_palm_status = net_status;
+
+	ms = (mail_state *)MemPtrNew(sizeof *ms);
+	text = (char *)MemPtrNew(TEXT_MAX);
+	lines = (UInt16 *)MemPtrNew(LINES_MAX * sizeof *lines);
+	if (ms == NULL || text == NULL || lines == NULL) {
+		say("Not enough memory");
+		return true;
+	}
+	MemSet(ms, sizeof *ms, 0);
+	StrPrintF(s, "pMail IMAP test. Sizes: state %lu, text %lu, lines %lu",
+		(unsigned long)sizeof *ms, (unsigned long)TEXT_MAX,
+		(unsigned long)(LINES_MAX * sizeof *lines));
+	say(s);
+
+	err = account_load(0, &ms->acct);
+	if (err != errNone) {
+		StrPrintF(s, "Account 1 of %lu can't be read (0x%lx)", (unsigned long)count,
+			(unsigned long)err);
+		say(s);
+		return true;
+	}
+	if (ms->acct.via == PM_VIA_DIRECT) {
+		StrPrintF(s, "Account 1 of %lu: %s at %s:%lu, TLS on the device",
+			(unsigned long)count, ms->acct.address, ms->acct.imap_host,
+			(unsigned long)ms->acct.imap_port);
+	} else {
+		pm_conn_cfg cfg;
+
+		account_conn_cfg(&ms->acct, &cfg);
+		StrPrintF(s, "Account 1 of %lu: %s at %s:%lu through %s:%lu",
+			(unsigned long)count, ms->acct.address, ms->acct.imap_host,
+			(unsigned long)ms->acct.imap_port, cfg.helper_host,
+			(unsigned long)cfg.helper_port);
+	}
+	say(s);
+	say_clock();
+	say_heap("at start");
+	reload();
+	return true;
+}
+
+void
+mail_stop(void)
+{
+	if (!active) {
+		return;
+	}
+	if (ms != NULL) {
+		session_close(true);
+		MemSet(ms, sizeof *ms, 0);   /* the password */
+		MemPtrFree(ms);
+		ms = NULL;
+	}
+	if (text != NULL) {
+		MemPtrFree(text);
+	}
+	if (lines != NULL) {
+		MemPtrFree(lines);
+	}
+	if (tlsbuf != NULL) {
+		MemSet(tlsbuf, TLS_BUFSIZE, 0);
+		MemPtrFree(tlsbuf);
+	}
+	if (rnd != NULL) {
+		MemSet(rnd, sizeof *rnd, 0);
+		MemPtrFree(rnd);
+	}
+	if (tls != NULL) {
+		MemSet(tls, sizeof *tls, 0);   /* holds the session keys */
+		MemPtrFree(tls);
+	}
+	text = NULL;
+	lines = NULL;
+	tlsbuf = NULL;
+	rnd = NULL;
+	tls = NULL;
+	applog_close();
+	active = false;
+}

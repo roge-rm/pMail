@@ -1,0 +1,8 @@
+# LOGINDISABLED: AUTHENTICATE PLAIN with a continuation, then a missing mailbox.
+S: * OK [CAPABILITY IMAP4rev1 LOGINDISABLED AUTH=PLAIN] test server ready
+C: a1 AUTHENTICATE PLAIN
+S: +
+C: AHRlc3QudXNlckBleGFtcGxlLmNvbQBhYmNkIGVmZ2ggaWprbCBtbm9w
+S: a1 OK [CAPABILITY IMAP4rev1 IDLE] logged in
+C: a2 SELECT "Archive"
+S: a2 NO [NONEXISTENT] Unknown Mailbox: Archive (Failure)

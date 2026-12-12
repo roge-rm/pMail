@@ -1,0 +1,4 @@
+# Account password instead of an app password.
+S: * OK [CAPABILITY IMAP4rev1 SASL-IR AUTH=PLAIN] ready
+C: a1 LOGIN "test.user@example.com" "account password"
+S: a1 NO [ALERT] Application-specific password required: https://support.google.com/accounts/answer/185833 (Failure)

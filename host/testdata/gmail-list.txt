@@ -1,0 +1,43 @@
+# Gmail-style session: greeting without capabilities, login, select,
+# a page of three headers (literals, encoded words, a folded subject),
+# logout. Synthetic data.
+S: * OK Gimap ready for requests from 192.0.2.10 x1mb12345678abc
+C: a1 CAPABILITY
+S: * CAPABILITY IMAP4rev1 UNSELECT IDLE NAMESPACE QUOTA ID XLIST CHILDREN X-GM-EXT-1 XYZZY SASL-IR AUTH=XOAUTH2 AUTH=PLAIN AUTH=PLAIN-CLIENTTOKEN AUTH=OAUTHBEARER AUTH=XOAUTH
+S: a1 OK Thats all she wrote! x1mb12345678abc
+C: a2 LOGIN "test.user@example.com" "abcd efgh ijkl mnop"
+S: * CAPABILITY IMAP4rev1 UNSELECT IDLE NAMESPACE QUOTA ID XLIST CHILDREN X-GM-EXT-1 UIDPLUS COMPRESS=DEFLATE ENABLE MOVE CONDSTORE ESEARCH UTF8=ACCEPT LIST-EXTENDED LIST-STATUS LITERAL- SPECIAL-USE APPENDLIMIT=35651584
+S: a2 OK test.user@example.com authenticated (Success)
+C: a3 SELECT "INBOX"
+S: * FLAGS (\Answered \Flagged \Draft \Deleted \Seen $NotPhishing $Phishing)
+S: * OK [PERMANENTFLAGS (\Answered \Flagged \Draft \Deleted \Seen $NotPhishing $Phishing \*)] Flags permitted.
+S: * OK [UIDVALIDITY 3] UIDs valid.
+S: * 57 EXISTS
+S: * 0 RECENT
+S: * OK [UIDNEXT 4130] Predicted next UID.
+S: * OK [HIGHESTMODSEQ 912345]
+S: a3 OK [READ-WRITE] INBOX selected. (Success)
+C: a4 FETCH 55:57 (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])
+S: * 55 FETCH (UID 4120 FLAGS (\Seen) RFC822.SIZE 5321 BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {*}
+| Date: Wed, 9 Dec 2026 08:15:02 -0800
+| From: "Example News" <news@example.com>
+| Subject: =?UTF-8?Q?Caf=C3=A9_menu_=E2=80=94_this_week?=
+|
+S: )
+S: * 56 FETCH (UID 4125 FLAGS () RFC822.SIZE 20480 BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {*}
+| From: =?ISO-8859-1?Q?Ren=E9e_Tremblay?= <renee@example.org>
+| Subject: =?UTF-8?B?UmU6IHBpY25pYyDigJMgc2F0dXJkYXk/?=
+|  =?UTF-8?B?IOKAnHNvb27igJ0=?=
+| Date: Thu, 10 Dec 2026 23:59:00 +0000 (UTC)
+|
+S: )
+S: * 57 FETCH (UID 4129 RFC822.SIZE 812 FLAGS (\Seen \Flagged) BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {*}
+| From: bob@example.net
+| Subject: a very long subject line that goes on and on past the eighty characters the list keeps for it
+| Date: 11 Dec 2026 07:00 -0500
+|
+S: )
+S: a4 OK Success
+C: a5 LOGOUT
+S: * BYE LOGOUT Requested
+S: a5 OK 73 good day (Success)

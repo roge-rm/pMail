@@ -33,6 +33,17 @@
 #define PM_ERR_H_NOREPLY -32  /* helper closed or went quiet before replying */
 #define PM_ERR_H_RESET   -33  /* helper reset the connection after OK */
 
+/* IMAP */
+#define PM_ERR_LOGIN     -40  /* login rejected (server text in pm_imap.text) */
+#define PM_ERR_IMAP_NO   -41  /* server answered NO */
+#define PM_ERR_IMAP_BAD  -42  /* server answered BAD */
+#define PM_ERR_NOMAILBOX -43  /* mailbox not found */
+#define PM_ERR_PROTO     -44  /* server reply not understood */
+#define PM_ERR_IMAP_BYE  -45  /* server ended the session */
+#define PM_ERR_NOAUTH    -46  /* no login method we can use */
+#define PM_ERR_GONE      -47  /* message no longer on the server */
+#define PM_ERR_CANCEL    -48  /* stopped by the user */
+
 /* Short readable text for an error code. */
 const char *pm_err_text(int err);
 
