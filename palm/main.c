@@ -7,6 +7,7 @@
 #include "pMailRsc.h"
 #include "plat_palm.h"
 #include "applog.h"
+#include "compose.h"
 #include "mailview.h"
 #include "setup.h"
 
@@ -73,7 +74,8 @@ AppHandleEvent(EventPtr e)
 		FormPtr frm = FrmInitForm(e->data.frmLoad.formID);
 
 		FrmSetActiveForm(frm);
-		FrmSetEventHandler(frm, MainFormHandleEvent);
+		FrmSetEventHandler(frm, e->data.frmLoad.formID == ComposeForm
+			? compose_form_event : MainFormHandleEvent);
 		return true;
 	}
 	return false;
@@ -113,6 +115,7 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 	} while (e.eType != appStopEvent);
 
 	setup_stop();
+	compose_stop();
 	mail_stop();
 	FrmCloseAllForms();
 	pm_palm_net_close();

@@ -23,6 +23,20 @@ UInt16 mail_account(void);
 int mail_test_login(const pm_account *a, void (*note)(const char *),
 	char *server, UInt16 max);
 
+/* The account shown, with its app password: for compose, which must not keep or show it. */
+const pm_account *mail_acct(void);
+
+/* A note on the list's header row (an error across the whole row when err). */
+void mail_note(const char *s, Boolean err);
+
+/*
+ * For a send over its own connection: the TLS state and random for the
+ * direct path (NULL on the helper path). The direct path closes the IMAP
+ * connection first, as there is one TLS buffer; the next fetch connects
+ * again. PM_OK or the error.
+ */
+int mail_send_prepare(pm_tls **tls, pm_rand **rnd);
+
 /* True once mail_start has taken over the screen. */
 Boolean mail_active(void);
 

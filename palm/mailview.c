@@ -19,6 +19,7 @@
 #include "mailview.h"
 #include "account.h"
 #include "applog.h"
+#include "compose.h"
 #include "plat_palm.h"
 #include "setup.h"
 #include "pm_cache.h"
@@ -63,7 +64,7 @@
 
 enum { SCR_LOG, SCR_LIST, SCR_VIEW };
 enum { K_NONE, K_UP, K_DOWN, K_PGUP, K_PGDN, K_ENTER, K_BACK, K_MORE, K_RELOAD,
-	K_NEXT, K_PREV, K_ACCT, K_SETUP };
+	K_NEXT, K_PREV, K_ACCT, K_SETUP, K_COMPOSE, K_DRAFT };
 
 typedef struct {
 	pm_account acct;
@@ -99,6 +100,7 @@ static const char *prog_what;
 static Boolean was_online;
 static Boolean status_err;      /* status is an error, shown across the header row */
 static UInt16 acct_idx, acct_n; /* account shown, accounts there are */
+static UInt16 ndrafts;          /* drafts of the account shown */
 static pm_imap_io conn_io;      /* pm_conn's own io, under timed_read */
 static UInt32 read_ms;          /* time spent waiting in reads */
 
@@ -471,6 +473,10 @@ list_head(void)
 		StrPrintF(r, "%ld of %ld", (long)sel + 1, (long)nhdr);
 		if (exists > (unsigned long)nhdr) {
 			StrPrintF(r + StrLen(r), ", %lu in all", exists);
+		}
+		if (ndrafts > 0) {
+			StrPrintF(r + StrLen(r), ", %u draft%s", (unsigned)ndrafts,
+				ndrafts > 1 ? "s" : "");
 		}
 	}
 	draw_head(l, r);
@@ -1196,6 +1202,12 @@ map_key(EventPtr e)
 	case 's':
 	case 'S':
 		return K_SETUP;
+	case 'c':
+	case 'C':
+		return K_COMPOSE;
+	case 'd':
+	case 'D':
+		return K_DRAFT;
 	default:
 		return K_NONE;
 	}
@@ -1243,6 +1255,11 @@ mail_key(EventPtr e)
 			switch_account();
 		} else if (k == K_SETUP) {
 			setup_settings();
+		} else if (k == K_COMPOSE) {
+			compose_new();
+		} else if (k == K_DRAFT) {
+			compose_draft();
+			head_refresh();
 		}
 		break;
 	case SCR_VIEW:
@@ -1313,6 +1330,7 @@ mail_draw(void)
 {
 	switch (screen) {
 	case SCR_LIST:
+		ndrafts = compose_drafts(ms->acct.address);
 		draw_list();
 		break;
 	case SCR_VIEW:
@@ -1384,6 +1402,44 @@ open_account(UInt16 idx)
 	sel = 0;
 	ltop = 0;
 	return true;
+}
+
+const pm_account *
+mail_acct(void)
+{
+	return &ms->acct;
+}
+
+void
+mail_note(const char *s, Boolean err)
+{
+	StrNCopy(status, s, sizeof status - 1);
+	status[sizeof status - 1] = 0;
+	status_err = err && s[0] != 0;
+}
+
+int
+mail_send_prepare(pm_tls **t, pm_rand **r)
+{
+	int err;
+
+	*t = NULL;
+	*r = NULL;
+	if (ms->acct.via != PM_VIA_DIRECT) {
+		return PM_OK;
+	}
+	prog_what = "Logout";
+	session_close(true);
+	if (tls == NULL) {
+		err = tls_alloc();
+		if (err != PM_OK) {
+			return err;
+		}
+	}
+	pm_tls_init(tls, tlsbuf, TLS_BUFSIZE);
+	*t = tls;
+	*r = rnd;
+	return PM_OK;
 }
 
 Boolean

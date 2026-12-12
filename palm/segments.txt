@@ -22,4 +22,6 @@ imap: pm_imap pm_mime pm_cache
 
 smtp: pm_smtp
 
+compose: compose
+
 ui:   mailview setup applog account
