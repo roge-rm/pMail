@@ -400,6 +400,14 @@ queue_send(unsigned long uid, int *sent)
 	t0 = pm_plat_msec();
 	err = pm_queue_send(&ms->queue, &ms->im, &ms->cache, ms->folder, uid, sent);
 	fmt_ms(a, pm_plat_msec() - t0);
+	/* A given-up entry empties the folder for a refetch. */
+	nhdr = pm_cache_count(&ms->cache);
+	if (sel >= nhdr) {
+		sel = nhdr > 0 ? nhdr - 1 : 0;
+	}
+	if (ltop > sel) {
+		ltop = sel;
+	}
 	StrPrintF(s, "Changes %s s: %ld sent, %ld waiting", a, (long)*sent,
 		(long)pm_queue_count(&ms->queue, ms->folder));
 	if (err != PM_OK) {
