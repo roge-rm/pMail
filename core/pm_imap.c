@@ -1711,6 +1711,19 @@ pm_imap_body_fetch(pm_imap *im, pm_imap_body *b, unsigned long cap,
 }
 
 int
+pm_imap_seen(pm_imap *im, unsigned long uid)
+{
+	if (uid == 0) {
+		return PM_ERR_PARAM;
+	}
+	cmd_begin(im);
+	cmd_add(im, "UID STORE ");
+	cmd_num(im, uid);
+	cmd_add(im, " +FLAGS.SILENT (\\Seen)");
+	return command(im);
+}
+
+int
 pm_imap_logout(pm_imap *im)
 {
 	int err;

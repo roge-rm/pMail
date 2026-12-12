@@ -531,6 +531,30 @@ pm_cache_hdr(pm_cache *c, int i, pm_imap_hdr *h)
 	return hdr_read(c, i, h);
 }
 
+int
+pm_cache_hdr_flags(pm_cache *c, unsigned long uid, unsigned char flags)
+{
+	unsigned char b[HDR_REC_MAX];
+	pm_imap_hdr h;
+	unsigned long i, len;
+	int err;
+
+	for (i = 0; c->cur >= 0 && i < c->dir.nh; i ++) {
+		if (c->dir.hdr[i].uid != uid) {
+			continue;
+		}
+		err = hdr_read(c, (int)i, &h);
+		if (err != PM_OK || h.flags == flags) {
+			return err;
+		}
+		h.flags = flags;
+		len = hdr_pack(&h, b);
+		err = rec_put(c, c->dir.hdr[i].rec, b, len, NULL, 0);
+		return err != PM_OK ? err : commit(c);
+	}
+	return PM_ERR_NOENT;
+}
+
 static int
 hdrs_add(pm_cache *c, const pm_imap_hdr *h, int n)
 {

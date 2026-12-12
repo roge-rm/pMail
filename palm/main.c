@@ -1,7 +1,6 @@
 /*
  * pMail. With an account in the "pMail Accounts" database it opens the
- * milestone 3 test screen (mailview.c): log in, list the Inbox, open a
- * message. With none it runs the step 2c connection test (conntest.c):
+ * message list (mailview.c). With none it runs the step 2c connection test (conntest.c):
  * Connect (or Enter) connects again through the helper, D with TLS on
  * the device, Bench (or B) runs the crypto benchmarks.
  */
@@ -97,6 +96,9 @@ MainFormHandleEvent(EventPtr e)
 		}
 		return false;
 	case penDownEvent:
+		if (mail_active()) {
+			return mail_pen(e->screenX, e->screenY);
+		}
 		if (!mail_active() && e->screenY >= BTN_Y && e->screenY < BTN_Y + BTN_H + 2) {
 			if (e->screenX >= CONNECT_X && e->screenX < CONNECT_X + CONNECT_W) {
 				conntest_run(false);

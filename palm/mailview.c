@@ -1,16 +1,19 @@
 /*
- * The milestone 3 test screen, see mailview.h, now over the cache
+ * The message list and message view (see mailview.h), over the cache
  * (core/pm_cache): the list and opened messages come from it without
- * connecting, R syncs, and a message not cached is fetched and kept.
+ * connecting, and the list syncs once at launch and on R.
  *
- * List: Up and Down move, Page Up and Page Down (Fn with the arrows) a
- * page, Enter opens, R reloads. Message: Up and Down scroll, Page keys
- * and Space a page, M loads the rest, Escape or Backspace goes back to
- * the list. Escape while a fetch is running stops it (and drops the
- * connection; the next action reconnects).
+ * List: Up and Down move, Fn with them (or Page Up and Down) a page,
+ * Enter or a tap opens, R syncs, A or Tab switches account. S is kept
+ * for settings. Message: Up and Down scroll, Space and Fn with the arrows
+ * a page, M loads the rest of a cut-off body, N and P the next (older) and
+ * previous message, Escape or Backspace goes back to the list. Escape
+ * while a fetch is running stops it (and drops the connection; the next
+ * action reconnects).
  *
- * Everything shown in the log screen and every timing goes into the
- * "pMail Log" database too. The password is never shown or logged.
+ * Errors show on the header row, in the cache's and pm_err's words; the
+ * details go to the "pMail Log" database. With no list yet they show on a
+ * log screen. The password is never shown or logged.
  */
 #include <PalmOS.h>
 #include "mailview.h"
@@ -26,6 +29,7 @@
 #define TLS_BUFSIZE  (BR_SSL_BUFSIZE_INPUT + 597)
 
 #define MAILBOX      "INBOX"
+#define FOLDER_NAME  "Inbox"   /* as shown */
 #define PAGE_HDRS    40        /* headers fetched at a time, 168 bytes each */
 #define BODY_CAP     4096UL    /* first fetch of a body, bytes as sent; 4c makes it a setting */
 #define CACHE_BUDGET PM_CACHE_BUDGET   /* 4c makes it a setting too */
@@ -59,7 +63,8 @@
 #define ICODE_FUNCTION    0x2000
 
 enum { SCR_LOG, SCR_LIST, SCR_VIEW };
-enum { K_NONE, K_UP, K_DOWN, K_PGUP, K_PGDN, K_ENTER, K_BACK, K_MORE, K_RELOAD };
+enum { K_NONE, K_UP, K_DOWN, K_PGUP, K_PGDN, K_ENTER, K_BACK, K_MORE, K_RELOAD,
+	K_NEXT, K_PREV, K_ACCT };
 
 typedef struct {
 	pm_account acct;
@@ -93,11 +98,16 @@ static char att[160];           /* attachment line, "" if none */
 static char status[100];        /* right side of the list's header row */
 static const char *prog_what;
 static Boolean was_online;
+static Boolean status_err;      /* status is an error, shown across the header row */
+static UInt16 acct_idx, acct_n; /* account shown, accounts there are */
 static pm_imap_io conn_io;      /* pm_conn's own io, under timed_read */
 static UInt32 read_ms;          /* time spent waiting in reads */
 
 static void draw_list(void);
 static void draw_view(void);
+static void head_refresh(void);
+static void fmt_size(char *s, UInt32 n);
+static UInt32 shown_bytes(void);
 
 /* Drawing */
 
@@ -133,10 +143,16 @@ static void
 draw_head(const char *left, const char *right)
 {
 	erase(0, 0, SCR_W, HEAD_H + 1);
-	FntSetFont(boldFont);
-	WinDrawTruncChars(left, (Int16)StrLen(left), 2, 0, HEAD_SPLIT - 6);
-	FntSetFont(stdFont);
-	draw_right(right, HEAD_SPLIT, 0, SCR_W - HEAD_SPLIT - 2);
+	if (status_err && screen != SCR_LOG) {
+		/* An error takes the whole row. */
+		FntSetFont(boldFont);
+		WinDrawTruncChars(status, (Int16)StrLen(status), 2, 0, SCR_W - 4);
+	} else {
+		FntSetFont(boldFont);
+		WinDrawTruncChars(left, (Int16)StrLen(left), 2, 0, HEAD_SPLIT - 6);
+		FntSetFont(stdFont);
+		draw_right(right, HEAD_SPLIT, 0, SCR_W - HEAD_SPLIT - 2);
+	}
 	WinDrawLine(0, HEAD_H, SCR_W - 1, HEAD_H);
 }
 
@@ -191,19 +207,6 @@ progress(void *ctx, unsigned long bytes)
 	return 0;
 }
 
-static void
-show_log_screen(void)
-{
-	if (screen == SCR_LOG) {
-		return;
-	}
-	screen = SCR_LOG;
-	say_on_screen = true;
-	WinEraseWindow();
-	draw_head("pMail", "");
-	say_clear();
-}
-
 /* Connection */
 
 /* pm_conn's read, timed, to tell waiting on the network from the rest. */
@@ -234,19 +237,33 @@ session_close(Boolean logout)
 }
 
 /*
- * Shows what failed on the log screen: the error, the server's text and
- * any [ALERT]. Drops the connection if it can't go on.
+ * Reports what failed. On the log screen it shows the error, the
+ * server's text and any [ALERT]; with a list or message showing it goes
+ * on the header row in plain words and the details to the log. Drops
+ * the connection if it can't go on.
  */
 static void
 fail(const char *what, int err)
 {
 	char s[40 + PM_IMAP_TEXT + PM_IMAP_CODE];
 	pm_imap *im;
+	Boolean log;
 
 	im = &ms->im;
-	show_log_screen();
+	log = screen == SCR_LOG;
 	StrPrintF(s, "%s: %s (%ld)", what, pm_err_text(err), (long)err);
 	say(s);
+	if (!log) {
+		StrPrintF(status, "%s: %s", what, pm_err_text(err));
+		if (online && im->text[0] != 0 && err != PM_ERR_CANCEL) {
+			StrNCopy(status + StrLen(status), ": ",
+				(Int16)(sizeof status - 1 - StrLen(status)));
+			StrNCopy(status + StrLen(status), im->text,
+				(Int16)(sizeof status - 1 - StrLen(status)));
+		}
+		status[sizeof status - 1] = 0;
+		status_err = true;
+	}
 	if (online && (im->code[0] != 0 || im->text[0] != 0)) {
 		StrPrintF(s, "Server: %s%s%s%s", im->code[0] != 0 ? "[" : "", im->code,
 			im->code[0] != 0 ? "] " : "", im->text);
@@ -261,9 +278,13 @@ fail(const char *what, int err)
 	}
 	say_heap("after error");
 	say_stack();
-	draw_status(nhdr > 0 ? "Enter connects again, Esc back to the list"
-		: "Enter connects again");
 	applog("Failed");
+	if (log) {
+		draw_status(nhdr > 0 ? "Enter connects again, Esc back to the list"
+			: "Enter connects again");
+	} else {
+		head_refresh();
+	}
 }
 
 static void
@@ -397,76 +418,64 @@ ensure_online(void)
 
 /* List */
 
-/* The status text after a sync or at start: alert, or what the cache holds. */
 static void
-cache_status(const char *lead)
+title_left(char *l)
 {
-	unsigned long used, budget;
-	char s[100];
-
-	if (status[0] != 0 && StrNCompare(status, "Alert", 5) == 0) {
-		return;
+	if (acct_n > 1) {
+		StrPrintF(l, "%s (%lu of %lu), " FOLDER_NAME, ms->acct.address,
+			(unsigned long)acct_idx + 1, (unsigned long)acct_n);
+	} else {
+		StrPrintF(l, "%s, " FOLDER_NAME, ms->acct.address);
 	}
-	pm_cache_usage(&ms->cache, &used, &budget);
-	StrPrintF(s, "%sCache %lu of %lu KB", lead, (used + 500) / 1000UL,
-		budget / 1000UL);
-	StrNCopy(status, s, sizeof status - 1);
-	status[sizeof status - 1] = 0;
 }
 
-/* Connects if needed, then fetches what's new into the cache and shows the list. */
 static void
-reload(void)
+list_head(void)
 {
-	char s[80], a[16], b[16], lead[24];
-	UInt32 t0;
-	int err, n;
+	char l[PM_IMAP_USER_MAX + 40], r[48];
 
-	if (online) {
-		/* SELECT again for a fresh count. */
-		prog_what = "Select";
-		t0 = pm_plat_msec();
-		err = pm_imap_select(&ms->im, MAILBOX);
-		if (err != PM_OK) {
-			fail("Select", err);
-			return;
+	title_left(l);
+	r[0] = 0;
+	if (status[0] != 0) {
+		StrNCopy(r, status, sizeof r - 1);
+		r[sizeof r - 1] = 0;
+	} else if (nhdr > 0) {
+		StrPrintF(r, "%ld of %ld", (long)sel + 1, (long)nhdr);
+		if (exists > (unsigned long)nhdr) {
+			StrPrintF(r + StrLen(r), ", %lu in all", exists);
 		}
-		StrPrintF(s, ": %lu messages", ms->im.exists);
-		say_took("Select " MAILBOX, t0, s);
-	} else if (!ensure_online()) {
-		return;
 	}
+	draw_head(l, r);
+}
 
-	prog_what = "Sync";
-	t0 = pm_plat_msec();
-	read_ms = 0;
-	err = pm_cache_sync(&ms->cache, &ms->im, ms->hdr, PAGE_HDRS, &n);
-	if (err != PM_OK) {
-		fail("Sync", err);
-		return;
-	}
-	exists = ms->im.exists;
-	nhdr = pm_cache_count(&ms->cache);
-	fmt_ms(a, pm_plat_msec() - t0);
-	fmt_ms(b, read_ms);
-	StrPrintF(s, "Sync %s s (reading %s s), %ld new, %ld cached, %lu bytes", a, b,
-		(long)n, (long)nhdr, ms->im.rx);
-	say(s);
-	say_heap("with the list");
-	say_stack();
+static void
+view_head(void)
+{
+	char l[PM_IMAP_USER_MAX + 40], r[64], a[16], b[16];
 
-	StrPrintF(lead, "%ld new. ", (long)n);
-	status[0] = 0;
-	if (ms->im.alert[0] != 0) {
-		StrPrintF(status, "Alert: %s", ms->im.alert);
+	title_left(l);
+	if (status[0] != 0) {
+		StrNCopy(r, status, sizeof r - 1);
+		r[sizeof r - 1] = 0;
+	} else {
+		StrPrintF(r, "%ld of %ld", (long)cur + 1, (long)nhdr);
+		if (ms->body.more) {
+			fmt_size(a, shown_bytes());
+			fmt_size(b, ms->body.size);
+			StrPrintF(r + StrLen(r), ", %s of %s", a, b);
+		}
 	}
-	cache_status(lead);
-	sel = 0;
-	ltop = 0;
-	screen = SCR_LIST;
-	say_on_screen = false;
-	draw_list();
-	applog("Showing list");
+	draw_head(l, r);
+}
+
+static void
+head_refresh(void)
+{
+	if (screen == SCR_LIST) {
+		list_head();
+	} else if (screen == SCR_VIEW) {
+		view_head();
+	}
 }
 
 static void
@@ -503,15 +512,9 @@ draw_row(int i)
 static void
 draw_list(void)
 {
-	char s[40];
 	int i;
 
-	if (exists != 0) {
-		StrPrintF(s, MAILBOX ", %lu messages", exists);
-	} else {
-		StrPrintF(s, MAILBOX ", %ld cached", (long)nhdr);
-	}
-	draw_head(s, status[0] != 0 ? status : ms->acct.address);
+	list_head();
 	erase(0, ROW_TOP, SCR_W, 160 - ROW_TOP);
 	if (nhdr == 0) {
 		FntSetFont(stdFont);
@@ -523,12 +526,10 @@ draw_list(void)
 	}
 }
 
+/* Selects row to, scrolling the list to show it. */
 static void
-list_move(int to)
+list_select(int to)
 {
-	if (nhdr == 0) {
-		return;
-	}
 	if (to < 0) {
 		to = 0;
 	}
@@ -541,7 +542,80 @@ list_move(int to)
 	} else if (sel >= ltop + ROWS) {
 		ltop = sel - ROWS + 1;
 	}
+}
+
+static void
+list_move(int to)
+{
+	if (nhdr == 0) {
+		return;
+	}
+	list_select(to);
 	draw_list();
+}
+
+/* Connects if needed, then fetches what's new into the cache and shows the list. */
+static void
+reload(void)
+{
+	char s[100], a[16], b[16];
+	UInt32 t0;
+	Boolean was_list;
+	int err, n;
+
+	if (online) {
+		/* SELECT again for a fresh count. */
+		prog_what = "Select";
+		t0 = pm_plat_msec();
+		err = pm_imap_select(&ms->im, MAILBOX);
+		if (err != PM_OK) {
+			fail("Select", err);
+			return;
+		}
+		StrPrintF(s, ": %lu messages", ms->im.exists);
+		say_took("Select " MAILBOX, t0, s);
+	} else if (!ensure_online()) {
+		return;
+	}
+
+	prog_what = "Sync";
+	t0 = pm_plat_msec();
+	read_ms = 0;
+	err = pm_cache_sync(&ms->cache, &ms->im, ms->hdr, PAGE_HDRS, &n);
+	if (err != PM_OK) {
+		fail("Sync", err);
+		return;
+	}
+	exists = ms->im.exists;
+	nhdr = pm_cache_count(&ms->cache);
+	fmt_ms(a, pm_plat_msec() - t0);
+	fmt_ms(b, read_ms);
+	StrPrintF(s, "Sync %s s (reading %s s), %ld new, %ld cached, %lu bytes", a, b,
+		(long)n, (long)nhdr, ms->im.rx);
+	say(s);
+	say_heap("with the list");
+	say_stack();
+
+	status[0] = 0;
+	status_err = false;
+	if (ms->im.alert[0] != 0) {
+		StrPrintF(status, "Alert: %s", ms->im.alert);
+	} else if (n > 0) {
+		StrPrintF(status, "%ld new", (long)n);
+	}
+	/* Keep the same message selected when new ones came in above it. */
+	was_list = screen == SCR_LIST;
+	if (was_list && sel > 0 && n > 0 && n < PAGE_HDRS) {
+		ltop += n;
+		list_select(sel + n);
+	} else {
+		sel = 0;
+		ltop = 0;
+	}
+	screen = SCR_LIST;
+	say_on_screen = false;
+	draw_list();
+	applog("Showing list");
 }
 
 /* Message view */
@@ -635,11 +709,18 @@ has_footer(void)
 	return ms->msg.text < 0 || ms->body.more;
 }
 
-/* Rows in the view: attachments, the text, then the footer. */
+/* Rows above the text: from and date, subject, attachments if any. */
+static UInt16
+hdr_rows(void)
+{
+	return (UInt16)(2 + (att[0] != 0));
+}
+
+/* Rows in the view: the header block, the text, then the footer. */
 static UInt16
 view_rows(void)
 {
-	return (UInt16)((att[0] != 0) + nlines + has_footer());
+	return (UInt16)(hdr_rows() + nlines + has_footer());
 }
 
 /* Bytes as sent shown so far; a cut cached body counts its text instead. */
@@ -659,18 +740,32 @@ text_full(void)
 static void
 view_row(UInt16 i, Coord y)
 {
-	char s[80], a[16], b[16];
+	char s[PM_IMAP_SUBJ + 20], a[16], b[16];
 	UInt32 start, end;
 
 	erase(0, y, SCR_W, ROW_H);
-	if (att[0] != 0) {
+	if (i < hdr_rows()) {
+		pm_imap_hdr *h = &ms->curh;
+		const char *v;
+
 		if (i == 0) {
+			StrPrintF(s, "From: %s", h->from);
+			FntSetFont(boldFont);
+			WinDrawTruncChars(s, (Int16)StrLen(s), TEXT_X, y, TEXT_W - W_DATE - 10);
+			FntSetFont(stdFont);
+			draw_right(h->date, SCR_W - W_DATE - 3, y, W_DATE);
+		} else if (i == 1) {
+			v = h->subject[0] != 0 ? h->subject : "(no subject)";
+			StrPrintF(s, "Subject: %s", v);
+			FntSetFont(stdFont);
+			WinDrawTruncChars(s, (Int16)StrLen(s), TEXT_X, y, TEXT_W);
+		} else {
 			FntSetFont(boldFont);
 			WinDrawTruncChars(att, (Int16)StrLen(att), TEXT_X, y, TEXT_W);
-			return;
 		}
-		i --;
+		return;
 	}
+	i = (UInt16)(i - hdr_rows());
 	FntSetFont(stdFont);
 	if (i < nlines) {
 		start = lines[i];
@@ -698,19 +793,9 @@ view_row(UInt16 i, Coord y)
 static void
 draw_view(void)
 {
-	pm_imap_hdr *h;
-	char s[PM_IMAP_FROM + PM_IMAP_DATE + 40], a[16], b[16];
 	UInt16 i, n;
 
-	h = &ms->curh;
-	if (ms->body.more) {
-		fmt_size(a, shown_bytes());
-		fmt_size(b, ms->body.size);
-		StrPrintF(s, "%s, %s, %s of %s", h->from, h->date, a, b);
-	} else {
-		StrPrintF(s, "%s, %s", h->from, h->date);
-	}
-	draw_head(h->subject[0] != 0 ? h->subject : "(no subject)", s);
+	view_head();
 	erase(0, ROW_TOP, SCR_W, 160 - ROW_TOP);
 	n = view_rows();
 	for (i = 0; i < ROWS && vtop + i < n; i ++) {
@@ -796,6 +881,42 @@ cache_body(void)
 	}
 }
 
+/* Shows the list again, at the row last on screen. */
+static void
+back_to_list(void)
+{
+	screen = SCR_LIST;
+	say_on_screen = false;
+	draw_list();
+	applog("Showing list");
+}
+
+/* The open message is read: in the list now, and on the server if connected. */
+static void
+mark_seen(void)
+{
+	char s[80];
+	int err;
+
+	if (ms->curh.flags & PM_IMAP_SEEN) {
+		return;
+	}
+	ms->curh.flags |= PM_IMAP_SEEN;
+	pm_cache_hdr_flags(&ms->cache, ms->curh.uid, ms->curh.flags);
+	if (!online) {
+		return;   /* the next sync brings the server's flags; milestone 6 queues this */
+	}
+	prog_what = "Mark read";
+	err = pm_imap_seen(&ms->im, ms->curh.uid);
+	if (err != PM_OK) {
+		StrPrintF(s, "Mark read: %s (%ld)", pm_err_text(err), (long)err);
+		say(s);
+		if (ms->im.err != PM_OK) {
+			session_close(false);
+		}
+	}
+}
+
 static void
 open_msg(int i)
 {
@@ -809,6 +930,7 @@ open_msg(int i)
 		return;
 	}
 	cur = i;
+	list_select(i);
 	textlen = 0;
 	text[0] = 0;
 	nlines = 0;
@@ -827,6 +949,7 @@ open_msg(int i)
 		say_on_screen = false;
 		make_att();
 		wrap();
+		mark_seen();
 		draw_view();
 		fmt_ms(a, pm_plat_msec() - t0);
 		StrPrintF(s, "Open uid %lu from the cache in %s s, %lu characters",
@@ -857,6 +980,7 @@ open_msg(int i)
 	if (err != PM_OK) {
 		ms->msg.text = -1;
 		fail("Structure", err);
+		back_to_list();
 		return;
 	}
 	fmt_ms(a, pm_plat_msec() - t0);
@@ -874,12 +998,14 @@ open_msg(int i)
 	if (ms->msg.text >= 0) {
 		pm_imap_body_init(&ms->body, &ms->msg, ms->msg.text);
 		if (fetch_body(BODY_CAP, "Body") != PM_OK) {
+			back_to_list();
 			return;
 		}
 	}
 	wrap();
-	draw_view();
 	cache_body();
+	mark_seen();
+	draw_view();
 	say_showing();
 }
 
@@ -910,6 +1036,62 @@ load_rest(void)
 	draw_view();
 	cache_body();
 	say_showing();
+}
+
+/* The next (older, by 1) or previous message in the list. */
+static void
+view_step(int by)
+{
+	int to;
+
+	to = cur + by;
+	if (to < 0 || to >= nhdr) {
+		StrCopy(status, by > 0 ? "No older messages" : "No newer messages");
+		status_err = false;
+		view_head();
+		return;
+	}
+	open_msg(to);
+}
+
+/* Switch to the next account: its cached list at once, then a sync. */
+static Boolean open_account(UInt16 idx);
+
+static void
+switch_account(void)
+{
+	if (acct_n < 2 || !ready) {
+		return;
+	}
+	prog_what = "Logout";
+	session_close(true);
+	if (cache_ok) {
+		pm_cache_close(&ms->cache);
+		cache_ok = false;
+	}
+	account_wipe(&ms->acct);
+	ready = false;
+	exists = 0;
+	nhdr = 0;
+	sel = 0;
+	ltop = 0;
+	was_online = false;
+	status[0] = 0;
+	status_err = false;
+	screen = SCR_LOG;
+	say_on_screen = true;
+	WinEraseWindow();
+	draw_head("pMail", "Switching account");
+	say_clear();
+	if (!open_account((UInt16)((acct_idx + 1) % acct_n))) {
+		return;
+	}
+	if (nhdr == 0) {
+		reload();
+		return;
+	}
+	back_to_list();
+	reload();
 }
 
 /* Keys */
@@ -960,6 +1142,16 @@ map_key(EventPtr e)
 	case 'r':
 	case 'R':
 		return K_RELOAD;
+	case 'n':
+	case 'N':
+		return K_NEXT;
+	case 'p':
+	case 'P':
+		return K_PREV;
+	case 'a':
+	case 'A':
+	case chrHorizontalTabulation:
+		return K_ACCT;
 	default:
 		return K_NONE;
 	}
@@ -972,6 +1164,10 @@ mail_key(EventPtr e)
 	int k;
 
 	k = map_key(e);
+	if (k != K_NONE && screen != SCR_LOG && status[0] != 0) {
+		status[0] = 0;
+		status_err = false;
+	}
 	if (k == K_NONE) {
 		/* System keys (Home, Find and so on) go on to Palm OS. */
 		if (e->data.keyDown.modifiers & commandKeyMask) {
@@ -999,6 +1195,8 @@ mail_key(EventPtr e)
 		} else if (k == K_RELOAD) {
 			say_on_screen = false;
 			reload();
+		} else if (k == K_ACCT) {
+			switch_account();
 		}
 		break;
 	case SCR_VIEW:
@@ -1012,10 +1210,12 @@ mail_key(EventPtr e)
 			view_scroll(ROWS - 1);
 		} else if (k == K_MORE) {
 			load_rest();
+		} else if (k == K_NEXT) {
+			view_step(1);
+		} else if (k == K_PREV) {
+			view_step(-1);
 		} else if (k == K_BACK) {
-			screen = SCR_LIST;
-			draw_list();
-			applog("Showing list");
+			back_to_list();
 		}
 		break;
 	default:
@@ -1026,12 +1226,34 @@ mail_key(EventPtr e)
 			say_clear();
 			reload();
 		} else if (k == K_BACK && nhdr > 0) {
-			screen = SCR_LIST;
-			say_on_screen = false;
-			draw_list();
-			applog("Showing list");
+			back_to_list();
+		} else if (k == K_ACCT) {
+			switch_account();
 		}
 		break;
+	}
+	return true;
+}
+
+Boolean
+mail_pen(Coord x, Coord y)
+{
+	int row;
+
+	(void)x;
+	if (screen != SCR_LIST || y < ROW_TOP || nhdr == 0) {
+		return false;
+	}
+	row = ltop + (y - ROW_TOP) / ROW_H;
+	if (row >= nhdr || row >= ltop + ROWS) {
+		return true;
+	}
+	status[0] = 0;
+	status_err = false;
+	if (row == sel) {
+		open_msg(row);
+	} else {
+		list_move(row);
 	}
 	return true;
 }
@@ -1051,6 +1273,73 @@ mail_draw(void)
 	}
 }
 
+/* Loads account idx, opens its cache and the folder. False if it can't, shown on the log screen. */
+static Boolean
+open_account(UInt16 idx)
+{
+	/* Longest status line: address, three hosts' worth of text and ports. */
+	char s[96 + PM_IMAP_USER_MAX + 2 * PM_TLS_HOST_MAX + 40];
+	char name[32];
+	const char *p;
+	UInt32 hash;
+	Err err;
+	int perr;
+
+	acct_idx = idx;
+	err = account_load(idx, &ms->acct);
+	if (err != errNone) {
+		StrPrintF(s, "Account %lu of %lu can't be read (0x%lx)",
+			(unsigned long)idx + 1, (unsigned long)acct_n, (unsigned long)err);
+		say(s);
+		draw_head("pMail", "Account can't be read");
+		return false;
+	}
+	if (ms->acct.via == PM_VIA_DIRECT) {
+		StrPrintF(s, "Account %lu of %lu: %s at %s:%lu, TLS on the device",
+			(unsigned long)idx + 1, (unsigned long)acct_n, ms->acct.address,
+			ms->acct.imap_host, (unsigned long)ms->acct.imap_port);
+	} else {
+		pm_conn_cfg cfg;
+
+		account_conn_cfg(&ms->acct, &cfg);
+		StrPrintF(s, "Account %lu of %lu: %s at %s:%lu through %s:%lu",
+			(unsigned long)idx + 1, (unsigned long)acct_n, ms->acct.address,
+			ms->acct.imap_host, (unsigned long)ms->acct.imap_port,
+			cfg.helper_host, (unsigned long)cfg.helper_port);
+	}
+	say(s);
+	say_clock();
+	say_heap("at start");
+	ready = true;
+
+	/* FNV-1a of the lower-case address names the account's cache. */
+	hash = 2166136261UL;
+	for (p = ms->acct.address; *p != 0; p ++) {
+		hash = (hash ^ (UInt8)((*p >= 'A' && *p <= 'Z') ? *p + 32 : *p))
+			* 16777619UL;
+	}
+	StrPrintF(name, "pMail Cache %08lx", (unsigned long)hash);
+	perr = pm_cache_open(&ms->cache, name, CACHE_BUDGET, BODY_CAP);
+	if (perr == PM_OK) {
+		perr = pm_cache_folder(&ms->cache, MAILBOX);
+	}
+	if (perr != PM_OK) {
+		StrPrintF(s, "Cache: %s (%ld)", pm_err_text(perr), (long)perr);
+		say(s);
+		draw_head("pMail", "Cache can't be opened");
+		return false;
+	}
+	cache_ok = true;
+	StrPrintF(s, "Cache %s: %ld headers, %ld bodies, uidvalidity %lu", name,
+		(long)pm_cache_count(&ms->cache), (long)pm_cache_body_count(&ms->cache),
+		pm_cache_uidvalidity(&ms->cache));
+	say(s);
+	nhdr = pm_cache_count(&ms->cache);
+	sel = 0;
+	ltop = 0;
+	return true;
+}
+
 Boolean
 mail_active(void)
 {
@@ -1060,10 +1349,8 @@ mail_active(void)
 Boolean
 mail_start(void)
 {
-	/* Longest status line: address, three hosts' worth of text and ports. */
-	char s[96 + PM_IMAP_USER_MAX + 2 * PM_TLS_HOST_MAX + 40];
+	char s[100];
 	UInt16 count;
-	Err err;
 
 	count = account_count();
 	if (count == 0) {
@@ -1073,6 +1360,7 @@ mail_start(void)
 	ready = false;
 	exists = 0;
 	cache_ok = false;
+	acct_n = count;
 	applog_open();
 	screen = SCR_LOG;
 	say_on_screen = true;
@@ -1090,80 +1378,20 @@ mail_start(void)
 		return true;
 	}
 	MemSet(ms, sizeof *ms, 0);
-	StrPrintF(s, "pMail IMAP test. Sizes: state %lu, text %lu, lines %lu",
+	StrPrintF(s, "pMail. Sizes: state %lu, text %lu, lines %lu",
 		(unsigned long)sizeof *ms, (unsigned long)TEXT_MAX,
 		(unsigned long)(LINES_MAX * sizeof *lines));
 	say(s);
 
-	err = account_load(0, &ms->acct);
-	if (err != errNone) {
-		StrPrintF(s, "Account 1 of %lu can't be read (0x%lx)", (unsigned long)count,
-			(unsigned long)err);
-		say(s);
-		draw_head("pMail", "Account can't be read");
+	if (!open_account(0)) {
 		return true;
 	}
-	if (ms->acct.via == PM_VIA_DIRECT) {
-		StrPrintF(s, "Account 1 of %lu: %s at %s:%lu, TLS on the device",
-			(unsigned long)count, ms->acct.address, ms->acct.imap_host,
-			(unsigned long)ms->acct.imap_port);
-	} else {
-		pm_conn_cfg cfg;
-
-		account_conn_cfg(&ms->acct, &cfg);
-		StrPrintF(s, "Account 1 of %lu: %s at %s:%lu through %s:%lu",
-			(unsigned long)count, ms->acct.address, ms->acct.imap_host,
-			(unsigned long)ms->acct.imap_port, cfg.helper_host,
-			(unsigned long)cfg.helper_port);
+	if (nhdr > 0) {
+		/* Show the cached list at once, then sync. */
+		back_to_list();
+		applog("Showing cached list");
 	}
-	say(s);
-	say_clock();
-	say_heap("at start");
-	ready = true;
-
-	{
-		char name[32];
-		const char *p;
-		UInt32 hash;
-
-		/* FNV-1a of the lower-case address names the account's cache. */
-		hash = 2166136261UL;
-		for (p = ms->acct.address; *p != 0; p ++) {
-			hash = (hash ^ (UInt8)((*p >= 'A' && *p <= 'Z') ? *p + 32 : *p))
-				* 16777619UL;
-		}
-		StrPrintF(name, "pMail Cache %08lx", (unsigned long)hash);
-		err = pm_cache_open(&ms->cache, name, CACHE_BUDGET, BODY_CAP);
-		if (err == PM_OK) {
-			err = pm_cache_folder(&ms->cache, MAILBOX);
-		}
-		if (err != PM_OK) {
-			StrPrintF(s, "Cache: %s (%ld)", pm_err_text(err), (long)err);
-			say(s);
-			draw_head("pMail", "Cache can't be opened");
-			return true;
-		}
-		cache_ok = true;
-		StrPrintF(s, "Cache %s: %ld headers, %ld bodies, uidvalidity %lu", name,
-			(long)pm_cache_count(&ms->cache),
-			(long)pm_cache_body_count(&ms->cache),
-			pm_cache_uidvalidity(&ms->cache));
-		say(s);
-	}
-	nhdr = pm_cache_count(&ms->cache);
-	if (nhdr == 0) {
-		reload();
-		return true;
-	}
-	/* Show the cached list at once, no connection. */
-	status[0] = 0;
-	cache_status("");
-	sel = 0;
-	ltop = 0;
-	screen = SCR_LIST;
-	say_on_screen = false;
-	draw_list();
-	applog("Showing cached list");
+	reload();
 	return true;
 }
 

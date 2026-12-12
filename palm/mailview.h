@@ -1,7 +1,7 @@
 /*
- * The milestone 3 test screen: logs in with the first account, lists
- * the newest Inbox headers and opens a message. Milestone 4's message
- * list and view replace it.
+ * The message list and message view: the account's cached Inbox at once,
+ * synced at launch and on a key, messages opened from the cache or
+ * fetched, a key to switch accounts.
  */
 #ifndef MAILVIEW_H
 #define MAILVIEW_H
@@ -15,6 +15,9 @@ Boolean mail_start(void);
 Boolean mail_active(void);
 
 Boolean mail_key(EventPtr e);
+
+/* A pen tap; true if it was used. */
+Boolean mail_pen(Coord x, Coord y);
 void mail_draw(void);
 
 /* Logs out and frees everything, at app exit. */

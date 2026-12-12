@@ -98,6 +98,9 @@ int pm_cache_body_count(const pm_cache *c);
 /* Header i, 0 the newest. seq is 0. */
 int pm_cache_hdr(pm_cache *c, int i, pm_imap_hdr *h);
 
+/* Set the flags kept for a header (the list shows them). PM_ERR_NOENT if not held. */
+int pm_cache_hdr_flags(pm_cache *c, unsigned long uid, unsigned char flags);
+
 /* Does the folder have this body cached? */
 int pm_cache_has_body(const pm_cache *c, unsigned long uid);
 

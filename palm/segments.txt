@@ -19,3 +19,5 @@ sym:  chacha20_ct poly1305_ctmul32 poly1305_ctmul poly1305_i15 ghash_ctmul32
       ghash_ctmul aes_common aes_ct aes_ct_ctr aes_ct_enc aes_small_ctr aes_small_enc
 
 imap: pm_imap pm_mime pm_cache
+
+ui:   mailview applog account

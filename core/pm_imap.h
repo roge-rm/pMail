@@ -202,6 +202,9 @@ void pm_imap_body_init(pm_imap_body *b, const pm_imap_msg *m, int part);
 int pm_imap_body_fetch(pm_imap *im, pm_imap_body *b, unsigned long cap,
 	char *out, unsigned long max, unsigned long *len);
 
+/* Set \Seen on a message (UID STORE), as opening it should. */
+int pm_imap_seen(pm_imap *im, unsigned long uid);
+
 int pm_imap_logout(pm_imap *im);
 
 /* Exposed for tests. */
