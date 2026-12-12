@@ -1,8 +1,15 @@
 # multipart/mixed: alternative text, a PDF, an inline image, a file name
 # as a literal, an RFC 2231 name and a forwarded message.
 S: * OK [CAPABILITY IMAP4rev1 AUTH=PLAIN] ready
-C: a1 UID FETCH 4200 BODYSTRUCTURE
-S: * 60 FETCH (UID 4200 BODYSTRUCTURE ((("TEXT" "PLAIN" ("CHARSET" "ISO-8859-1") NIL NIL "QUOTED-PRINTABLE" 120 4 NIL NIL NIL)("TEXT" "HTML" ("CHARSET" "ISO-8859-1") NIL NIL "7BIT" 410 9 NIL NIL NIL) "ALTERNATIVE" ("BOUNDARY" "b2") NIL NIL)("APPLICATION" "PDF" ("NAME" "Report Q4.pdf") "<f_abc123>" NIL "BASE64" 48212 NIL ("ATTACHMENT" ("FILENAME" "Report Q4.pdf")) NIL)("IMAGE" "PNG" ("NAME" {13}
+C: a1 UID FETCH 4200 (BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID REFERENCES FROM REPLY-TO TO CC DATE SUBJECT)])
+S: * 60 FETCH (UID 4200 BODY[HEADER.FIELDS (MESSAGE-ID REFERENCES FROM REPLY-TO TO CC DATE SUBJECT)] {*}
+| From: Support <support@example.net>
+| To: "Person 01" <person01@example.com>, "Person 02" <person02@example.com>, "Person 03" <person03@example.com>, "Person 04" <person04@example.com>, "Person 05" <person05@example.com>, "Person 06" <person06@example.com>, "Person 07" <person07@example.com>, "Person 08" <person08@example.com>, "Person 09" <person09@example.com>, "Person 10" <person10@example.com>, "Person 11" <person11@example.com>
+| Message-ID: <xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@example.com>
+| Subject: Report
+| Subject: Second subject is ignored
+| 
+S:  BODYSTRUCTURE ((("TEXT" "PLAIN" ("CHARSET" "ISO-8859-1") NIL NIL "QUOTED-PRINTABLE" 120 4 NIL NIL NIL)("TEXT" "HTML" ("CHARSET" "ISO-8859-1") NIL NIL "7BIT" 410 9 NIL NIL NIL) "ALTERNATIVE" ("BOUNDARY" "b2") NIL NIL)("APPLICATION" "PDF" ("NAME" "Report Q4.pdf") "<f_abc123>" NIL "BASE64" 48212 NIL ("ATTACHMENT" ("FILENAME" "Report Q4.pdf")) NIL)("IMAGE" "PNG" ("NAME" {13}
 S: photo "1".png) "<ii_x9>" NIL "BASE64" 9120 NIL ("INLINE" ("FILENAME" {13}
 S: photo "1".png)) NIL)("TEXT" "PLAIN" ("CHARSET" "UTF-8" "NAME" "notes.txt") NIL NIL "BASE64" 300 4 NIL ("ATTACHMENT" ("FILENAME*" "utf-8''r%C3%A9sum%C3%A9.txt")) NIL NIL)("MESSAGE" "RFC822" NIL NIL NIL "7BIT" 2100 ("Tue, 8 Dec 2026 10:00:00 +0000" "Fwd" (("A" NIL "a" "example.com")) NIL NIL NIL NIL NIL NIL "<m@example.com>") ("TEXT" "PLAIN" ("CHARSET" "US-ASCII") NIL NIL "7BIT" 40 2 NIL NIL NIL) 50 NIL NIL NIL) "MIXED" ("BOUNDARY" "b1") NIL NIL))
 S: a1 OK Success

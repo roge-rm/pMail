@@ -83,8 +83,42 @@ typedef struct {
 	unsigned char attach;          /* disposition attachment, or a named non-text part */
 } pm_imap_part;
 
+/*
+ * What a reply or forward needs from the original's header, fetched with
+ * its structure. Values are decoded to Latin-1 and cut to fit: a longer
+ * Message-ID is dropped, References keeps its newest IDs, an address list
+ * keeps the whole addresses that fit.
+ */
+#define PM_ENV_ID    100
+#define PM_ENV_REFS  400
+#define PM_ENV_ADDR  128   /* From, Reply-To */
+#define PM_ENV_LIST  256   /* To, Cc */
+#define PM_ENV_DATE  40
+#define PM_ENV_SUBJ  160
+#define PM_ENV_FIELDS 8
+
+typedef struct {
+	int have;                      /* 1 once fetched */
+	char msgid[PM_ENV_ID];         /* "<id@host>" */
+	char refs[PM_ENV_REFS];        /* "<a@x> <b@y>" */
+	char from[PM_ENV_ADDR];
+	char replyto[PM_ENV_ADDR];
+	char to[PM_ENV_LIST];
+	char cc[PM_ENV_LIST];
+	char date[PM_ENV_DATE];
+	char subject[PM_ENV_SUBJ];
+} pm_imap_env;
+
+/* Scanner state while the header comes in. */
+typedef struct {
+	int st, field, nlen, over;
+	char name[12];
+	unsigned len;
+} pm_envscan;
+
 typedef struct {
 	unsigned long uid;
+	pm_imap_env env;
 	int nparts;
 	int dropped;                   /* leaves past PM_IMAP_PARTS */
 	int text;                      /* part to show, -1 if none */
@@ -138,6 +172,7 @@ typedef struct {
 	unsigned long over;            /* entries past the room given */
 	pm_imap_hdr oh;                /* the entry being read past it */
 	pm_hdrscan hs;
+	pm_envscan es;
 	/*
 	 * Called as data comes in, with the bytes read so far for this
 	 * command. Return nonzero to stop (the call returns PM_ERR_CANCEL
@@ -187,8 +222,15 @@ int pm_imap_headers_uid(pm_imap *im, unsigned long from_uid, pm_imap_hdr *h,
 int pm_imap_flags(pm_imap *im, unsigned long lo, unsigned long hi,
 	pm_imap_flag *f, int max, int *n, unsigned long *over);
 
-/* BODYSTRUCTURE of a message, and the part to show picked. */
+/* BODYSTRUCTURE of a message, and the part to show picked, with m->env. */
 int pm_imap_structure(pm_imap *im, unsigned long uid, pm_imap_msg *m);
+
+/*
+ * The header fields a reply needs (Message-ID, References, From,
+ * Reply-To, To, Cc, Date, Subject) on their own, for a message whose
+ * structure came from somewhere else. pm_imap_structure gets them too.
+ */
+int pm_imap_envelope(pm_imap *im, unsigned long uid, pm_imap_env *env);
 
 /* Start reading part (index into m->part, usually m->text) of the message. */
 void pm_imap_body_init(pm_imap_body *b, const pm_imap_msg *m, int part);

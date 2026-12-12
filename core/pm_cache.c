@@ -8,12 +8,15 @@
 #define VERSION      1UL
 #define DIR_VERSION  1UL
 #define HDR_REC_MAX  192
-#define BODY_HEAD    1280
 #define ATT_BYTES    74       /* type 12, subtype 16, name 40, size 4, enc, cs */
 #define BF_MORE      1
 #define BF_RESUME    2
 #define BF_TEXT      4
 #define BODY_FIXED   42       /* bytes before the decoder state */
+#define ENV_BYTES    (PM_ENV_ID + PM_ENV_REFS + 2 * PM_ENV_ADDR + 2 * PM_ENV_LIST \
+	+ PM_ENV_DATE + PM_ENV_SUBJ)
+#define BODY_HEAD    (BODY_FIXED + sizeof(pm_textdec) + PM_IMAP_PARTS * ATT_BYTES + ENV_BYTES)
+#define BODY_VERSION 2        /* 1 had no reply fields; still read */
 
 static void
 put32(unsigned char *p, unsigned long v)
@@ -798,26 +801,95 @@ pm_cache_has_body(const pm_cache *c, unsigned long uid)
  * Body record: 0 version, 1 flags, 2 parts dropped, 3 attachment count,
  * 4 transfer encoding, 5 charset, 6 html, 7 pad, 8 uid, 12 part size,
  * 16 offset, 20 text length, 24 section (16), 40 decoder state length (2),
- * then the decoder state, the attachments, the text.
+ * then the decoder state, the attachments, the reply fields, the text.
+ * The reply fields (version 2) are the pm_imap_env strings each ending
+ * in a NUL, or nothing if they weren't fetched; their length is what's
+ * left over.
  */
+
+static char *
+env_str(pm_imap_env *e, int f)
+{
+	switch (f) {
+	case 0: return e->msgid;
+	case 1: return e->refs;
+	case 2: return e->from;
+	case 3: return e->replyto;
+	case 4: return e->to;
+	case 5: return e->cc;
+	case 6: return e->date;
+	default: return e->subject;
+	}
+}
+
+static const unsigned short env_max[PM_ENV_FIELDS] = {
+	PM_ENV_ID, PM_ENV_REFS, PM_ENV_ADDR, PM_ENV_ADDR, PM_ENV_LIST, PM_ENV_LIST,
+	PM_ENV_DATE, PM_ENV_SUBJ
+};
+
+/* Reads n bytes of reply fields into e. 0 if they don't parse. */
+static int
+env_get(pm_imap_env *e, const unsigned char *p, unsigned long n)
+{
+	unsigned long pos, i;
+	int f;
+
+	memset(e, 0, sizeof *e);
+	if (n == 0) {
+		return 1;
+	}
+	pos = 0;
+	for (f = 0; f < PM_ENV_FIELDS; f ++) {
+		for (i = pos; i < n && p[i] != 0; i ++) {
+		}
+		if (i >= n || i - pos >= env_max[f]) {
+			return 0;
+		}
+		memcpy(env_str(e, f), p + pos, i - pos + 1);
+		pos = i + 1;
+	}
+	if (pos != n) {
+		return 0;
+	}
+	e->have = 1;
+	return 1;
+}
 int
 pm_cache_body_put(pm_cache *c, const pm_imap_msg *m, const pm_imap_body *b,
 	const char *text, unsigned long len)
 {
 	unsigned char head[BODY_HEAD], *p;
-	unsigned long rec, total, flags;
+	unsigned long rec, total, flags, elen, cap;
 	int i, err, na;
 
 	if (c->cur < 0) {
 		return PM_ERR_PARAM;
+	}
+	na = 0;
+	for (i = 0; i < m->nparts; i ++) {
+		if (m->part[i].attach) {
+			na ++;
+		}
+	}
+	elen = 0;
+	if (m->env.have) {
+		for (i = 0; i < PM_ENV_FIELDS; i ++) {
+			elen += strlen(env_str((pm_imap_env *)&m->env, i)) + 1;
+		}
+	}
+	/* The whole record, decoder state and all, has to fit the reader's buffer. */
+	cap = PM_CACHE_BODY_BUF - 1 - BODY_FIXED - sizeof b->dec
+		- (unsigned long)na * ATT_BYTES - elen;
+	if (cap > c->body_cap) {
+		cap = c->body_cap;
 	}
 	flags = 0;
 	if (b->more) {
 		flags |= BF_MORE;
 	}
 	flags |= BF_RESUME;
-	if (len > c->body_cap) {
-		len = c->body_cap;
+	if (len > cap) {
+		len = cap;
 		flags |= BF_MORE;
 		flags &= ~(unsigned long)BF_RESUME;
 	}
@@ -825,15 +897,9 @@ pm_cache_body_put(pm_cache *c, const pm_imap_msg *m, const pm_imap_body *b,
 		flags |= BF_TEXT;
 	}
 	memset(head, 0, BODY_FIXED);
-	head[0] = 1;
+	head[0] = BODY_VERSION;
 	head[1] = (unsigned char)flags;
 	head[2] = (unsigned char)m->dropped;
-	na = 0;
-	for (i = 0; i < m->nparts; i ++) {
-		if (m->part[i].attach) {
-			na ++;
-		}
-	}
 	head[3] = (unsigned char)na;
 	head[4] = (unsigned char)b->dec.te.te;
 	head[5] = (unsigned char)b->dec.cs.cs;
@@ -864,6 +930,16 @@ pm_cache_body_put(pm_cache *c, const pm_imap_msg *m, const pm_imap_body *b,
 		p[72] = a->enc;
 		p[73] = a->cs;
 		p += ATT_BYTES;
+	}
+	if (m->env.have) {
+		pm_imap_env *e = (pm_imap_env *)&m->env;
+
+		for (i = 0; i < PM_ENV_FIELDS; i ++) {
+			unsigned long n = strlen(env_str(e, i)) + 1;
+
+			memcpy(p, env_str(e, i), n);
+			p += n;
+		}
 	}
 	if ((unsigned long)(p - head) > sizeof head) {
 		return PM_ERR_PARAM;
@@ -908,7 +984,7 @@ pm_cache_body_get(pm_cache *c, unsigned long uid, pm_imap_msg *m,
 	int *restart)
 {
 	const unsigned char *p;
-	unsigned long total, tlen, dlen, flags;
+	unsigned long total, tlen, dlen, elen, flags;
 	int i, k, na, err;
 
 	*len = 0;
@@ -929,11 +1005,14 @@ pm_cache_body_get(pm_cache *c, unsigned long uid, pm_imap_msg *m,
 	na = p[3];
 	tlen = get32(p + 20);
 	dlen = ((unsigned long)p[40] << 8) | p[41];
-	if (p[0] != 1 || na > PM_IMAP_PARTS || dlen > total || get32(p + 8) != uid
-		|| BODY_FIXED + dlen + (unsigned long)na * ATT_BYTES + tlen != total)
+	if ((p[0] != 1 && p[0] != BODY_VERSION) || na > PM_IMAP_PARTS || dlen > total
+		|| get32(p + 8) != uid
+		|| BODY_FIXED + dlen + (unsigned long)na * ATT_BYTES + tlen > total
+		|| (p[0] == 1 && BODY_FIXED + dlen + (unsigned long)na * ATT_BYTES + tlen != total))
 	{
 		return PM_ERR_CORRUPT;
 	}
+	elen = total - BODY_FIXED - dlen - (unsigned long)na * ATT_BYTES - tlen;
 
 	memset(m, 0, sizeof *m);
 	m->uid = uid;
@@ -973,6 +1052,10 @@ pm_cache_body_get(pm_cache *c, unsigned long uid, pm_imap_msg *m,
 		a->attach = 1;
 		p += ATT_BYTES;
 	}
+	if (!env_get(&m->env, p, elen)) {
+		return PM_ERR_CORRUPT;
+	}
+	p += elen;
 	memmove(buf, p, tlen);
 	buf[tlen] = 0;
 	*len = tlen;

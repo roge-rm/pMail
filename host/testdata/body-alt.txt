@@ -1,7 +1,19 @@
 # Gmail multipart/alternative: structure, then the QP text/plain part.
 S: * OK [CAPABILITY IMAP4rev1 AUTH=PLAIN] ready
-C: a1 UID FETCH 4125 BODYSTRUCTURE
-S: * 56 FETCH (UID 4125 BODYSTRUCTURE (("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "QUOTED-PRINTABLE" 116 4 NIL NIL NIL)("TEXT" "HTML" ("CHARSET" "UTF-8") NIL NIL "QUOTED-PRINTABLE" 1893 38 NIL NIL NIL) "ALTERNATIVE" ("BOUNDARY" "000000000000a1b2c3d4e5f60718") NIL NIL))
+C: a1 UID FETCH 4125 (BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID REFERENCES FROM REPLY-TO TO CC DATE SUBJECT)])
+S: * 56 FETCH (UID 4125 BODYSTRUCTURE (("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "QUOTED-PRINTABLE" 116 4 NIL NIL NIL)("TEXT" "HTML" ("CHARSET" "UTF-8") NIL NIL "QUOTED-PRINTABLE" 1893 38 NIL NIL NIL) "ALTERNATIVE" ("BOUNDARY" "000000000000a1b2c3d4e5f60718") NIL NIL) BODY[HEADER.FIELDS (MESSAGE-ID REFERENCES FROM REPLY-TO TO CC DATE SUBJECT)] {*}
+| Message-ID: <CAF=abc123+x@mail.gmail.com>
+| References: <ref01.abcdefghij@mail.example.com> <ref02.abcdefghij@mail.example.com> <ref03.abcdefghij@mail.example.com> <ref04.abcdefghij@mail.example.com> <ref05.abcdefghij@mail.example.com>
+|  <ref06.abcdefghij@mail.example.com> <ref07.abcdefghij@mail.example.com> <ref08.abcdefghij@mail.example.com> <ref09.abcdefghij@mail.example.com> <ref10.abcdefghij@mail.example.com> <ref11.abcdefghij@mail.example.com> <ref12.abcdefghij@mail.example.com> <ref13.abcdefghij@mail.example.com> <ref14.abcdefghij@mail.example.com> <ref15.abcdefghij@mail.example.com>
+| From: =?UTF-8?Q?Ren=C3=A9e_Tremblay?= <renee@example.org>
+| Reply-To: Lists <list@example.org>
+| To: "Martin, Alex" <alex@example.com>, test.user@example.com,
+| 	Dana Lee <dana@example.com>
+| Cc: Test User <TEST.USER@example.com>, carol@example.net, alex@example.com
+| Date: Wed, 9 Dec 2026 10:15:00 -0500
+| Subject: =?UTF-8?Q?Caf=C3=A9?= plans
+| 
+S: )
 S: a1 OK Success
 C: a2 UID FETCH 4125 BODY.PEEK[1]<0.4096>
 S: * 56 FETCH (UID 4125 BODY[1]<0> {*}

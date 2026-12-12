@@ -132,10 +132,12 @@ int pm_cache_sync(pm_cache *c, pm_imap *im, pm_imap_hdr *tmp, int tmpmax,
 	int *nnew);
 
 /*
- * Keep a body: m (its attachments and whether it has text), b (where the
- * fetch is up to, with the decoder) and the decoded text of len bytes.
- * Text past the body cap is cut and the entry says more can be loaded
- * (from the start again). Replaces an earlier copy of the same message.
+ * Keep a body: m (its attachments, whether it has text and the reply
+ * fields if they came), b (where the fetch is up to, with the decoder)
+ * and the decoded text of len bytes. Text past the body cap, or past what
+ * fits PM_CACHE_BODY_BUF with the rest of the record, is cut and the
+ * entry says more can be loaded (from the start again). Replaces an
+ * earlier copy of the same message.
  */
 int pm_cache_body_put(pm_cache *c, const pm_imap_msg *m, const pm_imap_body *b,
 	const char *text, unsigned long len);
@@ -147,7 +149,8 @@ int pm_cache_body_put(pm_cache *c, const pm_imap_msg *m, const pm_imap_body *b,
  * wasn't kept: the text shown is fine, but loading the rest means
  * dropping it and fetching from b->offset 0 again. PM_ERR_NOENT if the
  * message isn't cached. m->text is 0 if there's text, else -1, and only
- * the attachments are in m->part.
+ * the attachments are in m->part. m->env.have is 0 for a body kept
+ * before the reply fields were (record version 1).
  */
 int pm_cache_body_get(pm_cache *c, unsigned long uid, pm_imap_msg *m,
 	pm_imap_body *b, char *buf, unsigned long max, unsigned long *len,

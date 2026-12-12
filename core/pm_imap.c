@@ -25,8 +25,11 @@
 #define M_BODY    3
 #define M_UIDHDRS 4
 #define M_FLAGS   5
+#define M_ENV     6
 
 #define MAX_DEPTH 8
+
+#define ENV_ITEM  "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID REFERENCES FROM REPLY-TO TO CC DATE SUBJECT)]"
 
 /* pm_conn as an io */
 
@@ -609,6 +612,251 @@ feed_hdrs(pm_imap *im, int t)
 	return PM_OK;
 }
 
+/* Reply fields: Message-ID, References, From, Reply-To, To, Cc, Date, Subject. */
+
+#define ES_START 0
+#define ES_NAME  1
+#define ES_VALUE 2
+
+static const char *const env_names[PM_ENV_FIELDS] = {
+	"message-id", "references", "from", "reply-to", "to", "cc", "date", "subject"
+};
+
+static char *
+env_slot(pm_imap_env *e, int f, unsigned *max)
+{
+	switch (f) {
+	case 0: *max = sizeof e->msgid; return e->msgid;
+	case 1: *max = sizeof e->refs; return e->refs;
+	case 2: *max = sizeof e->from; return e->from;
+	case 3: *max = sizeof e->replyto; return e->replyto;
+	case 4: *max = sizeof e->to; return e->to;
+	case 5: *max = sizeof e->cc; return e->cc;
+	case 6: *max = sizeof e->date; return e->date;
+	default: *max = sizeof e->subject; return e->subject;
+	}
+}
+
+/* Length of the whole addresses at the start of an address list cut at n. */
+static unsigned
+list_whole(const char *s, unsigned n)
+{
+	unsigned i, last;
+	int q, a;
+
+	last = 0;
+	q = a = 0;
+	for (i = 0; i < n; i ++) {
+		if (q) {
+			if (s[i] == '\\' && i + 1 < n) {
+				i ++;
+			} else if (s[i] == '"') {
+				q = 0;
+			}
+		} else if (s[i] == '"') {
+			q = 1;
+		} else if (s[i] == '<') {
+			a = 1;
+		} else if (s[i] == '>') {
+			a = 0;
+		} else if ((s[i] == ',' || s[i] == ';') && !a) {
+			last = i;
+		}
+	}
+	return last;
+}
+
+/* The field being read is done: a cut value is trimmed to what's still right. */
+static void
+env_field_end(pm_imap_env *e, pm_envscan *s)
+{
+	char *p;
+	unsigned max;
+
+	if (s->field <= 0 || !s->over) {
+		return;
+	}
+	p = env_slot(e, s->field - 1, &max);
+	switch (s->field - 1) {
+	case 0:
+		p[0] = 0;
+		break;
+	case 2: case 3: case 4: case 5:
+		p[list_whole(p, s->len)] = 0;
+		break;
+	default:
+		break;
+	}
+}
+
+static void
+env_put(pm_imap_env *e, pm_envscan *s, char c)
+{
+	char *p, *q;
+	unsigned max;
+
+	if (s->field <= 0) {
+		return;
+	}
+	p = env_slot(e, s->field - 1, &max);
+	if (s->len + 1 >= max && s->field - 1 == 1) {
+		/* References: drop the oldest IDs to make room. */
+		q = strchr(p, '>');
+		if (q == NULL) {
+			s->len = 0;
+		} else {
+			q ++;
+			while (*q == ' ') {
+				q ++;
+			}
+			s->len = (unsigned)strlen(q);
+			memmove(p, q, s->len);
+		}
+		p[s->len] = 0;
+	}
+	if (s->len + 1 >= max) {
+		s->over = 1;
+		return;
+	}
+	if (c == '\t') {
+		c = ' ';
+	}
+	p[s->len ++] = c;
+	p[s->len] = 0;
+}
+
+static void
+env_byte(pm_imap_env *e, pm_envscan *s, unsigned char c)
+{
+	char *p;
+	unsigned max;
+	int f;
+
+	if (c == '\r') {
+		return;
+	}
+	switch (s->st) {
+	case ES_START:
+		if (c == ' ' || c == '\t') {
+			s->st = ES_VALUE;
+			env_put(e, s, ' ');
+			return;
+		}
+		env_field_end(e, s);
+		s->field = 0;
+		if (c == '\n') {
+			return;
+		}
+		s->nlen = 0;
+		s->st = ES_NAME;
+		/* fall through */
+	case ES_NAME:
+		if (c == ':') {
+			s->name[s->nlen] = 0;
+			s->st = ES_VALUE;
+			for (f = 0; f < PM_ENV_FIELDS; f ++) {
+				if (pm_mime_ieq(s->name, env_names[f])) {
+					p = env_slot(e, f, &max);
+					/* A repeated field keeps its first value. */
+					if (p[0] == 0) {
+						s->field = f + 1;
+						s->len = 0;
+						s->over = 0;
+					}
+					break;
+				}
+			}
+		} else if (c == '\n') {
+			s->st = ES_START;
+		} else if (s->nlen + 1 < (int)sizeof s->name) {
+			s->name[s->nlen ++] = (char)c;
+		}
+		return;
+	default:
+		if (c == '\n') {
+			s->st = ES_START;
+			return;
+		}
+		env_put(e, s, (char)c);
+		return;
+	}
+}
+
+/* White space collapsed and trimmed, in place. */
+static void
+squeeze(char *p)
+{
+	char *o, *start;
+	int sp;
+
+	o = start = p;
+	sp = 0;
+	for (; *p != 0; p ++) {
+		if (*p == ' ') {
+			sp = o != start;
+			continue;
+		}
+		if (sp) {
+			*o ++ = ' ';
+		}
+		sp = 0;
+		*o ++ = *p;
+	}
+	*o = 0;
+}
+
+/* All of it read: values decoded. */
+static void
+env_end(pm_imap_env *e, pm_envscan *s)
+{
+	char tmp[PM_ENV_LIST];
+	char *p;
+	unsigned max;
+	int f;
+
+	env_field_end(e, s);
+	s->field = 0;
+	for (f = 0; f < PM_ENV_FIELDS; f ++) {
+		p = env_slot(e, f, &max);
+		if (f < 2) {
+			squeeze(p);
+			continue;
+		}
+		copy_cut(tmp, p, sizeof tmp);
+		pm_mime_header(tmp, p, max);
+	}
+	e->have = 1;
+}
+
+static int
+feed_env(pm_imap *im, pm_imap_env *e, int t)
+{
+	unsigned long i;
+	long r;
+	unsigned char b[32];
+	int k;
+
+	memset(e, 0, sizeof *e);
+	memset(&im->es, 0, sizeof im->es);
+	if (t == T_STR) {
+		for (i = 0; im->tok[i] != 0; i ++) {
+			env_byte(e, &im->es, (unsigned char)im->tok[i]);
+		}
+	} else if (t == T_LIT) {
+		while (im->lit > 0) {
+			r = lit_read(im, b, sizeof b);
+			if (r < 0) {
+				return (int)r;
+			}
+			for (k = 0; k < (int)r; k ++) {
+				env_byte(e, &im->es, b[k]);
+			}
+		}
+	}
+	env_end(e, &im->es);
+	return PM_OK;
+}
+
 static void
 body_byte(pm_imap *im, unsigned char c)
 {
@@ -1041,6 +1289,19 @@ fetch_items(pm_imap *im, unsigned long seq)
 			m->nparts = 0;
 			m->dropped = 0;
 			t = bs_body(im, m, "", 0);
+			if (t < 0) {
+				return t;
+			}
+			any = 1;
+			continue;
+		}
+		if (pm_mime_iprefix(im->tok, "BODY[HEADER.FIELDS")
+			&& (m != NULL || im->mode == M_ENV)) {
+			t = lex(im);
+			if (t < 0) {
+				return t;
+			}
+			t = feed_env(im, m != NULL ? &m->env : (pm_imap_env *)im->dst, t);
 			if (t < 0) {
 				return t;
 			}
@@ -1605,7 +1866,7 @@ pm_imap_structure(pm_imap *im, unsigned long uid, pm_imap_msg *m)
 	cmd_begin(im);
 	cmd_add(im, "UID FETCH ");
 	cmd_num(im, uid);
-	cmd_add(im, " BODYSTRUCTURE");
+	cmd_add(im, " (BODYSTRUCTURE " ENV_ITEM ")");
 	im->mode = M_STRUCT;
 	im->dst = m;
 	im->n = 0;
@@ -1635,6 +1896,26 @@ pm_imap_structure(pm_imap *im, unsigned long uid, pm_imap_msg *m)
 		m->text_html = 1;
 	}
 	return PM_OK;
+}
+
+int
+pm_imap_envelope(pm_imap *im, unsigned long uid, pm_imap_env *env)
+{
+	int err;
+
+	memset(env, 0, sizeof *env);
+	cmd_begin(im);
+	cmd_add(im, "UID FETCH ");
+	cmd_num(im, uid);
+	cmd_add(im, " " ENV_ITEM);
+	im->mode = M_ENV;
+	im->dst = env;
+	im->n = 0;
+	err = command(im);
+	if (err != PM_OK) {
+		return err;
+	}
+	return im->n == 0 ? PM_ERR_GONE : PM_OK;
 }
 
 void

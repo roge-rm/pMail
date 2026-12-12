@@ -13,6 +13,7 @@
 #include "pm_plat.h"
 #include "pm_imap.h"
 #include "pm_mime.h"
+#include "pm_reply.h"
 
 static int failures;
 
@@ -654,6 +655,21 @@ test_bodies(int chunk)
 		CHECK_STR(m.part[1].subtype, "html");
 		CHECK(m.part[0].enc == PM_TE_QP && m.part[0].cs == PM_CS_UTF8);
 		CHECK(m.part[0].size == 116 && m.part[1].size == 1893);
+		CHECK(m.env.have);
+		CHECK_STR(m.env.msgid, "<CAF=abc123+x@mail.gmail.com>");
+		/* 15 IDs of 35 bytes: the newest 11 fit in 400. */
+		CHECK(strncmp(m.env.refs, "<ref05.", 7) == 0);
+		CHECK(strlen(m.env.refs) == 11 * 35 + 10);
+		CHECK(strcmp(m.env.refs + strlen(m.env.refs) - 35,
+			"<ref15.abcdefghij@mail.example.com>") == 0);
+		CHECK_STR(m.env.from, "Ren\xe9" "e Tremblay <renee@example.org>");
+		CHECK_STR(m.env.replyto, "Lists <list@example.org>");
+		CHECK_STR(m.env.to, "\"Martin, Alex\" <alex@example.com>, test.user@example.com, "
+			"Dana Lee <dana@example.com>");
+		CHECK_STR(m.env.cc, "Test User <TEST.USER@example.com>, carol@example.net, "
+			"alex@example.com");
+		CHECK_STR(m.env.date, "Wed, 9 Dec 2026 10:15:00 -0500");
+		CHECK_STR(m.env.subject, "Caf\xe9 plans");
 		read_body(&im, &m, out, sizeof out);
 		CHECK_STR(out, "Hi Ren\xe9" "e,\n\nThe \"new\" caf\xe9 opens Friday - see you there...\n");
 		check_done(&fk, __LINE__);
@@ -678,6 +694,13 @@ test_bodies(int chunk)
 		CHECK_STR(m.part[5].section, "5");
 		CHECK_STR(m.part[5].subtype, "rfc822");
 		CHECK(m.part[5].attach && m.part[5].size == 2100);
+		/* A Message-ID too long to keep is dropped; a long To keeps whole addresses. */
+		CHECK(m.env.have && m.env.msgid[0] == 0 && m.env.refs[0] == 0);
+		CHECK_STR(m.env.subject, "Report");
+		CHECK_STR(m.env.from, "Support <support@example.net>");
+		CHECK(strlen(m.env.to) < PM_ENV_LIST && strlen(m.env.to) > 200);
+		CHECK(strncmp(m.env.to, "\"Person 01\" <person01@example.com>, ", 35) == 0);
+		CHECK(m.env.to[strlen(m.env.to) - 1] == '>');
 		read_body(&im, &m, out, sizeof out);
 		CHECK_STR(out, "Price: 5 \xa3 \xe9t\xe9\n");
 		check_done(&fk, __LINE__);
@@ -687,6 +710,7 @@ test_bodies(int chunk)
 		CHECK(pm_imap_greeting(&im) == PM_OK);
 		CHECK(pm_imap_structure(&im, 4300, &m) == PM_OK);
 		CHECK(m.nparts == 1 && m.text == 0 && m.text_html);
+		CHECK(!m.env.have);
 		CHECK_STR(m.part[0].section, "1");
 		read_body(&im, &m, out, sizeof out);
 		CHECK_STR(out, "Hello there & welcome!\n\n* One\n* Two -> three\n\nCaf\xe9 \"ok\" ?\n\nEnd");
@@ -1226,6 +1250,197 @@ test_cache_sync(int chunk)
 	pm_cache_close(&c);
 }
 
+
+/* The reply fields kept with a body, and a body from before them. */
+static void
+test_cache_env(void)
+{
+	pm_cache c;
+	pm_imap_msg m;
+	pm_imap_body b;
+	static char buf[PM_CACHE_BODY_BUF];
+	static unsigned char raw[PM_CACHE_BODY_BUF];
+	static char big[PM_CACHE_BODY_BUF];
+	unsigned long len, rlen, rec;
+	int restart, i;
+
+	store_wipe();
+	CHECK(pm_cache_open(&c, "t7", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	mk_body(&m, &b, 700, 5, 0);
+	m.env.have = 1;
+	strcpy(m.env.msgid, "<id@x>");
+	strcpy(m.env.refs, "<a@x> <b@x>");
+	strcpy(m.env.from, "A <a@x>");
+	strcpy(m.env.to, "me@x, \"B, C\" <bc@x>");
+	strcpy(m.env.cc, "");
+	strcpy(m.env.date, "Wed, 9 Dec 2026 10:15:00 -0500");
+	strcpy(m.env.subject, "Hi");
+	CHECK(pm_cache_body_put(&c, &m, &b, "hello", 5) == PM_OK);
+	pm_cache_close(&c);
+	CHECK(pm_cache_open(&c, "t7", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	memset(&m, 0x55, sizeof m);
+	CHECK(pm_cache_body_get(&c, 700, &m, &b, buf, sizeof buf, &len, &restart) == PM_OK);
+	CHECK(len == 5 && strcmp(buf, "hello") == 0);
+	CHECK(m.env.have && m.nparts == 1);
+	CHECK_STR(m.env.msgid, "<id@x>");
+	CHECK_STR(m.env.refs, "<a@x> <b@x>");
+	CHECK_STR(m.env.from, "A <a@x>");
+	CHECK_STR(m.env.replyto, "");
+	CHECK_STR(m.env.to, "me@x, \"B, C\" <bc@x>");
+	CHECK_STR(m.env.cc, "");
+	CHECK_STR(m.env.subject, "Hi");
+	pm_cache_close(&c);
+
+	/* Every field full: the record still fits the reader's buffer, with the text cut. */
+	CHECK(pm_cache_open(&c, "t7", PM_CACHE_BUDGET, PM_CACHE_BODY_MAX) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	mk_body(&m, &b, 701, 0, 0);
+	for (i = 1; i < PM_IMAP_PARTS; i ++) {
+		m.part[i] = m.part[1];
+	}
+	m.nparts = PM_IMAP_PARTS;
+	m.env.have = 1;
+	memset(m.env.msgid, 'i', PM_ENV_ID - 1);
+	memset(m.env.refs, 'r', PM_ENV_REFS - 1);
+	memset(m.env.from, 'f', PM_ENV_ADDR - 1);
+	memset(m.env.replyto, 'p', PM_ENV_ADDR - 1);
+	memset(m.env.to, 't', PM_ENV_LIST - 1);
+	memset(m.env.cc, 'c', PM_ENV_LIST - 1);
+	memset(m.env.date, 'd', PM_ENV_DATE - 1);
+	memset(m.env.subject, 's', PM_ENV_SUBJ - 1);
+	memset(big, 'x', sizeof big);
+	CHECK(pm_cache_body_put(&c, &m, &b, big, PM_CACHE_BODY_MAX) == PM_OK);
+	CHECK(pm_cache_body_get(&c, 701, &m, &b, buf, sizeof buf, &len, &restart) == PM_OK);
+	CHECK(len < PM_CACHE_BODY_MAX && len > 25000 && b.more && restart);
+	CHECK(m.env.have && strlen(m.env.refs) == PM_ENV_REFS - 1);
+	CHECK(strlen(m.env.subject) == PM_ENV_SUBJ - 1 && m.nparts == PM_IMAP_PARTS - 1);
+
+	/* A version 1 record (no reply fields) reads back with none. */
+	mk_body(&m, &b, 702, 5, 0);
+	CHECK(pm_cache_body_put(&c, &m, &b, "old", 3) == PM_OK);
+	rec = c.dir.body[c.dir.nb - 1].rec;
+	CHECK(pm_plat_store_get(c.store, rec, raw, sizeof raw, &rlen) == PM_OK);
+	CHECK(raw[0] == 2);
+	raw[0] = 1;
+	CHECK(pm_plat_store_put(c.store, rec, raw, rlen, NULL, 0) == PM_OK);
+	memset(&m, 0x55, sizeof m);
+	CHECK(pm_cache_body_get(&c, 702, &m, &b, buf, sizeof buf, &len, &restart) == PM_OK);
+	CHECK(!m.env.have && m.env.msgid[0] == 0 && m.env.to[0] == 0);
+	CHECK(len == 3 && strcmp(buf, "old") == 0 && m.nparts == 1);
+	/* Version 1 with bytes left over, or reply fields that don't parse: corrupt. */
+	memmove(raw + rlen - 2, raw + rlen - 3, 3);
+	raw[rlen - 3] = 'z';
+	CHECK(pm_plat_store_put(c.store, rec, raw, rlen + 1, NULL, 0) == PM_OK);
+	CHECK(pm_cache_body_get(&c, 702, &m, &b, buf, sizeof buf, &len, &restart)
+		== PM_ERR_CORRUPT);
+	raw[0] = 2;
+	CHECK(pm_plat_store_put(c.store, rec, raw, rlen + 1, NULL, 0) == PM_OK);
+	CHECK(pm_cache_body_get(&c, 702, &m, &b, buf, sizeof buf, &len, &restart)
+		== PM_ERR_CORRUPT);
+	pm_cache_close(&c);
+}
+
+/* Subject, addresses and the quoted text of a reply or forward. */
+static void
+test_reply(void)
+{
+	pm_imap_env e;
+	pm_imap_msg m;
+	pm_imap_hdr h;
+	pm_imap_body b;
+	static char out[PM_REPLY_BODY_MAX + 1];
+	static char text[40000];
+	char s[PM_ENV_REFS];
+	unsigned long n, i;
+
+	pm_reply_subject("Lunch", "Re: ", s, sizeof s);
+	CHECK_STR(s, "Re: Lunch");
+	pm_reply_subject("RE: Lunch", "Re: ", s, sizeof s);
+	CHECK_STR(s, "RE: Lunch");
+	pm_reply_subject("re:Lunch", "Re: ", s, sizeof s);
+	CHECK_STR(s, "re:Lunch");
+	pm_reply_subject("Read this", "Re: ", s, sizeof s);
+	CHECK_STR(s, "Re: Read this");
+	pm_reply_subject("", "Re: ", s, sizeof s);
+	CHECK_STR(s, "Re: ");
+	pm_reply_subject("Fw: x", "Fwd: ", s, sizeof s);
+	CHECK_STR(s, "Fw: x");
+	pm_reply_subject("Re: x", "Fwd: ", s, sizeof s);
+	CHECK_STR(s, "Fwd: Re: x");
+	pm_reply_subject("abcdefgh", "Re: ", s, 8);
+	CHECK_STR(s, "Re: abc");
+
+	memset(&e, 0, sizeof e);
+	strcpy(e.from, "A <a@x.com>");
+	CHECK_STR(pm_reply_to(&e), "A <a@x.com>");
+	strcpy(e.replyto, "List <l@x.com>");
+	CHECK_STR(pm_reply_to(&e), "List <l@x.com>");
+
+	/* Reply all: own address (any case) and the To dropped, each once, names kept. */
+	strcpy(e.to, "\"Martin, Alex\" <alex@x.com>, Me <ME@x.com>, l@x.com, bob@x.com");
+	strcpy(e.cc, "bob@x.com, Carol <carol@x.com>, Alex <ALEX@x.com>, undisclosed-recipients:;");
+	CHECK(pm_reply_cc(&e, "List <l@x.com>", "me@x.com", s, sizeof s) == 3);
+	CHECK_STR(s, "\"Martin, Alex\" <alex@x.com>, bob@x.com, Carol <carol@x.com>");
+	CHECK(pm_reply_cc(&e, "", "me@x.com", s, 40) == 2);
+	CHECK_STR(s, "\"Martin, Alex\" <alex@x.com>, l@x.com");
+
+	/* References: the original's and its Message-ID, oldest dropped. */
+	memset(&e, 0, sizeof e);
+	strcpy(e.msgid, "<m@x>");
+	pm_reply_refs(&e, s, sizeof s);
+	CHECK_STR(s, "<m@x>");
+	strcpy(e.refs, "<a@x> <b@x> <c@x>");
+	pm_reply_refs(&e, s, sizeof s);
+	CHECK_STR(s, "<a@x> <b@x> <c@x> <m@x>");
+	pm_reply_refs(&e, s, 18);
+	CHECK_STR(s, "<b@x> <c@x> <m@x>");
+	e.msgid[0] = 0;
+	pm_reply_refs(&e, s, sizeof s);
+	CHECK_STR(s, "<a@x> <b@x> <c@x>");
+
+	/* Quoting: blank line first, blank lines as ">", trailing ones dropped. */
+	strcpy(text, "Hi,\n\nSee you.\n\n");
+	n = pm_reply_quote(out, sizeof out, "9 Dec 2026", "Alex", text, strlen(text), 0);
+	CHECK_STR(out, "\n\nOn 9 Dec 2026, Alex wrote:\n> Hi,\n>\n> See you.\n");
+	CHECK(n == strlen(out));
+	n = pm_reply_quote(out, sizeof out, "9 Dec 2026", "Alex", "Hi", 2, 1);
+	CHECK_STR(out, "\n\nOn 9 Dec 2026, Alex wrote:\n> Hi\n\n(cut off)\n");
+	/* Past the field's limit: cut at a line and said so. */
+	for (i = 0; i + 10 < sizeof text; i += 10) {
+		memcpy(text + i, "123456789\n", 10);
+	}
+	n = pm_reply_quote(out, sizeof out, "d", "w", text, i, 0);
+	CHECK(n == strlen(out) && n <= PM_REPLY_BODY_MAX && n > PM_REPLY_BODY_MAX - 20);
+	CHECK(strcmp(out + n - 23, "> 123456789\n\n(cut off)\n") == 0);
+	/* One line longer than all of it is cut inside the line. */
+	memset(text, 'y', sizeof text);
+	n = pm_reply_quote(out, 100, "d", "w", text, sizeof text, 0);
+	CHECK(n == 98 && strcmp(out + n - 11, "\n(cut off)\n") == 0 && out[n - 12] == 'y');
+
+	/* Forward: the block, attachments not included, the text as it is. */
+	mk_body(&m, &b, 9, 0, 0);
+	memset(&h, 0, sizeof h);
+	strcpy(h.from, "Alex");
+	strcpy(h.date, "9 Dec 2026");
+	strcpy(h.subject, "Short subj");
+	n = pm_reply_forward(out, sizeof out, &m, &h, "Body\n> old\n", 11, 0);
+	CHECK_STR(out, "\n\n---------- Forwarded message ----------\nFrom: Alex\n"
+		"Date: 9 Dec 2026\nSubject: Short subj\nNot included: Report.pdf\n\nBody\n> old\n");
+	m.env.have = 1;
+	strcpy(m.env.from, "Alex <a@x.com>");
+	strcpy(m.env.date, "Wed, 9 Dec 2026 10:15:00 -0500");
+	strcpy(m.env.subject, "Long subject");
+	strcpy(m.env.to, "me@x.com");
+	strcpy(m.env.cc, "c@x.com");
+	m.nparts = 0;
+	n = pm_reply_forward(out, sizeof out, &m, &h, "Body", 4, 1);
+	CHECK_STR(out, "\n\n---------- Forwarded message ----------\nFrom: Alex <a@x.com>\n"
+		"Date: Wed, 9 Dec 2026 10:15:00 -0500\nSubject: Long subject\nTo: me@x.com\n"
+		"Cc: c@x.com\n\nBody\n\n(cut off)\n");
+}
+
 int
 main(void)
 {
@@ -1253,13 +1468,16 @@ main(void)
 	test_cache_corrupt();
 	test_cache_cap_body();
 	test_cache_budget();
+	test_cache_env();
+	test_reply();
 	for (chunk = 0; chunk <= 7; chunk += 7) {
 		test_cache_sync(chunk);
 	}
 	printf("sizes: pm_cache %u, ", (unsigned)sizeof(pm_cache));
-	printf("pm_imap %u, pm_imap_msg %u, pm_imap_body %u, pm_imap_hdr %u\n",
+	printf("pm_imap %u, pm_imap_msg %u, pm_imap_body %u, pm_imap_hdr %u, pm_imap_env %u\n",
 		(unsigned)sizeof(pm_imap), (unsigned)sizeof(pm_imap_msg),
-		(unsigned)sizeof(pm_imap_body), (unsigned)sizeof(pm_imap_hdr));
+		(unsigned)sizeof(pm_imap_body), (unsigned)sizeof(pm_imap_hdr),
+		(unsigned)sizeof(pm_imap_env));
 	if (failures != 0) {
 		printf("%d failed\n", failures);
 		return 1;

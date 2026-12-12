@@ -39,7 +39,8 @@
 #define ICODE_BACKSPACE   0x03
 #define ICODE_FUNCTION    0x2000
 
-#define DRAFT_VERSION  1
+#define DRAFT_VERSION  2   /* 1 had no In-Reply-To and References; still read */
+#define DRAFT_STRS     (1 + F_COUNT + 2)
 
 enum { F_TO, F_CC, F_SUBJ, F_BODY, F_COUNT };
 enum { M_EDIT, M_ASK, M_ERR };
@@ -59,6 +60,10 @@ static char errtext[400];         /* shown in the error panel */
 static char leave_note[48];
 static Boolean leave_err;
 static void (*old_status)(const char *);
+static char irt[PM_ENV_ID];       /* In-Reply-To of a reply, "" if none */
+static char refs[PM_ENV_REFS];    /* its References */
+static const char *what = "New message";
+static Boolean body_first;        /* the cursor starts at the top of the body */
 
 /* Drafts */
 
@@ -80,18 +85,23 @@ drafts_open(Boolean create)
 	return DmOpenDatabase(0, id, dmModeReadWrite);
 }
 
-/* The record's strings: address, then the four texts. False if it's not a draft of this version. */
+/*
+ * The record's strings: address, the four texts, In-Reply-To and
+ * References ("" in a version 1 draft). False if it's not a draft.
+ */
 static Boolean
-draft_parse(const UInt8 *p, UInt32 size, const char *s[1 + F_COUNT])
+draft_parse(const UInt8 *p, UInt32 size, const char *s[DRAFT_STRS])
 {
 	UInt32 pos, i;
-	int k;
+	int k, n;
 
-	if (size < 2 || p[0] != DRAFT_VERSION) {
+	if (size < 2 || (p[0] != 1 && p[0] != DRAFT_VERSION)) {
 		return false;
 	}
+	n = p[0] == 1 ? 1 + F_COUNT : DRAFT_STRS;
+	s[DRAFT_STRS - 2] = s[DRAFT_STRS - 1] = "";
 	pos = 2;
-	for (k = 0; k < 1 + F_COUNT; k ++) {
+	for (k = 0; k < n; k ++) {
 		s[k] = (const char *)p + pos;
 		for (i = pos; i < size && p[i] != 0; i ++) {
 		}
@@ -108,7 +118,7 @@ compose_drafts(const char *address)
 {
 	DmOpenRef db;
 	MemHandle h;
-	const char *s[1 + F_COUNT];
+	const char *s[DRAFT_STRS];
 	UInt16 i, n, count;
 
 	db = drafts_open(false);
@@ -165,7 +175,7 @@ draft_write(const char *t[F_COUNT])
 	static const UInt8 head[2] = { DRAFT_VERSION, 0 };
 
 	addr = mail_acct()->address;
-	size = 2 + StrLen(addr) + 1;
+	size = 2 + StrLen(addr) + 1 + StrLen(irt) + 1 + StrLen(refs) + 1;
 	for (k = 0; k < F_COUNT; k ++) {
 		size += StrLen(t[k]) + 1;
 	}
@@ -193,6 +203,14 @@ draft_write(const char *t[F_COUNT])
 		len = StrLen(t[k]) + 1;
 		err = DmWrite(p, off, t[k], len);
 		off += len;
+	}
+	len = StrLen(irt) + 1;
+	if (err == errNone) {
+		err = DmWrite(p, off, irt, len);
+	}
+	off += len;
+	if (err == errNone) {
+		err = DmWrite(p, off, refs, StrLen(refs) + 1);
 	}
 	MemHandleUnlock(h);
 	DmReleaseRecord(db, n, true);
@@ -248,7 +266,7 @@ draft_load(void)
 {
 	DmOpenRef db;
 	MemHandle h;
-	const char *s[1 + F_COUNT];
+	const char *s[DRAFT_STRS];
 	const char *address;
 	UInt16 i;
 	Boolean ok;
@@ -276,6 +294,10 @@ draft_load(void)
 					ok = false;
 				}
 			}
+			StrNCopy(irt, s[1 + F_COUNT], sizeof irt - 1);
+			irt[sizeof irt - 1] = 0;
+			StrNCopy(refs, s[2 + F_COUNT], sizeof refs - 1);
+			refs[sizeof refs - 1] = 0;
 		}
 		MemHandleUnlock(h);
 	}
@@ -416,7 +438,7 @@ draw_head(void)
 	if (note_err) {
 		WinDrawTruncChars(note, (Int16)StrLen(note), 2, 0, SCR_W - 4);
 	} else {
-		StrPrintF(l, "%s, from %s", draft_idx >= 0 ? "Draft" : "New message",
+		StrPrintF(l, "%s, from %s", draft_idx >= 0 ? "Draft" : what,
 			mail_acct()->address);
 		WinDrawTruncChars(l, (Int16)StrLen(l), 2, 0, 300);
 		FntSetFont(stdFont);
@@ -657,6 +679,8 @@ do_send(FormPtr f)
 			m.body = t[F_BODY];
 			m.body_len = StrLen(t[F_BODY]);
 			m.tz = zone_minutes();
+			m.in_reply_to = irt[0] != 0 ? irt : NULL;
+			m.references = refs[0] != 0 ? refs : NULL;
 			set_note("Sending", false);
 			err = pm_smtp_send(&st->sm, &m);
 		}
@@ -723,6 +747,8 @@ cancel(FormPtr f)
 		leave("", false);
 	} else if (!any_dirty(f) && draft_idx >= 0) {
 		leave("Draft kept", false);
+	} else if (!any_dirty(f)) {
+		leave("", false);   /* a reply or forward with nothing typed */
 	} else {
 		mode = M_ASK;
 		set_note("Keep as a draft? Y keeps it, N throws it away, Esc goes on writing", true);
@@ -914,7 +940,14 @@ open_form(FormPtr f)
 	FldSetMaxChars(fld(f, F_BODY), (UInt16)BODY_MAX);
 	mode = M_EDIT;
 	draw_form(f);
-	focus_to(f, F_TO);
+	if (body_first) {
+		fp = fld(f, F_BODY);
+		FrmSetFocus(f, FrmGetObjectIndex(f, FldBody));
+		FldSetInsertionPoint(fp, 0);
+		FldSetScrollPosition(fp, 0);
+	} else {
+		focus_to(f, F_TO);
+	}
 }
 
 /* The text goes back to held; a form closed from outside (app exit) keeps a draft. */
@@ -971,6 +1004,9 @@ compose_form_event(EventPtr e)
 static void
 start(void)
 {
+	if (draft_idx >= 0) {
+		body_first = false;
+	}
 	note[0] = 0;
 	note_err = false;
 	mode = M_EDIT;
@@ -988,6 +1024,34 @@ compose_new(void)
 	}
 	free_held();
 	draft_idx = -1;
+	irt[0] = refs[0] = 0;
+	what = "New message";
+	body_first = false;
+	start();
+}
+
+void
+compose_open(const char *title, const char *to, const char *cc, const char *subj,
+	MemHandle body, const char *in_reply_to, const char *references)
+{
+	if (is_open) {
+		if (body != NULL) {
+			MemHandleFree(body);
+		}
+		return;
+	}
+	free_held();
+	draft_idx = -1;
+	held[F_TO] = text_handle(to, StrLen(to));
+	held[F_CC] = text_handle(cc, StrLen(cc));
+	held[F_SUBJ] = text_handle(subj, StrLen(subj));
+	held[F_BODY] = body;
+	StrNCopy(irt, in_reply_to, sizeof irt - 1);
+	irt[sizeof irt - 1] = 0;
+	StrNCopy(refs, references, sizeof refs - 1);
+	refs[sizeof refs - 1] = 0;
+	what = title;
+	body_first = to[0] != 0;
 	start();
 }
 
@@ -998,6 +1062,7 @@ compose_draft(void)
 		return;
 	}
 	free_held();
+	irt[0] = refs[0] = 0;
 	if (!draft_load()) {
 		mail_note("No drafts", false);
 		return;

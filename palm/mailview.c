@@ -7,7 +7,8 @@
  * Enter or a tap opens, R syncs, A or Tab switches account, S opens
  * settings (setup.c, which stops this and starts it again after). Message: Up and Down scroll, Space and Fn with the arrows
  * a page, M loads the rest of a cut-off body, N and P the next (older) and
- * previous message, Escape or Backspace goes back to the list. Escape
+ * previous message, R replies, L replies to all, F forwards (compose.c),
+ * Escape or Backspace goes back to the list. Escape
  * while a fetch is running stops it (and drops the connection; the next
  * action reconnects).
  *
@@ -25,6 +26,7 @@
 #include "pm_cache.h"
 #include "pm_imap.h"
 #include "pm_plat.h"
+#include "pm_reply.h"
 
 #define TIMEOUT_MS   30000UL
 /* 16 KB in, 512 out: the smallest buffer Gmail works with. */
@@ -64,7 +66,7 @@
 
 enum { SCR_LOG, SCR_LIST, SCR_VIEW };
 enum { K_NONE, K_UP, K_DOWN, K_PGUP, K_PGDN, K_ENTER, K_BACK, K_MORE, K_RELOAD,
-	K_NEXT, K_PREV, K_ACCT, K_SETUP, K_COMPOSE, K_DRAFT };
+	K_NEXT, K_PREV, K_ACCT, K_SETUP, K_COMPOSE, K_DRAFT, K_REPLYALL, K_FORWARD };
 
 typedef struct {
 	pm_account acct;
@@ -743,11 +745,28 @@ has_footer(void)
 	return ms->msg.text < 0 || ms->body.more;
 }
 
-/* Rows above the text: from and date, subject, attachments if any. */
+/* To and Cc have a row, if the reply fields came. */
+static Boolean
+has_tocc(void)
+{
+	return ms->msg.env.have && (ms->msg.env.to[0] != 0 || ms->msg.env.cc[0] != 0);
+}
+
+/* Rows above the text: from and date, To and Cc, subject, attachments if any. */
 static UInt16
 hdr_rows(void)
 {
-	return (UInt16)(2 + (att[0] != 0));
+	return (UInt16)(2 + has_tocc() + (att[0] != 0));
+}
+
+/* "To: ..." or "Cc: ..." cut to w. */
+static void
+draw_list_field(const char *name, const char *v, Coord x, Coord y, Coord w)
+{
+	char s[PM_ENV_LIST + 8];
+
+	StrPrintF(s, "%s: %s", name, v);
+	WinDrawTruncChars(s, (Int16)StrLen(s), x, y, w);
 }
 
 /* Rows in the view: the header block, the text, then the footer. */
@@ -782,13 +801,30 @@ view_row(UInt16 i, Coord y)
 		pm_imap_hdr *h = &ms->curh;
 		const char *v;
 
+		if (i > 0 && !has_tocc()) {
+			i ++;
+		}
+		if (i == 1) {
+			pm_imap_env *e = &ms->msg.env;
+
+			FntSetFont(stdFont);
+			if (e->to[0] != 0 && e->cc[0] != 0) {
+				draw_list_field("To", e->to, TEXT_X, y, TEXT_W / 2 - 8);
+				draw_list_field("Cc", e->cc, TEXT_X + TEXT_W / 2, y, TEXT_W / 2);
+			} else if (e->to[0] != 0) {
+				draw_list_field("To", e->to, TEXT_X, y, TEXT_W);
+			} else {
+				draw_list_field("Cc", e->cc, TEXT_X, y, TEXT_W);
+			}
+			return;
+		}
 		if (i == 0) {
 			StrPrintF(s, "From: %s", h->from);
 			FntSetFont(boldFont);
 			WinDrawTruncChars(s, (Int16)StrLen(s), TEXT_X, y, TEXT_W - W_DATE - 10);
 			FntSetFont(stdFont);
 			draw_right(h->date, SCR_W - W_DATE - 3, y, W_DATE);
-		} else if (i == 1) {
+		} else if (i == 2) {
 			v = h->subject[0] != 0 ? h->subject : "(no subject)";
 			StrPrintF(s, "Subject: %s", v);
 			FntSetFont(stdFont);
@@ -1101,6 +1137,95 @@ view_step(int by)
 	open_msg(to);
 }
 
+/* Reply, reply all and forward */
+
+enum { RE_REPLY, RE_ALL, RE_FWD };
+
+/*
+ * The reply fields of a body cached before they were kept: fetched if
+ * connected, else the reply goes ahead with From and Subject.
+ */
+static void
+reply_fields(void)
+{
+	char s[80];
+	UInt32 t0;
+	int err;
+
+	if (ms->msg.env.have || !online) {
+		return;
+	}
+	prog_what = "Reply fields";
+	t0 = pm_plat_msec();
+	err = pm_imap_envelope(&ms->im, ms->curh.uid, &ms->msg.env);
+	if (err != PM_OK) {
+		MemSet(&ms->msg.env, sizeof ms->msg.env, 0);
+		StrPrintF(s, "Reply fields: %s (%ld)", pm_err_text(err), (long)err);
+		say(s);
+		if (ms->im.err != PM_OK) {
+			session_close(false);
+		}
+		return;
+	}
+	StrPrintF(s, "Reply fields fetched in %lu ms", (unsigned long)(pm_plat_msec() - t0));
+	say(s);
+	/* A cut cached text without its decoder would be cached wrong; it gets them next time. */
+	if (!body_restart) {
+		cache_body();
+	}
+}
+
+static void
+reply(int kind)
+{
+	pm_imap_env *e;
+	char to[PM_ENV_ADDR], cc[PM_ENV_LIST * 2], subj[PM_ENV_SUBJ + 8], refs[PM_ENV_REFS];
+	char s[100];
+	const char *t;
+	MemHandle h;
+	char *body;
+	UInt32 len;
+	Boolean cut;
+
+	reply_fields();
+	e = &ms->msg.env;
+	to[0] = cc[0] = refs[0] = 0;
+	t = e->have && e->subject[0] != 0 ? e->subject : ms->curh.subject;
+	pm_reply_subject(t, kind == RE_FWD ? "Fwd: " : "Re: ", subj, sizeof subj);
+	if (kind != RE_FWD) {
+		/* Without the reply fields the list's From is all there is; it may be only a name. */
+		t = e->have ? pm_reply_to(e) : StrChr(ms->curh.from, '@') != NULL ? ms->curh.from : "";
+		StrNCopy(to, t, sizeof to - 1);
+		to[sizeof to - 1] = 0;
+		if (kind == RE_ALL && e->have) {
+			pm_reply_cc(e, to, ms->acct.address, cc, sizeof cc);
+		}
+		pm_reply_refs(e, refs, sizeof refs);
+	}
+	h = MemHandleNew(PM_REPLY_BODY_MAX + 1);
+	if (h == NULL) {
+		draw_status("Not enough memory");
+		return;
+	}
+	body = (char *)MemHandleLock(h);
+	cut = ms->msg.text >= 0 && ms->body.more;
+	if (kind == RE_FWD) {
+		len = pm_reply_forward(body, PM_REPLY_BODY_MAX + 1, &ms->msg, &ms->curh, text,
+			textlen, cut);
+	} else {
+		len = pm_reply_quote(body, PM_REPLY_BODY_MAX + 1, ms->curh.date, ms->curh.from,
+			text, textlen, cut);
+	}
+	MemHandleUnlock(h);
+	MemHandleResize(h, len + 1);
+	StrPrintF(s, "%s uid %lu: %lu characters, reply fields %s", kind == RE_FWD ? "Forward"
+		: kind == RE_ALL ? "Reply all" : "Reply", ms->curh.uid, (unsigned long)len,
+		e->have ? "kept" : "none");
+	applog(s);
+	compose_open(kind == RE_FWD ? "Forward" : kind == RE_ALL ? "Reply all" : "Reply",
+		to, cc, subj, h, kind == RE_FWD ? "" : e->msgid, refs);
+}
+
 /* Switch to the next account: its cached list at once, then a sync. */
 static Boolean open_account(UInt16 idx);
 
@@ -1208,6 +1333,12 @@ map_key(EventPtr e)
 	case 'd':
 	case 'D':
 		return K_DRAFT;
+	case 'l':
+	case 'L':
+		return K_REPLYALL;
+	case 'f':
+	case 'F':
+		return K_FORWARD;
 	default:
 		return K_NONE;
 	}
@@ -1277,6 +1408,12 @@ mail_key(EventPtr e)
 			view_step(1);
 		} else if (k == K_PREV) {
 			view_step(-1);
+		} else if (k == K_RELOAD) {
+			reply(RE_REPLY);
+		} else if (k == K_REPLYALL) {
+			reply(RE_ALL);
+		} else if (k == K_FORWARD) {
+			reply(RE_FWD);
 		} else if (k == K_BACK) {
 			back_to_list();
 		}
