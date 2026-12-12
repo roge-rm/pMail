@@ -2248,9 +2248,15 @@ mail_acct(void)
 void
 mail_note(const char *s, Boolean err)
 {
+	char line[8 + sizeof status];
+
 	StrNCopy(status, s, sizeof status - 1);
 	status[sizeof status - 1] = 0;
 	status_err = err && s[0] != 0;
+	if (status_err) {
+		StrPrintF(line, "Note: %s", status);
+		applog(line);
+	}
 }
 
 int
@@ -2392,6 +2398,9 @@ mail_stop(void)
 	tls_free();
 	text = NULL;
 	lines = NULL;
+	if (pm_plat_fail_after >= 0) {
+		applog("Stopped");   /* with what the memory test switch has left */
+	}
 	applog_close();
 	active = false;
 }

@@ -53,17 +53,29 @@ applog_close(void)
 void
 applog(const char *s)
 {
-	UInt16 len, at;
+	UInt16 len, tl, at;
 	MemHandle h;
+	char tag[16];
+	void *p;
 
 	if (log_db == NULL) {
 		return;
 	}
 	len = (UInt16)StrLen(s);
+	/* With the memory test switch on, each line ends with what's left of it. */
+	tl = 0;
+	tag[0] = '\0';
+	if (pm_plat_fail_after >= 0) {
+		tl = (UInt16)StrPrintF(tag, " [%ld]", pm_plat_fail_after);
+	}
 	at = dmMaxRecordIndex;
-	h = DmNewRecord(log_db, &at, (UInt32)len + 1);
+	h = DmNewRecord(log_db, &at, (UInt32)len + tl + 1);
 	if (h != NULL) {
-		DmWrite(MemHandleLock(h), 0, s, (UInt32)len + 1);
+		p = MemHandleLock(h);
+		if (len > 0) {
+			DmWrite(p, 0, s, len);
+		}
+		DmWrite(p, len, tag, (UInt32)tl + 1);
 		MemHandleUnlock(h);
 		DmReleaseRecord(log_db, at, true);
 	}

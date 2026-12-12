@@ -482,9 +482,15 @@ draw_head(void)
 static void
 set_note(const char *s, Boolean err)
 {
+	char line[16 + sizeof note];
+
 	StrNCopy(note, s, sizeof note - 1);
 	note[sizeof note - 1] = 0;
 	note_err = err;
+	if (err && note[0] != 0) {
+		StrPrintF(line, "Compose note: %s", note);
+		applog(line);
+	}
 	draw_head();
 }
 
