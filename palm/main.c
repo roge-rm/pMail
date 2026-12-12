@@ -92,6 +92,7 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 	}
 	stack_paint();
 	pm_palm_status = NULL;
+	pm_palm_debug_load();
 
 	FrmGotoForm(MainForm);
 	do {

@@ -20,7 +20,7 @@ sym:  chacha20_ct poly1305_ctmul32 poly1305_ctmul poly1305_i15 ghash_ctmul32
 
 imap: pm_imap pm_mime
 
-cache: pm_cache pm_reply pm_queue pm_folders
+cache: pm_cache pm_reply pm_queue pm_folders pm_sess
 
 smtp: pm_smtp
 

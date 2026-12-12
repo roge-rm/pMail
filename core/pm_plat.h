@@ -77,4 +77,14 @@ int pm_plat_store_put(long h, unsigned long idx, const void *a,
 /* Remove the records from index n up. */
 int pm_plat_store_cut(long h, unsigned long n);
 
+/*
+ * Test switch for low memory: when 0 or more, that many more allocations
+ * succeed (store writes that need more room, and on the Palm the app's
+ * memory blocks) and every one after fails. -1, the default, is off.
+ */
+extern long pm_plat_fail_after;
+
+/* Counts an allocation against pm_plat_fail_after: 1 if it's to fail. */
+int pm_plat_alloc_fails(void);
+
 #endif

@@ -1,0 +1,10 @@
+# Idle past the server's own limit: it says BYE to the NOOP.
+S: * OK [CAPABILITY IMAP4rev1 UIDPLUS MOVE] ready
+C: a1 LOGIN "test.user@example.com" "abcd efgh ijkl mnop"
+S: a1 OK logged in
+C: a2 SELECT "INBOX"
+S: * 3 EXISTS
+S: * OK [UIDVALIDITY 7] UIDs valid.
+S: a2 OK [READ-WRITE] INBOX selected.
+C: a3 NOOP
+S: * BYE Session expired, please login again.

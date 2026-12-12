@@ -26,9 +26,9 @@ void compose_draft(void);
  * row, to, cc and subj copied, body a handle the form takes (NULL for
  * none). in_reply_to and references ("" for none) go with the message
  * and its draft. The cursor starts at the top of the body, or in To if
- * to is empty.
+ * to is empty. False, with body freed, if there's no memory for the fields.
  */
-void compose_open(const char *title, const char *to, const char *cc, const char *subj,
+Boolean compose_open(const char *title, const char *to, const char *cc, const char *subj,
 	MemHandle body, const char *in_reply_to, const char *references);
 
 /* How many drafts the address has. */

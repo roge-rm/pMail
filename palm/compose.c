@@ -159,6 +159,20 @@ draft_delete(Int32 idx)
 	}
 }
 
+/* Bytes in the draft record of these texts. */
+static UInt32
+draft_size(const char *t[F_COUNT])
+{
+	UInt32 size;
+	int k;
+
+	size = 2 + StrLen(mail_acct()->address) + 1 + StrLen(irt) + 1 + StrLen(refs) + 1;
+	for (k = 0; k < F_COUNT; k ++) {
+		size += StrLen(t[k]) + 1;
+	}
+	return size;
+}
+
 /* Writes the texts as the draft (a new record, or replacing draft_idx). */
 static Err
 draft_write(const char *t[F_COUNT])
@@ -175,17 +189,14 @@ draft_write(const char *t[F_COUNT])
 	static const UInt8 head[2] = { DRAFT_VERSION, 0 };
 
 	addr = mail_acct()->address;
-	size = 2 + StrLen(addr) + 1 + StrLen(irt) + 1 + StrLen(refs) + 1;
-	for (k = 0; k < F_COUNT; k ++) {
-		size += StrLen(t[k]) + 1;
-	}
+	size = draft_size(t);
 	db = drafts_open(true);
 	if (db == NULL) {
 		return dmErrCantOpen;
 	}
 	replace = draft_idx >= 0 && draft_idx < DmNumRecords(db);
 	n = replace ? (UInt16)draft_idx : dmMaxRecordIndex;
-	h = DmNewRecord(db, &n, size);
+	h = pm_palm_newrec(db, &n, size);
 	if (h == NULL) {
 		err = DmGetLastErr();
 		DmCloseDatabase(db);
@@ -236,7 +247,7 @@ text_handle(const char *s, UInt32 len)
 	if (len == 0) {
 		return NULL;
 	}
-	h = MemHandleNew(len + 1);
+	h = pm_palm_hnew(len + 1);
 	if (h == NULL) {
 		return NULL;
 	}
@@ -260,7 +271,9 @@ free_held(void)
 	}
 }
 
-/* Loads the newest draft of the account into held. False if there isn't one or no memory. */
+static Boolean draft_nomem;      /* the last draft_load had no memory for it */
+
+/* Loads the newest draft of the account into held. False if there isn't one or no memory (draft_nomem). */
 static Boolean
 draft_load(void)
 {
@@ -273,12 +286,13 @@ draft_load(void)
 	int k;
 
 	address = mail_acct()->address;
+	draft_nomem = false;
 	db = drafts_open(false);
 	if (db == NULL) {
 		return false;
 	}
 	ok = false;
-	for (i = DmNumRecords(db); i > 0 && !ok; i --) {
+	for (i = DmNumRecords(db); i > 0 && !ok && !draft_nomem; i --) {
 		h = DmQueryRecord(db, (UInt16)(i - 1));
 		if (h == NULL) {
 			continue;
@@ -292,6 +306,7 @@ draft_load(void)
 				held[k] = text_handle(s[1 + k], StrLen(s[1 + k]));
 				if (held[k] == NULL && s[1 + k][0] != 0) {
 					ok = false;
+					draft_nomem = true;
 				}
 			}
 			StrNCopy(irt, s[1 + F_COUNT], sizeof irt - 1);
@@ -390,7 +405,9 @@ any_dirty(FormPtr f)
 	return false;
 }
 
-/* Saves the draft from the fields. */
+static char errline[48];
+
+/* Saves the draft from the fields. When storage is full the cache gives way and it's tried once more. */
 static Err
 save_fields(FormPtr f)
 {
@@ -403,6 +420,13 @@ save_fields(FormPtr f)
 		t[k] = lock_text(fld(f, k), &h[k]);
 	}
 	err = draft_write(t);
+	if (err != errNone && mail_squeeze(draft_size(t))) {
+		err = draft_write(t);
+	}
+	if (err != errNone) {
+		StrPrintF(errline, "Compose: draft not saved (0x%lx)", (unsigned long)err);
+		applog(errline);
+	}
 	for (k = 0; k < F_COUNT; k ++) {
 		unlock_text(h[k]);
 		if (err == errNone) {
@@ -606,7 +630,6 @@ error_text(int err, const pm_smtp *sm, Boolean reached)
 		}
 		err_add(sm->text);
 	}
-	err_add(". A draft is kept.");
 }
 
 /* Check, connect, log in, send. Returns once it's sent or has failed. */
@@ -652,7 +675,7 @@ do_send(FormPtr f)
 		goto done;
 	}
 
-	st = (send_state *)MemPtrNew(sizeof *st);
+	st = (send_state *)pm_palm_new(sizeof *st);
 	if (st == NULL) {
 		err = PM_ERR_NOMEM;
 		errtext[0] = 0;
@@ -751,12 +774,11 @@ done:
 		return;
 	}
 	/* Nothing typed is lost: the draft is kept, and the text stays on screen. */
-	if (any_dirty(f) || draft_idx < 0) {
-		if (save_fields(f) != errNone) {
-			err_add(" The draft could not be saved.");
-		} else {
-			applog("Compose: draft saved");
-		}
+	if ((any_dirty(f) || draft_idx < 0) && save_fields(f) != errNone) {
+		err_add(". Storage is full, so no draft was kept: send it before you leave.");
+	} else {
+		applog("Compose: draft saved");
+		err_add(". A draft is kept.");
 	}
 	mode = M_ERR;
 	set_note("Not sent", true);
@@ -788,7 +810,7 @@ ask_key(FormPtr f, WChar c, UInt16 code)
 	if (c == 'y' || c == 'Y') {
 		if (save_fields(f) != errNone) {
 			mode = M_EDIT;
-			set_note("The draft could not be saved", true);
+			set_note("Storage full, the draft can't be saved. Send it or make room", true);
 			return;
 		}
 		leave("Draft saved", false);
@@ -1057,7 +1079,7 @@ compose_new(void)
 	start();
 }
 
-void
+Boolean
 compose_open(const char *title, const char *to, const char *cc, const char *subj,
 	MemHandle body, const char *in_reply_to, const char *references)
 {
@@ -1065,7 +1087,7 @@ compose_open(const char *title, const char *to, const char *cc, const char *subj
 		if (body != NULL) {
 			MemHandleFree(body);
 		}
-		return;
+		return true;
 	}
 	free_held();
 	draft_idx = -1;
@@ -1073,6 +1095,12 @@ compose_open(const char *title, const char *to, const char *cc, const char *subj
 	held[F_CC] = text_handle(cc, StrLen(cc));
 	held[F_SUBJ] = text_handle(subj, StrLen(subj));
 	held[F_BODY] = body;
+	if ((to[0] != 0 && held[F_TO] == NULL) || (cc[0] != 0 && held[F_CC] == NULL)
+		|| (subj[0] != 0 && held[F_SUBJ] == NULL))
+	{
+		free_held();
+		return false;
+	}
 	StrNCopy(irt, in_reply_to, sizeof irt - 1);
 	irt[sizeof irt - 1] = 0;
 	StrNCopy(refs, references, sizeof refs - 1);
@@ -1080,6 +1108,7 @@ compose_open(const char *title, const char *to, const char *cc, const char *subj
 	what = title;
 	body_first = to[0] != 0;
 	start();
+	return true;
 }
 
 void
@@ -1091,7 +1120,8 @@ compose_draft(void)
 	free_held();
 	irt[0] = refs[0] = 0;
 	if (!draft_load()) {
-		mail_note("No drafts", false);
+		mail_note(draft_nomem ? "Not enough memory to open the draft" : "No drafts",
+			draft_nomem);
 		return;
 	}
 	start();

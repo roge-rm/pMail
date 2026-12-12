@@ -17,4 +17,23 @@ void pm_palm_net_close(void);
 /* Add a tick sample (and v) to the entropy pool, e.g. at each event. */
 void pm_palm_stir(UInt32 v);
 
+/*
+ * MemPtrNew, MemHandleNew and MemHandleResize, which fail when the low
+ * memory test switch (pm_plat_fail_after) says so.
+ */
+MemPtr pm_palm_new(UInt32 size);
+MemHandle pm_palm_hnew(UInt32 size);
+Err pm_palm_hresize(MemHandle h, UInt32 size);
+MemHandle pm_palm_newrec(DmOpenRef db, UInt16 *at, UInt32 size);  /* DmNewRecord */
+
+/*
+ * Test settings from a "pMail Debug" database, if there is one (only
+ * tests make it): record 0 is "pMD1", then the NOOP idle time in seconds
+ * (0 for the usual) and pm_plat_fail_after (-1 off), 32 bits each, high
+ * byte first. True if it was read.
+ */
+#define PM_PALM_DEBUG_DB  "pMail Debug"
+extern UInt32 pm_palm_idle_ms;
+Boolean pm_palm_debug_load(void);
+
 #endif

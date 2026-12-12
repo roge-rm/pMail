@@ -1,5 +1,6 @@
 /* Accounts from the "pMail Accounts" database; layout in account.h. */
 #include <PalmOS.h>
+#include "plat_palm.h"
 #include "account.h"
 
 static DmOpenRef
@@ -193,7 +194,7 @@ account_save(UInt16 index, const pm_account *a)
 	for (i = 0; i < 4; i ++) {
 		size += StrLen(str[i]) + 1;
 	}
-	rec = (UInt8 *)MemPtrNew(size);
+	rec = (UInt8 *)pm_palm_new(size);
 	if (rec == NULL) {
 		return memErrNotEnoughSpace;
 	}
@@ -237,7 +238,7 @@ account_save(UInt16 index, const pm_account *a)
 		/* Replacing: the new record goes in first, then the old one is removed. */
 		replace = index < DmNumRecords(db);
 		n = replace ? index : dmMaxRecordIndex;
-		h = DmNewRecord(db, &n, size);
+		h = pm_palm_newrec(db, &n, size);
 		if (h == NULL) {
 			err = DmGetLastErr();
 			if (err == errNone) {

@@ -505,6 +505,9 @@ pm_plat_store_put(long h, unsigned long idx, const void *a, unsigned long alen,
 	}
 	at = (UInt16)idx;
 	if (idx == DmNumRecords(stores[h])) {
+		if (pm_plat_alloc_fails()) {
+			return PM_ERR_STORE;
+		}
 		mh = DmNewRecord(stores[h], &at, total);
 		if (mh == NULL) {
 			return PM_ERR_STORE;
@@ -515,6 +518,9 @@ pm_plat_store_put(long h, unsigned long idx, const void *a, unsigned long alen,
 			return PM_ERR_STORE;
 		}
 		if (MemHandleSize(mh) != total) {
+			if (total > MemHandleSize(mh) && pm_plat_alloc_fails()) {
+				return PM_ERR_STORE;
+			}
 			mh = DmResizeRecord(stores[h], at, total);
 			if (mh == NULL) {
 				return PM_ERR_STORE;
@@ -554,4 +560,85 @@ pm_plat_store_cut(long h, unsigned long n)
 		}
 	}
 	return PM_OK;
+}
+
+/* Low memory test switch and the debug settings */
+
+long pm_plat_fail_after = -1;
+UInt32 pm_palm_idle_ms;
+
+int
+pm_plat_alloc_fails(void)
+{
+	if (pm_plat_fail_after < 0) {
+		return 0;
+	}
+	if (pm_plat_fail_after == 0) {
+		return 1;
+	}
+	pm_plat_fail_after --;
+	return 0;
+}
+
+MemPtr
+pm_palm_new(UInt32 size)
+{
+	return pm_plat_alloc_fails() ? NULL : MemPtrNew(size);
+}
+
+MemHandle
+pm_palm_hnew(UInt32 size)
+{
+	return pm_plat_alloc_fails() ? NULL : MemHandleNew(size);
+}
+
+Err
+pm_palm_hresize(MemHandle h, UInt32 size)
+{
+	if (size > MemHandleSize(h) && pm_plat_alloc_fails()) {
+		return memErrNotEnoughSpace;
+	}
+	return MemHandleResize(h, size);
+}
+
+MemHandle
+pm_palm_newrec(DmOpenRef db, UInt16 *at, UInt32 size)
+{
+	return pm_plat_alloc_fails() ? NULL : DmNewRecord(db, at, size);
+}
+
+Boolean
+pm_palm_debug_load(void)
+{
+	DmOpenRef db;
+	LocalID id;
+	MemHandle h;
+	const UInt8 *p;
+	Boolean got;
+
+	got = false;
+	id = DmFindDatabase(0, PM_PALM_DEBUG_DB);
+	if (id == 0) {
+		return false;
+	}
+	db = DmOpenDatabase(0, id, dmModeReadOnly);
+	if (db == NULL) {
+		return false;
+	}
+	if (DmNumRecords(db) > 0) {
+		h = DmQueryRecord(db, 0);
+		if (h != NULL && MemHandleSize(h) >= 12) {
+			p = (const UInt8 *)MemHandleLock(h);
+			if (p[0] == 'p' && p[1] == 'M' && p[2] == 'D' && p[3] == '1') {
+				pm_palm_idle_ms = (((UInt32)p[4] << 24) | ((UInt32)p[5] << 16)
+					| ((UInt32)p[6] << 8) | p[7]) * 1000UL;
+				pm_plat_fail_after = (long)(((UInt32)p[8] << 24) | ((UInt32)p[9] << 16)
+					| ((UInt32)p[10] << 8) | p[11]);
+				got = true;
+			}
+			MemHandleUnlock(h);
+		}
+	}
+	DmCloseDatabase(db);
+	return got;
 }

@@ -305,6 +305,9 @@ int pm_imap_move(pm_imap *im, unsigned long uid, const char *mailbox);
 int pm_imap_trash(pm_imap *im, unsigned long uid);
 int pm_imap_archive(pm_imap *im, unsigned long uid);
 
+/* NOOP, to see the session is still there (EXISTS and the like are taken in). */
+int pm_imap_noop(pm_imap *im);
+
 int pm_imap_logout(pm_imap *im);
 
 /* Exposed for tests. */

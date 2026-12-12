@@ -345,11 +345,50 @@ pm_plat_store_get(long h, unsigned long idx, void *buf, unsigned long max,
 	return PM_OK;
 }
 
+long pm_plat_fail_after = -1;
+unsigned long pm_posix_store_cap;
+
+int
+pm_plat_alloc_fails(void)
+{
+	if (pm_plat_fail_after < 0) {
+		return 0;
+	}
+	if (pm_plat_fail_after == 0) {
+		return 1;
+	}
+	pm_plat_fail_after --;
+	return 0;
+}
+
+/* Bytes in the records of the open stores, for pm_posix_store_cap. */
+static unsigned long
+store_bytes(void)
+{
+	char path[STORE_PATH];
+	struct stat st;
+	unsigned long total;
+	long h, i;
+
+	total = 0;
+	for (h = 0; h < MAX_STORES; h ++) {
+		for (i = 0; stores[h].used && i < stores[h].count; i ++) {
+			rec_path(h, (unsigned long)i, path);
+			if (stat(path, &st) == 0) {
+				total += (unsigned long)st.st_size;
+			}
+		}
+	}
+	return total;
+}
+
 int
 pm_plat_store_put(long h, unsigned long idx, const void *a, unsigned long alen,
 	const void *b, unsigned long blen)
 {
 	char path[STORE_PATH];
+	struct stat st;
+	unsigned long old;
 	FILE *f;
 	int ok;
 
@@ -361,6 +400,17 @@ pm_plat_store_put(long h, unsigned long idx, const void *a, unsigned long alen,
 		return PM_ERR_PARAM;
 	}
 	rec_path(h, idx, path);
+	old = 0;
+	if (stat(path, &st) == 0) {
+		old = (unsigned long)st.st_size;
+	}
+	/* A write that needs more room can fail, as on a full Palm. */
+	if (alen + blen > old && (pm_plat_alloc_fails()
+		|| (pm_posix_store_cap > 0
+			&& store_bytes() - old + alen + blen > pm_posix_store_cap)))
+	{
+		return PM_ERR_STORE;
+	}
 	f = fopen(path, "wb");
 	if (f == NULL) {
 		return PM_ERR_STORE;

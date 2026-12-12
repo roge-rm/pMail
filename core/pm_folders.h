@@ -53,6 +53,13 @@ int pm_folders_save(const pm_folders *f, const char *store);
 int pm_folders_save_cur(const char *cur, const char *store);
 
 /*
+ * Give the session Trash and All Mail from a kept list, so a session that
+ * didn't LIST needn't LIST for a delete or archive. Returns 1 if the list
+ * had both, else 0 and the session finds them itself when it needs them.
+ */
+int pm_folders_specials(const pm_folders *f, pm_imap *im);
+
+/*
  * Modified UTF-7 (RFC 3501 mailbox names) to Latin-1, NUL-terminated in
  * out (max bytes, cut to fit). Characters past Latin-1 and bad base64
  * come out as '?'.

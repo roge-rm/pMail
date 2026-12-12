@@ -134,10 +134,43 @@ test_error_map(void)
 	CHECK(pm_tls_map_error(BR_ERR_BAD_HANDSHAKE, PM_OK, now) == PM_ERR_TLS);
 	CHECK(pm_tls_map_error(BR_ERR_RECV_FATAL_ALERT + 40, PM_OK, now) == PM_ERR_TLS);
 
-	CHECK(strcmp(pm_err_text(PM_ERR_BADCERT), "Bad certificate") == 0);
-	CHECK(strcmp(pm_err_text(PM_ERR_CLOCK), "Clock wrong, set the date") == 0);
-	CHECK(strcmp(pm_err_text(PM_ERR_LOST), "Connection lost") == 0);
-	CHECK(strcmp(pm_err_text(PM_ERR_TIMEOUT), "Timed out") == 0);
+	CHECK(strcmp(pm_err_text(PM_ERR_CLOCK),
+		"The Palm's clock is wrong, set the date in Prefs") == 0);
+	CHECK(strcmp(pm_err_text(PM_ERR_LOST), "Connection lost, try again") == 0);
+}
+
+/* Every code has its own message, short enough for the header row after "Sync: ". */
+static void
+test_error_texts(void)
+{
+	static const int codes[] = {
+		PM_ERR_PARAM, PM_ERR_DNS, PM_ERR_CONNECT, PM_ERR_LOST, PM_ERR_TIMEOUT,
+		PM_ERR_CLOSED, PM_ERR_BADCERT, PM_ERR_CERTDATE, PM_ERR_CLOCK, PM_ERR_TLS,
+		PM_ERR_RANDOM, PM_ERR_NOMEM, PM_ERR_RESET, PM_ERR_H_OFF, PM_ERR_H_BUSY,
+		PM_ERR_H_BADREQ, PM_ERR_H_DNS, PM_ERR_H_CONNECT, PM_ERR_H_TIMEOUT,
+		PM_ERR_H_CLOCK, PM_ERR_H_CERT, PM_ERR_H_TLS, PM_ERR_H_NOWIFI, PM_ERR_H_REPLY,
+		PM_ERR_H_REACH, PM_ERR_H_NOREPLY, PM_ERR_H_RESET, PM_ERR_LOGIN,
+		PM_ERR_IMAP_NO, PM_ERR_IMAP_BAD, PM_ERR_NOMAILBOX, PM_ERR_PROTO,
+		PM_ERR_IMAP_BYE, PM_ERR_NOAUTH, PM_ERR_GONE, PM_ERR_CANCEL, PM_ERR_STORE,
+		PM_ERR_NOENT, PM_ERR_CORRUPT, PM_ERR_SMTP_NO, PM_ERR_SMTP_TEMP,
+		PM_ERR_RCPT, PM_ERR_NOAT, PM_ERR_ADDR, PM_ERR_NORCPT
+	};
+	unsigned i, j;
+
+	for (i = 0; i < sizeof codes / sizeof codes[0]; i ++) {
+		const char *t = pm_err_text(codes[i]);
+
+		if (strlen(t) > 72 || strcmp(t, pm_err_text(-999)) == 0) {
+			printf("FAIL error %d: \"%s\"\n", codes[i], t);
+			failures ++;
+		}
+		for (j = 0; j < i; j ++) {
+			if (strcmp(t, pm_err_text(codes[j])) == 0) {
+				printf("FAIL errors %d and %d share \"%s\"\n", codes[j], codes[i], t);
+				failures ++;
+			}
+		}
+	}
 }
 
 static void
@@ -240,10 +273,8 @@ test_helper_reply(void)
 	CHECK(pm_helper_map_net(PM_ERR_CLOSED, 1) == PM_ERR_CLOSED);
 	CHECK(pm_helper_map_net(PM_ERR_TIMEOUT, 1) == PM_ERR_TIMEOUT);
 
-	CHECK(strcmp(pm_err_text(PM_ERR_H_CERT), "Pollen: certificate check failed") == 0);
-	CHECK(strcmp(pm_err_text(PM_ERR_H_OFF), "Pollen: TLS offload is off in its settings") == 0);
-	CHECK(strcmp(pm_err_text(PM_ERR_H_NOWIFI), "Pollen: no Wi-Fi") == 0);
-	CHECK(strcmp(pm_err_text(PM_ERR_H_REACH), "Can't reach Pollen") == 0);
+	CHECK(strcmp(pm_err_text(PM_ERR_H_OFF),
+		"Pollen's TLS offload is off. Turn it on in Pollen's settings") == 0);
 }
 
 /*
@@ -391,6 +422,7 @@ main(void)
 	test_rand_mix();
 	test_seed_round_trip();
 	test_error_map();
+	test_error_texts();
 	test_clock_before_build();
 	test_trust_anchors();
 	signal(SIGPIPE, SIG_IGN);

@@ -2231,6 +2231,14 @@ pm_imap_archive(pm_imap *im, unsigned long uid)
 }
 
 int
+pm_imap_noop(pm_imap *im)
+{
+	cmd_begin(im);
+	cmd_add(im, "NOOP");
+	return command(im);
+}
+
+int
 pm_imap_logout(pm_imap *im)
 {
 	int err;

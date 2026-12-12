@@ -280,3 +280,26 @@ pm_folders_save_cur(const char *cur, const char *store)
 	pm_plat_store_close(h);
 	return err == PM_OK ? PM_OK : PM_ERR_STORE;
 }
+
+int
+pm_folders_specials(const pm_folders *f, pm_imap *im)
+{
+	int i, t, a;
+
+	t = a = -1;
+	for (i = 0; i < f->n; i ++) {
+		if ((f->b[i].flags & PM_BOX_TRASH) && t < 0) {
+			t = i;
+		}
+		if ((f->b[i].flags & PM_BOX_ALL) && a < 0) {
+			a = i;
+		}
+	}
+	if (t < 0 || a < 0) {
+		return 0;
+	}
+	strcpy(im->trash, f->b[t].name);
+	strcpy(im->allmail, f->b[a].name);
+	im->specials = 1;
+	return 1;
+}

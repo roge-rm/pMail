@@ -1,5 +1,6 @@
 /* First run and settings, see setup.h. */
 #include <PalmOS.h>
+#include "plat_palm.h"
 #include "setup.h"
 #include "account.h"
 #include "applog.h"
@@ -360,7 +361,7 @@ cache_stat(const pm_account *a, UInt32 *used)
 	if (DmFindDatabase(0, name) == 0) {
 		return;
 	}
-	c = (pm_cache *)MemPtrNew(sizeof *c);
+	c = (pm_cache *)pm_palm_new(sizeof *c);
 	if (c == NULL) {
 		return;
 	}
@@ -372,8 +373,8 @@ cache_stat(const pm_account *a, UInt32 *used)
 	MemPtrFree(c);
 }
 
-/* Applies a new cache size to what's kept. */
-static void
+/* Applies a new cache size to what's kept. False if there was no memory for it. */
+static Boolean
 cache_resize(const pm_account *a)
 {
 	char name[32];
@@ -381,20 +382,22 @@ cache_resize(const pm_account *a)
 
 	account_cache_name(a->address, name);
 	if (DmFindDatabase(0, name) == 0) {
-		return;
+		return true;
 	}
-	c = (pm_cache *)MemPtrNew(sizeof *c);
+	c = (pm_cache *)pm_palm_new(sizeof *c);
 	if (c == NULL) {
-		return;
+		return false;
 	}
 	if (pm_cache_open(c, name, account_cache_budget(a), account_body_cap(a)) == PM_OK) {
 		pm_cache_set_budget(c, account_cache_budget(a));
 		pm_cache_close(c);
 	}
 	MemPtrFree(c);
+	return true;
 }
 
-static void
+/* False if there was no memory for it. */
+static Boolean
 cache_clear(const pm_account *a)
 {
 	char name[32];
@@ -402,17 +405,18 @@ cache_clear(const pm_account *a)
 
 	account_cache_name(a->address, name);
 	if (DmFindDatabase(0, name) == 0) {
-		return;
+		return true;
 	}
-	c = (pm_cache *)MemPtrNew(sizeof *c);
+	c = (pm_cache *)pm_palm_new(sizeof *c);
 	if (c == NULL) {
-		return;
+		return false;
 	}
 	if (pm_cache_open(c, name, account_cache_budget(a), account_body_cap(a)) == PM_OK) {
 		pm_cache_clear(c);
 		pm_cache_close(c);
 	}
 	MemPtrFree(c);
+	return true;
 }
 
 static void
@@ -751,12 +755,18 @@ save_entry(void)
 		if (StrCaselessCompare(a.address, st->orig.address) != 0) {
 			account_cache_delete(st->orig.address);
 		} else if (a.cache_kb != st->orig.cache_kb) {
-			cache_resize(&a);
+			if (!cache_resize(&a)) {
+				applog("Settings: no memory to trim the cache, it's trimmed when next used");
+			}
 		}
 	}
 	account_wipe(&a);
 	if (serr != errNone) {
-		StrPrintF(st->msg, "The account can't be saved (0x%lx)", (unsigned long)serr);
+		if (serr == memErrNotEnoughSpace || serr == dmErrMemError) {
+			StrCopy(st->msg, "Storage full, the account wasn't saved. Delete something and try again");
+		} else {
+			StrPrintF(st->msg, "The account can't be saved (0x%lx)", (unsigned long)serr);
+		}
 		st->server[0] = 0;
 		goto_page(P_FAIL);
 		return;
@@ -851,7 +861,11 @@ press_button(int id)
 {
 	switch (id) {
 	case F_CLEAR:
-		cache_clear(&st->orig);
+		if (!cache_clear(&st->orig)) {
+			set_head("Not enough memory, cache not cleared");
+			draw_entry();
+			break;
+		}
 		st->cache_used = 0;
 		st->changed = true;
 		set_head("Cache cleared");
@@ -1048,7 +1062,7 @@ begin(void)
 	if (st != NULL) {
 		return true;
 	}
-	st = (setup_state *)MemPtrNew(sizeof *st);
+	st = (setup_state *)pm_palm_new(sizeof *st);
 	if (st == NULL) {
 		return false;
 	}
@@ -1060,6 +1074,9 @@ void
 setup_first_run(void)
 {
 	if (!begin()) {
+		WinEraseWindow();
+		FntSetFont(boldFont);
+		WinDrawChars("Not enough memory to start", 26, 2, 0);
 		return;
 	}
 	st->first_run = true;
@@ -1077,6 +1094,8 @@ setup_settings(void)
 	mail_stop();
 	if (!begin()) {
 		mail_start(shown);
+		mail_note("Not enough memory for settings", true);
+		mail_draw();
 		return;
 	}
 	st->shown = shown;

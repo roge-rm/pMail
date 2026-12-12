@@ -17,6 +17,7 @@
 	+ PM_ENV_DATE + PM_ENV_SUBJ)
 #define BODY_HEAD    (BODY_FIXED + sizeof(pm_textdec) + PM_IMAP_PARTS * ATT_BYTES + ENV_BYTES)
 #define BODY_VERSION 2        /* 1 had no reply fields; still read */
+#define SQUEEZE_MARGIN 2048UL /* dropped past what's needed when the store is full */
 
 static void
 put32(unsigned char *p, unsigned long v)
@@ -452,6 +453,73 @@ make_room(pm_cache *c, unsigned long need)
 	return PM_OK;
 }
 
+/*
+ * The store is full: drop what the budget would drop first until need
+ * more bytes (and a margin) have gone. PM_OK if anything went.
+ */
+static int
+squeeze(pm_cache *c, unsigned long need)
+{
+	unsigned long budget, before;
+
+	budget = c->budget;
+	before = c->meta.used;
+	c->budget = c->meta.used;
+	make_room(c, need + SQUEEZE_MARGIN);
+	c->budget = budget;
+	return c->meta.used < before ? PM_OK : PM_ERR_STORE;
+}
+
+int
+pm_cache_squeeze(pm_cache *c, unsigned long need)
+{
+	int err;
+
+	err = squeeze(c, need);
+	commit(c);
+	return err;
+}
+
+/* Undo rec_alloc of a record that couldn't be written: back on the free list if it came from there. */
+static void
+give_back(pm_cache *c, unsigned long rec, unsigned long head)
+{
+	if (rec == head) {
+		c->meta.freehead = head;
+		c->dirty_meta = 1;
+	}
+}
+
+/*
+ * A new record of a then b, in *rec. When the store is full the cache is
+ * trimmed as the budget would and it's tried once more.
+ */
+static int
+rec_new(pm_cache *c, unsigned long *rec, const void *a, unsigned long alen,
+	const void *b, unsigned long blen)
+{
+	unsigned long head;
+	int err, tries;
+
+	for (tries = 0; ; tries ++) {
+		head = c->meta.freehead;
+		err = rec_alloc(c, rec);
+		if (err != PM_OK) {
+			return err;
+		}
+		err = rec_put(c, *rec, a, alen, b, blen);
+		if (err == PM_OK) {
+			return PM_OK;
+		}
+		give_back(c, *rec, head);
+		if (err != PM_ERR_STORE || tries > 0
+			|| squeeze(c, alen + blen + PM_CACHE_OVERHEAD) != PM_OK)
+		{
+			return err;
+		}
+	}
+}
+
 int
 pm_cache_set_budget(pm_cache *c, unsigned long budget)
 {
@@ -511,8 +579,8 @@ drop_folder(pm_cache *c, int k)
 int
 pm_cache_folder(pm_cache *c, const char *name)
 {
-	unsigned long i, rec;
-	int err;
+	unsigned long i, rec, head;
+	int err, tries;
 
 	if (strlen(name) >= PM_CACHE_NAME) {
 		return PM_ERR_PARAM;
@@ -544,22 +612,33 @@ pm_cache_folder(pm_cache *c, const char *name)
 			return err;
 		}
 	}
-	err = rec_alloc(c, &rec);
-	if (err != PM_OK) {
-		return err;
+	for (tries = 0; ; tries ++) {
+		head = c->meta.freehead;
+		err = rec_alloc(c, &rec);
+		if (err != PM_OK) {
+			return err;
+		}
+		memset(&c->dir, 0, sizeof c->dir);
+		c->dir.ver = DIR_VERSION;
+		err = rec_put(c, rec, &c->dir, sizeof c->dir, NULL, 0);
+		if (err == PM_OK) {
+			break;
+		}
+		give_back(c, rec, head);
+		/* No folder is current, so only the others give way. */
+		if (err != PM_ERR_STORE || tries > 0
+			|| squeeze(c, sizeof c->dir + PM_CACHE_OVERHEAD) != PM_OK)
+		{
+			commit(c);
+			return err;
+		}
 	}
-	memset(&c->dir, 0, sizeof c->dir);
-	c->dir.ver = DIR_VERSION;
 	i = c->meta.nfolders;
 	memset(c->meta.name[i], 0, PM_CACHE_NAME);
 	strcpy(c->meta.name[i], name);
 	c->meta.dir[i] = rec;
 	c->meta.last[i] = ++ c->meta.useseq;
 	c->meta.nrec[i] = 0;
-	err = rec_put(c, rec, &c->dir, sizeof c->dir, NULL, 0);
-	if (err != PM_OK) {
-		return err;
-	}
 	c->meta.nfolders ++;
 	c->cur = (int)i;
 	return commit(c);
@@ -800,11 +879,7 @@ hdrs_add(pm_cache *c, const pm_imap_hdr *h, int n)
 		if (err != PM_OK) {
 			return err;
 		}
-		err = rec_alloc(c, &rec);
-		if (err != PM_OK) {
-			return err;
-		}
-		err = rec_put(c, rec, b, len, NULL, 0);
+		err = rec_new(c, &rec, b, len, NULL, 0);
 		if (err != PM_OK) {
 			return err;
 		}
@@ -1132,10 +1207,7 @@ pm_cache_body_put(pm_cache *c, const pm_imap_msg *m, const pm_imap_body *b,
 	}
 	err = make_room(c, total + PM_CACHE_OVERHEAD);
 	if (err == PM_OK) {
-		err = rec_alloc(c, &rec);
-	}
-	if (err == PM_OK) {
-		err = rec_put(c, rec, head, (unsigned long)(p - head), text, len);
+		err = rec_new(c, &rec, head, (unsigned long)(p - head), text, len);
 	}
 	if (err != PM_OK) {
 		commit(c);

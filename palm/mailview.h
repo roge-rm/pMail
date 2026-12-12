@@ -37,6 +37,12 @@ void mail_note(const char *s, Boolean err);
  */
 int mail_send_prepare(pm_tls **tls, pm_rand **rnd);
 
+/*
+ * Storage is full: the cache gives way as its budget would until need
+ * bytes and a little more are free. True if anything went.
+ */
+Boolean mail_squeeze(UInt32 need);
+
 /* True once mail_start has taken over the screen. */
 Boolean mail_active(void);
 

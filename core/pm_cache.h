@@ -89,6 +89,13 @@ int pm_cache_clear(pm_cache *c);
 void pm_cache_usage(const pm_cache *c, unsigned long *used,
 	unsigned long *budget);
 
+/*
+ * The device's storage is full: drop what the budget would drop first
+ * until need bytes and a little more are free, as the cache does itself
+ * before it gives up on a write. PM_OK if anything went.
+ */
+int pm_cache_squeeze(pm_cache *c, unsigned long need);
+
 /* New budget; drops what no longer fits. */
 int pm_cache_set_budget(pm_cache *c, unsigned long budget);
 

@@ -16,6 +16,7 @@
 #include "pm_mime.h"
 #include "pm_queue.h"
 #include "pm_reply.h"
+#include "pm_sess.h"
 #include "pm_smtp.h"
 
 static int failures;
@@ -1912,6 +1913,233 @@ test_queue_folders(int chunk)
 	CHECK_STR(q2.e[1].folder, "Twenty-three bytes long");
 }
 
+/* Session reuse */
+
+static const char *sess_next[3];   /* transcripts the next opens serve, in turn */
+static int sess_chunk, sess_opens;
+
+/* pm_sess's open on the fake: the next transcript, greeting, login, select. */
+static int
+sess_open_fake(pm_sess *s)
+{
+	const char *name;
+	int err;
+
+	name = sess_next[sess_opens];
+	sess_opens ++;
+	if (name == NULL || !fake_load(&fk, name, sess_chunk)) {
+		return PM_ERR_CONNECT;
+	}
+	fake_imap(s->im, &fk);
+	s->online = 1;
+	err = pm_imap_greeting(s->im);
+	if (err == PM_OK) {
+		err = pm_imap_login(s->im, "test.user@example.com", "abcd efgh ijkl mnop");
+	}
+	if (err == PM_OK) {
+		err = pm_imap_select(s->im, "INBOX");
+	}
+	return err;
+}
+
+static int sess_closes;
+
+static void
+sess_close_fake(pm_sess *s, int logout)
+{
+	(void)s;
+	(void)logout;
+	sess_closes ++;
+}
+
+static int
+op_flags(pm_sess *s, void *arg)
+{
+	pm_imap_flag f[8];
+	unsigned long over;
+	int err, n;
+
+	err = pm_imap_flags(s->im, 100, 105, f, 8, &n, &over);
+	if (err == PM_OK) {
+		*(int *)arg = n;
+	}
+	return err;
+}
+
+static int
+op_seen(pm_sess *s, void *arg)
+{
+	(void)arg;
+	return pm_imap_seen(s->im, 105);
+}
+
+static void
+sess_start(pm_sess *s, pm_imap *im, int chunk, const char *a, const char *b)
+{
+	sess_next[0] = a;
+	sess_next[1] = b;
+	sess_next[2] = NULL;
+	sess_opens = sess_closes = 0;
+	sess_chunk = chunk;
+	pm_sess_init(s, im, sess_open_fake, sess_close_fake, NULL);
+}
+
+static void
+test_sess(int chunk)
+{
+	pm_sess s;
+	pm_imap im;
+	int n, err;
+
+	CHECK(pm_sess_dropped(PM_ERR_CLOSED) && pm_sess_dropped(PM_ERR_H_RESET)
+		&& pm_sess_dropped(PM_ERR_IMAP_BYE) && !pm_sess_dropped(PM_ERR_IMAP_NO)
+		&& !pm_sess_dropped(PM_ERR_LOGIN) && !pm_sess_dropped(PM_ERR_CANCEL));
+
+	/* Idle and gone: NOOP finds it closed, a new session does the fetch. */
+	sess_start(&s, &im, chunk, "sess-idle.txt", "sess-open.txt");
+	CHECK(pm_sess_run(&s, op_seen, NULL, 1) == PM_OK);
+	CHECK(s.online && s.fresh && sess_opens == 1 && s.noops == 0);
+	s.idle_ms = 0;   /* anything is idle long enough */
+	n = 0;
+	CHECK(pm_sess_run(&s, op_flags, &n, 1) == PM_OK);
+	CHECK(n == 3 && s.noops == 1 && s.reopens == 1 && s.retries == 0);
+	CHECK(s.why == PM_SESS_IDLE && s.fresh && !s.in_open && sess_closes == 1);
+	check_done(&fk, __LINE__);
+
+	/* Idle past the server's limit: BYE to the NOOP. */
+	sess_start(&s, &im, chunk, "sess-idle-bye.txt", "sess-open.txt");
+	CHECK(pm_sess_ready(&s) == PM_OK && sess_opens == 1);
+	s.idle_ms = 0;
+	CHECK(pm_sess_run(&s, op_flags, &n, 1) == PM_OK);
+	CHECK(s.why == PM_SESS_IDLE && sess_opens == 2 && n == 3);
+	check_done(&fk, __LINE__);
+
+	/* Idle but still there: NOOP and on with the same session. */
+	sess_start(&s, &im, chunk, "sess-noop.txt", NULL);
+	CHECK(pm_sess_ready(&s) == PM_OK);
+	s.idle_ms = 0;
+	CHECK(pm_sess_run(&s, op_flags, &n, 1) == PM_OK);
+	CHECK(n == 1 && s.noops == 1 && s.reopens == 0 && !s.fresh && sess_opens == 1);
+	CHECK(im.exists == 4);
+	check_done(&fk, __LINE__);
+
+	/* Not idle: no NOOP. Dropped mid-fetch on a session already open: once more on a new one. */
+	sess_start(&s, &im, chunk, "sess-drop.txt", "sess-open.txt");
+	CHECK(pm_sess_run(&s, op_seen, NULL, 1) == PM_OK);
+	n = 0;
+	CHECK(pm_sess_run(&s, op_flags, &n, 1) == PM_OK);
+	CHECK(n == 3 && s.noops == 0 && s.retries == 1 && s.why == PM_SESS_DROPPED);
+	CHECK(sess_opens == 2 && sess_closes == 1 && s.online);
+	check_done(&fk, __LINE__);
+
+	/* The same drop on an op that isn't safe to repeat: the error, closed. */
+	sess_start(&s, &im, chunk, "sess-drop.txt", "sess-open.txt");
+	CHECK(pm_sess_run(&s, op_seen, NULL, 1) == PM_OK);
+	err = pm_sess_run(&s, op_flags, &n, 0);
+	CHECK(pm_sess_dropped(err) && s.retries == 0 && !s.online && sess_opens == 1);
+
+	/* A session just opened that drops: no second try either. */
+	sess_start(&s, &im, chunk, "sess-drop-new.txt", "sess-open.txt");
+	err = pm_sess_run(&s, op_flags, &n, 1);
+	CHECK(pm_sess_dropped(err) && s.retries == 0 && !s.online && sess_opens == 1);
+
+	/* Opening fails: its error, marked as open's. */
+	sess_start(&s, &im, chunk, "sess-login-no.txt", NULL);
+	err = pm_sess_run(&s, op_flags, &n, 1);
+	CHECK(err == PM_ERR_LOGIN && s.in_open);
+	/* And a reopen that fails after a drop says so too. */
+	sess_start(&s, &im, chunk, "sess-drop.txt", NULL);
+	CHECK(pm_sess_run(&s, op_seen, NULL, 1) == PM_OK);
+	err = pm_sess_run(&s, op_flags, &n, 1);
+	CHECK(err == PM_ERR_CONNECT && s.in_open && s.retries == 1);
+}
+
+/* Low storage */
+
+extern unsigned long pm_posix_store_cap;
+
+static void
+test_store_full(void)
+{
+	pm_cache c;
+	pm_queue q;
+	pm_imap_hdr h[10];
+	unsigned long used, budget;
+	int i, nb;
+
+	/* Storage full: the cache drops the bodies opened longest ago and writes it. */
+	store_wipe();
+	CHECK(pm_cache_open(&c, "full", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	for (i = 0; i < 10; i ++) {
+		mk_hdr(&h[i], 200 - (unsigned long)i, 0);
+	}
+	CHECK(pm_cache_hdr_add(&c, h, 10) == PM_OK);
+	for (i = 0; i < 5; i ++) {
+		CHECK(put_body(&c, 200 - (unsigned long)i, 3000, 0) == PM_OK);
+	}
+	pm_cache_usage(&c, &used, &budget);
+	/* Room for what's there and 1000 bytes more. */
+	pm_posix_store_cap = used + 1000;
+	CHECK(put_body(&c, 195, 3000, 0) == PM_OK);
+	nb = pm_cache_body_count(&c);
+	CHECK(nb < 6 && pm_cache_has_body(&c, 195) && !pm_cache_has_body(&c, 200));
+	CHECK(pm_cache_count(&c) == 10);
+	/* A new header the same way. */
+	mk_hdr(&h[0], 300, 0);
+	CHECK(pm_cache_hdr_add(&c, h, 1) == PM_OK && pm_cache_count(&c) == 11);
+	/* With nothing to drop that's enough, the write fails and the cache is still readable. */
+	pm_posix_store_cap = 1;
+	CHECK(put_body(&c, 194, 3000, 0) == PM_ERR_STORE);
+	CHECK(pm_cache_count(&c) >= 0 && !pm_cache_has_body(&c, 194));
+	pm_posix_store_cap = 0;
+	pm_cache_close(&c);
+	CHECK(pm_cache_open(&c, "full", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	CHECK(put_body(&c, 194, 3000, 0) == PM_OK && pm_cache_has_body(&c, 194));
+
+	/* pm_cache_squeeze for the queue and drafts: frees what's asked. */
+	pm_cache_usage(&c, &used, &budget);
+	CHECK(pm_cache_squeeze(&c, 1000) == PM_OK);
+	{
+		unsigned long after;
+
+		pm_cache_usage(&c, &after, &budget);
+		CHECK(after + 1000 <= used);
+	}
+
+	/* The test switch: writes that need room fail after N. */
+	pm_plat_fail_after = 0;
+	CHECK(put_body(&c, 190, 3000, 0) == PM_ERR_STORE);
+	pm_plat_fail_after = -1;
+	CHECK(put_body(&c, 190, 3000, 0) == PM_OK);
+	pm_cache_close(&c);
+
+	/* A queue write that fails leaves the queue as it was, in memory and stored. */
+	CHECK(pm_queue_open(&q, "fullq") == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_TRASH, "INBOX", 7, 104) == PM_OK);
+	pm_plat_fail_after = 0;
+	CHECK(pm_queue_add(&q, PM_Q_ARCHIVE, "INBOX", 7, 103) == PM_ERR_STORE);
+	pm_plat_fail_after = -1;
+	CHECK(q.n == 1);
+	CHECK(pm_queue_open(&q, "fullq") == PM_OK && q.n == 1 && q.e[0].uid == 104);
+	CHECK(pm_queue_add(&q, PM_Q_ARCHIVE, "INBOX", 7, 103) == PM_OK && q.n == 2);
+
+	/* A new folder when full: the others give way. */
+	CHECK(pm_cache_open(&c, "full", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	pm_cache_usage(&c, &used, &budget);
+	for (i = 0; i < 4; i ++) {
+		CHECK(put_body(&c, 200 - (unsigned long)i, 3000, 0) == PM_OK);
+	}
+	pm_cache_usage(&c, &used, &budget);
+	pm_posix_store_cap = used + 100;
+	CHECK(pm_cache_folder(&c, "Work") == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK && pm_cache_body_count(&c) < 5);
+	pm_posix_store_cap = 0;
+	pm_cache_close(&c);
+}
+
 int
 main(void)
 {
@@ -1949,7 +2177,9 @@ main(void)
 		test_move(chunk);
 		test_queue(chunk);
 		test_queue_folders(chunk);
+		test_sess(chunk);
 	}
+	test_store_full();
 	printf("sizes: pm_cache %u, pm_queue %u, ", (unsigned)sizeof(pm_cache),
 		(unsigned)sizeof(pm_queue));
 	printf("pm_imap %u, pm_imap_msg %u, pm_imap_body %u, pm_imap_hdr %u, pm_imap_env %u\n",
