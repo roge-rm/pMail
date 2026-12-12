@@ -24,6 +24,9 @@
 #endif
 
 #define PM_HELPER_LINE_MAX  300
+/* How long to wait for the helper's OK or ERR line: longer than its own
+   limit for the lookup, connect and handshake, so its ERR arrives. */
+#define PM_HELPER_REPLY_MS  60000UL
 #define PM_CONN_RBUF        256
 
 typedef struct {

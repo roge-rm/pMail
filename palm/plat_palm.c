@@ -5,6 +5,7 @@
 #include <PalmOS.h>
 #include "plat_palm.h"
 #include "pm_plat.h"
+#include "pm_tls.h"
 #include "bearssl.h"
 
 #define SEED_DB_NAME  "pMail Seed"
@@ -135,7 +136,7 @@ pm_plat_connect(const char *host, unsigned short port,
 	NetHostInfoPtr hi;
 	NetSocketAddrINType addr;
 	NetSocketRef sock;
-	char msg[64];
+	char msg[16 + PM_TLS_HOST_MAX];
 	UInt8 *a;
 	Err err;
 
@@ -171,7 +172,9 @@ pm_plat_connect(const char *host, unsigned short port,
 	if (NetLibSocketConnect(pm_palm_netref, sock, (NetSocketAddrType *)&addr,
 		sizeof addr, ticks_for(timeout_ms), &err) < 0)
 	{
-		NetLibSocketClose(pm_palm_netref, sock, ticks_for(timeout_ms), &err);
+		Err cerr;
+
+		NetLibSocketClose(pm_palm_netref, sock, ticks_for(timeout_ms), &cerr);
 		return map_net_err(err, PM_ERR_CONNECT);
 	}
 	trace("connected", sock, err);

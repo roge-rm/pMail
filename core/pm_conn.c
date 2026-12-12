@@ -122,13 +122,14 @@ pm_helper_map_net(int err, int ok)
 	return err == PM_ERR_RESET ? PM_ERR_H_RESET : err;
 }
 
-/* Helper path: fill the read buffer. Returns PM_OK or an error. */
+/* Helper path: fill the read buffer, waiting up to wait_ms.
+   Returns PM_OK or an error. */
 static int
-fill(pm_conn *c)
+fill_wait(pm_conn *c, unsigned long wait_ms)
 {
 	long n;
 
-	n = pm_plat_recv(c->sock, c->rbuf, sizeof c->rbuf, c->timeout_ms);
+	n = pm_plat_recv(c->sock, c->rbuf, sizeof c->rbuf, wait_ms);
 	if (n < 0) {
 		return (int)n;
 	}
@@ -180,7 +181,8 @@ read_reply(pm_conn *c, char *line, unsigned long max)
 	n = 0;
 	for (;;) {
 		if (c->rpos >= c->rlen) {
-			err = fill(c);
+			err = fill_wait(c, c->timeout_ms > PM_HELPER_REPLY_MS
+				? c->timeout_ms : PM_HELPER_REPLY_MS);
 			if (err != PM_OK) {
 				return pm_helper_map_net(err, 0);
 			}
@@ -293,7 +295,7 @@ pm_conn_read(pm_conn *c, void *buf, unsigned long len)
 			}
 			return r;
 		}
-		err = fill(c);
+		err = fill_wait(c, c->timeout_ms);
 		if (err != PM_OK) {
 			return fail(c, pm_helper_map_net(err, 1));
 		}

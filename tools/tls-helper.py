@@ -20,6 +20,8 @@ CODES = ('OFF', 'BUSY', 'BADREQ', 'DNS', 'CONNECT', 'TIMEOUT', 'CLOCK', 'CERT', 
 LINE_MAX = 300
 REQUEST_WAIT = 10
 CONNECT_WAIT = 15
+# Whole lookup, connect and handshake; under pMail's 60 s wait for the reply.
+TOTAL_WAIT = 40
 # Certificates can't be checked with a clock before this (2024-01-01).
 CLOCK_MIN = 1704067200
 
@@ -182,7 +184,10 @@ class Helper:
             target = f'{host}:{port}'
             if self.args.refuse:
                 raise Refused(self.args.refuse, 'forced by --refuse')
-            sr, sw = await self.connect(host, port)
+            try:
+                sr, sw = await asyncio.wait_for(self.connect(host, port), TOTAL_WAIT)
+            except asyncio.TimeoutError:
+                raise Refused('TIMEOUT', f'no TLS connection to {host}:{port} in {TOTAL_WAIT} s')
             ok_ms = (time.monotonic() - t0) * 1000
             cw.write(b'OK\r\n')
             await cw.drain()

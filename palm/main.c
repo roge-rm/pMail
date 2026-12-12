@@ -509,6 +509,7 @@ done:
 		MemPtrFree(r);
 	}
 	if (t != NULL) {
+		MemSet(t, sizeof *t, 0);   /* holds the session keys */
 		MemPtrFree(t);
 	}
 	if (c != NULL) {
