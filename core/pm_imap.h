@@ -61,6 +61,12 @@ typedef struct {
 	char date[PM_IMAP_DATE];       /* "9 Dec 2026", sender's day */
 } pm_imap_hdr;
 
+/* One message's flags, from pm_imap_flags. */
+typedef struct {
+	unsigned long uid;
+	unsigned char flags;
+} pm_imap_flag;
+
 /* A leaf part from BODYSTRUCTURE. */
 #define PM_IMAP_PARTS  12
 #define PM_IMAP_SECT   16
@@ -129,6 +135,8 @@ typedef struct {
 	char *obuf;                    /* body text out */
 	unsigned long omax, olen, fed, litlen;
 	int stopped;
+	unsigned long over;            /* entries past the room given */
+	pm_imap_hdr oh;                /* the entry being read past it */
 	pm_hdrscan hs;
 	/*
 	 * Called as data comes in, with the bytes read so far for this
@@ -161,6 +169,23 @@ int pm_imap_select(pm_imap *im, const char *mailbox);
  */
 int pm_imap_headers(pm_imap *im, unsigned long top, pm_imap_hdr *h,
 	int max, int *n);
+
+/*
+ * Headers of the messages with a UID of from_uid or more (UID FETCH
+ * from_uid:*), newest first, at most max of them (the newest if there
+ * are more; *over counts those left out). The seq fields are 0.
+ */
+int pm_imap_headers_uid(pm_imap *im, unsigned long from_uid, pm_imap_hdr *h,
+	int max, int *n, unsigned long *over);
+
+/*
+ * Flags of the messages with a UID from lo to hi (UID FETCH lo:hi FLAGS),
+ * in the server's order, at most max of them. *n gets how many were
+ * stored and *over how many more came. A message that is gone isn't in
+ * the answer.
+ */
+int pm_imap_flags(pm_imap *im, unsigned long lo, unsigned long hi,
+	pm_imap_flag *f, int max, int *n, unsigned long *over);
 
 /* BODYSTRUCTURE of a message, and the part to show picked. */
 int pm_imap_structure(pm_imap *im, unsigned long uid, pm_imap_msg *m);

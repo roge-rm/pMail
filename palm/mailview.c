@@ -1,5 +1,7 @@
 /*
- * The milestone 3 test screen, see mailview.h.
+ * The milestone 3 test screen, see mailview.h, now over the cache
+ * (core/pm_cache): the list and opened messages come from it without
+ * connecting, R syncs, and a message not cached is fetched and kept.
  *
  * List: Up and Down move, Page Up and Page Down (Fn with the arrows) a
  * page, Enter opens, R reloads. Message: Up and Down scroll, Page keys
@@ -15,6 +17,7 @@
 #include "account.h"
 #include "applog.h"
 #include "plat_palm.h"
+#include "pm_cache.h"
 #include "pm_imap.h"
 #include "pm_plat.h"
 
@@ -23,8 +26,9 @@
 #define TLS_BUFSIZE  (BR_SSL_BUFSIZE_INPUT + 597)
 
 #define MAILBOX      "INBOX"
-#define PAGE_HDRS    40        /* headers fetched, 168 bytes each */
-#define BODY_CAP     4096UL    /* first fetch of a body, bytes as sent */
+#define PAGE_HDRS    40        /* headers fetched at a time, 168 bytes each */
+#define BODY_CAP     4096UL    /* first fetch of a body, bytes as sent; 4c makes it a setting */
+#define CACHE_BUDGET PM_CACHE_BUDGET   /* 4c makes it a setting too */
 #define TEXT_MAX     32000UL   /* decoded text kept for one message */
 #define LINES_MAX    2000
 
@@ -61,7 +65,9 @@ typedef struct {
 	pm_account acct;
 	pm_conn conn;
 	pm_imap im;
-	pm_imap_hdr hdr[PAGE_HDRS];
+	pm_cache cache;
+	pm_imap_hdr hdr[PAGE_HDRS];     /* scratch for a sync */
+	pm_imap_hdr rowh, curh;         /* a list row, the open message */
 	pm_imap_msg msg;
 	pm_imap_body body;
 } mail_state;
@@ -74,6 +80,9 @@ static pm_rand *rnd;
 static unsigned char *tlsbuf;
 
 static Boolean active, online, net_logged;
+static Boolean cache_ok;        /* the cache is open */
+static Boolean body_restart;    /* the cached text has to be fetched again to go on */
+static unsigned long exists;    /* messages in the folder as of the last sync, 0 if none yet */
 static Boolean ready;   /* buffers allocated and the account loaded */
 static int screen;
 static int nhdr, sel, ltop;     /* list */
@@ -388,10 +397,28 @@ ensure_online(void)
 
 /* List */
 
+/* The status text after a sync or at start: alert, or what the cache holds. */
+static void
+cache_status(const char *lead)
+{
+	unsigned long used, budget;
+	char s[100];
+
+	if (status[0] != 0 && StrNCompare(status, "Alert", 5) == 0) {
+		return;
+	}
+	pm_cache_usage(&ms->cache, &used, &budget);
+	StrPrintF(s, "%sCache %lu of %lu KB", lead, (used + 500) / 1000UL,
+		budget / 1000UL);
+	StrNCopy(status, s, sizeof status - 1);
+	status[sizeof status - 1] = 0;
+}
+
+/* Connects if needed, then fetches what's new into the cache and shows the list. */
 static void
 reload(void)
 {
-	char s[80], a[16], b[16];
+	char s[80], a[16], b[16], lead[24];
 	UInt32 t0;
 	int err, n;
 
@@ -410,23 +437,30 @@ reload(void)
 		return;
 	}
 
-	prog_what = "Headers";
+	prog_what = "Sync";
 	t0 = pm_plat_msec();
 	read_ms = 0;
-	err = pm_imap_headers(&ms->im, 0, ms->hdr, PAGE_HDRS, &n);
+	err = pm_cache_sync(&ms->cache, &ms->im, ms->hdr, PAGE_HDRS, &n);
 	if (err != PM_OK) {
-		fail("Headers", err);
+		fail("Sync", err);
 		return;
 	}
-	nhdr = n;
+	exists = ms->im.exists;
+	nhdr = pm_cache_count(&ms->cache);
 	fmt_ms(a, pm_plat_msec() - t0);
 	fmt_ms(b, read_ms);
-	StrPrintF(s, "Headers %ld in %s s (reading %s s), %lu bytes", (long)n, a,
-		b, ms->im.rx);
+	StrPrintF(s, "Sync %s s (reading %s s), %ld new, %ld cached, %lu bytes", a, b,
+		(long)n, (long)nhdr, ms->im.rx);
 	say(s);
 	say_heap("with the list");
 	say_stack();
 
+	StrPrintF(lead, "%ld new. ", (long)n);
+	status[0] = 0;
+	if (ms->im.alert[0] != 0) {
+		StrPrintF(status, "Alert: %s", ms->im.alert);
+	}
+	cache_status(lead);
 	sel = 0;
 	ltop = 0;
 	screen = SCR_LIST;
@@ -445,7 +479,10 @@ draw_row(int i)
 
 	y = (Coord)(ROW_TOP + (i - ltop) * ROW_H);
 	erase(0, y, SCR_W, ROW_H);
-	h = &ms->hdr[i];
+	h = &ms->rowh;
+	if (pm_cache_hdr(&ms->cache, i, h) != PM_OK) {
+		return;
+	}
 	FntSetFont((h->flags & PM_IMAP_SEEN) ? stdFont : boldFont);
 	if (!(h->flags & PM_IMAP_SEEN)) {
 		WinDrawChar(0x95, COL_MARK, y);   /* bullet */
@@ -469,7 +506,11 @@ draw_list(void)
 	char s[40];
 	int i;
 
-	StrPrintF(s, MAILBOX ", %lu messages", ms->im.exists);
+	if (exists != 0) {
+		StrPrintF(s, MAILBOX ", %lu messages", exists);
+	} else {
+		StrPrintF(s, MAILBOX ", %ld cached", (long)nhdr);
+	}
 	draw_head(s, status[0] != 0 ? status : ms->acct.address);
 	erase(0, ROW_TOP, SCR_W, 160 - ROW_TOP);
 	if (nhdr == 0) {
@@ -601,6 +642,13 @@ view_rows(void)
 	return (UInt16)((att[0] != 0) + nlines + has_footer());
 }
 
+/* Bytes as sent shown so far; a cut cached body counts its text instead. */
+static UInt32
+shown_bytes(void)
+{
+	return body_restart ? textlen : ms->body.offset;
+}
+
 /* No room left for another fetch (the fetch needs PM_TEXTDEC_OUT + 1). */
 static Boolean
 text_full(void)
@@ -637,10 +685,10 @@ view_row(UInt16 i, Coord y)
 	if (ms->msg.text < 0) {
 		StrCopy(s, "No text in this message");
 	} else if (text_full()) {
-		fmt_size(a, ms->body.offset);
+		fmt_size(a, shown_bytes());
 		StrPrintF(s, "Cut off at %s, the limit for one message", a);
 	} else {
-		fmt_size(a, ms->body.offset);
+		fmt_size(a, shown_bytes());
 		fmt_size(b, ms->body.size);
 		StrPrintF(s, "%s of %s loaded. M loads the rest", a, b);
 	}
@@ -654,9 +702,9 @@ draw_view(void)
 	char s[PM_IMAP_FROM + PM_IMAP_DATE + 40], a[16], b[16];
 	UInt16 i, n;
 
-	h = &ms->hdr[cur];
+	h = &ms->curh;
 	if (ms->body.more) {
-		fmt_size(a, ms->body.offset);
+		fmt_size(a, shown_bytes());
 		fmt_size(b, ms->body.size);
 		StrPrintF(s, "%s, %s, %s of %s", h->from, h->date, a, b);
 	} else {
@@ -729,9 +777,23 @@ say_showing(void)
 
 	say_heap("with the message");
 	say_stack();
-	StrPrintF(s, "Showing uid %lu, %lu rows: %s", ms->hdr[cur].uid,
-		(unsigned long)view_rows(), ms->hdr[cur].subject);
+	StrPrintF(s, "Showing uid %lu, %lu rows: %s", ms->curh.uid,
+		(unsigned long)view_rows(), ms->curh.subject);
 	applog(s);
+}
+
+/* Keeps the open message in the cache; a failure is only logged. */
+static void
+cache_body(void)
+{
+	char s[80];
+	int err;
+
+	err = pm_cache_body_put(&ms->cache, &ms->msg, &ms->body, text, textlen);
+	if (err != PM_OK) {
+		StrPrintF(s, "Cache write: %s (%ld)", pm_err_text(err), (long)err);
+		say(s);
+	}
 }
 
 static void
@@ -739,10 +801,11 @@ open_msg(int i)
 {
 	pm_imap_part *p;
 	char s[100], a[16];
+	unsigned long len;
 	UInt32 t0;
-	int err;
+	int err, restart;
 
-	if (i < 0 || i >= nhdr || !ensure_online()) {
+	if (i < 0 || i >= nhdr || pm_cache_hdr(&ms->cache, i, &ms->curh) != PM_OK) {
 		return;
 	}
 	cur = i;
@@ -751,6 +814,36 @@ open_msg(int i)
 	nlines = 0;
 	vtop = 0;
 	att[0] = 0;
+	body_restart = false;
+
+	/* Cached: no connection needed. */
+	t0 = pm_plat_msec();
+	err = pm_cache_body_get(&ms->cache, ms->curh.uid, &ms->msg, &ms->body, text,
+		TEXT_MAX, &len, &restart);
+	if (err == PM_OK) {
+		textlen = len;
+		body_restart = restart != 0;
+		screen = SCR_VIEW;
+		say_on_screen = false;
+		make_att();
+		wrap();
+		draw_view();
+		fmt_ms(a, pm_plat_msec() - t0);
+		StrPrintF(s, "Open uid %lu from the cache in %s s, %lu characters",
+			ms->curh.uid, a, len);
+		say(s);
+		say_showing();
+		return;
+	}
+	if (err != PM_ERR_NOENT) {
+		StrPrintF(s, "Cache read: %s (%ld)", pm_err_text(err), (long)err);
+		say(s);
+	}
+	textlen = 0;
+	text[0] = 0;
+	if (!ensure_online()) {
+		return;
+	}
 	MemSet(&ms->msg, sizeof ms->msg, 0);
 	ms->msg.text = -1;
 	MemSet(&ms->body, sizeof ms->body, 0);
@@ -760,7 +853,7 @@ open_msg(int i)
 
 	prog_what = "Structure";
 	t0 = pm_plat_msec();
-	err = pm_imap_structure(&ms->im, ms->hdr[i].uid, &ms->msg);
+	err = pm_imap_structure(&ms->im, ms->curh.uid, &ms->msg);
 	if (err != PM_OK) {
 		ms->msg.text = -1;
 		fail("Structure", err);
@@ -770,11 +863,11 @@ open_msg(int i)
 	if (ms->msg.text >= 0) {
 		p = &ms->msg.part[ms->msg.text];
 		StrPrintF(s, "Open uid %lu: structure %s s, %ld parts, text %s %s/%s",
-			ms->hdr[i].uid, a, (long)ms->msg.nparts, p->section, p->type,
+			ms->curh.uid, a, (long)ms->msg.nparts, p->section, p->type,
 			p->subtype);
 	} else {
 		StrPrintF(s, "Open uid %lu: structure %s s, %ld parts, no text",
-			ms->hdr[i].uid, a, (long)ms->msg.nparts);
+			ms->curh.uid, a, (long)ms->msg.nparts);
 	}
 	say(s);
 	make_att();
@@ -786,6 +879,7 @@ open_msg(int i)
 	}
 	wrap();
 	draw_view();
+	cache_body();
 	say_showing();
 }
 
@@ -803,11 +897,18 @@ load_rest(void)
 	if (!ensure_online()) {
 		return;
 	}
+	if (body_restart) {
+		/* The cache cut the text and didn't keep the decoder: start the part again. */
+		textlen = 0;
+		text[0] = 0;
+		body_restart = false;
+	}
 	if (fetch_body(TEXT_MAX - 1 - textlen, "Rest") != PM_OK) {
 		return;
 	}
 	wrap();
 	draw_view();
+	cache_body();
 	say_showing();
 }
 
@@ -970,6 +1071,8 @@ mail_start(void)
 	}
 	active = true;
 	ready = false;
+	exists = 0;
+	cache_ok = false;
 	applog_open();
 	screen = SCR_LOG;
 	say_on_screen = true;
@@ -1017,7 +1120,50 @@ mail_start(void)
 	say_clock();
 	say_heap("at start");
 	ready = true;
-	reload();
+
+	{
+		char name[32];
+		const char *p;
+		UInt32 hash;
+
+		/* FNV-1a of the lower-case address names the account's cache. */
+		hash = 2166136261UL;
+		for (p = ms->acct.address; *p != 0; p ++) {
+			hash = (hash ^ (UInt8)((*p >= 'A' && *p <= 'Z') ? *p + 32 : *p))
+				* 16777619UL;
+		}
+		StrPrintF(name, "pMail Cache %08lx", (unsigned long)hash);
+		err = pm_cache_open(&ms->cache, name, CACHE_BUDGET, BODY_CAP);
+		if (err == PM_OK) {
+			err = pm_cache_folder(&ms->cache, MAILBOX);
+		}
+		if (err != PM_OK) {
+			StrPrintF(s, "Cache: %s (%ld)", pm_err_text(err), (long)err);
+			say(s);
+			draw_head("pMail", "Cache can't be opened");
+			return true;
+		}
+		cache_ok = true;
+		StrPrintF(s, "Cache %s: %ld headers, %ld bodies, uidvalidity %lu", name,
+			(long)pm_cache_count(&ms->cache),
+			(long)pm_cache_body_count(&ms->cache),
+			pm_cache_uidvalidity(&ms->cache));
+		say(s);
+	}
+	nhdr = pm_cache_count(&ms->cache);
+	if (nhdr == 0) {
+		reload();
+		return true;
+	}
+	/* Show the cached list at once, no connection. */
+	status[0] = 0;
+	cache_status("");
+	sel = 0;
+	ltop = 0;
+	screen = SCR_LIST;
+	say_on_screen = false;
+	draw_list();
+	applog("Showing cached list");
 	return true;
 }
 
@@ -1029,6 +1175,10 @@ mail_stop(void)
 	}
 	if (ms != NULL) {
 		session_close(true);
+		if (cache_ok) {
+			pm_cache_close(&ms->cache);
+			cache_ok = false;
+		}
 		MemSet(ms, sizeof *ms, 0);   /* the password */
 		MemPtrFree(ms);
 		ms = NULL;

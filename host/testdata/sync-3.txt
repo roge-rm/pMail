@@ -1,0 +1,13 @@
+# Cache sync, third run: nothing new (UIDNEXT unchanged), so no header fetch, only flags.
+S: * OK IMAP4rev1 ready
+C: a1 SELECT "INBOX"
+S: * 4 EXISTS
+S: * OK [UIDVALIDITY 7] UIDs valid.
+S: * OK [UIDNEXT 106] Predicted next UID.
+S: a1 OK [READ-WRITE] INBOX selected.
+C: a2 UID FETCH 100:105 (FLAGS)
+S: * 1 FETCH (UID 100 FLAGS (\Seen))
+S: * 2 FETCH (UID 102 FLAGS (\Seen))
+S: * 3 FETCH (UID 104 FLAGS ())
+S: * 4 FETCH (UID 105 FLAGS (\Seen))
+S: a2 OK Success

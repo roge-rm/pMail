@@ -41,6 +41,9 @@ pm_err_text(int err)
 	case PM_ERR_NOAUTH:   return "The server has no login method pMail can use";
 	case PM_ERR_GONE:     return "Message no longer on the server";
 	case PM_ERR_CANCEL:   return "Stopped";
+	case PM_ERR_STORE:    return "Storage failed or full";
+	case PM_ERR_NOENT:    return "Not in the cache";
+	case PM_ERR_CORRUPT:  return "Cache unreadable";
 	default:              return "Unknown error";
 	}
 }

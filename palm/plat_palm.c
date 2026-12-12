@@ -402,3 +402,156 @@ br_prng_seeder_system(const char **name)
 	}
 	return 0;
 }
+
+/*
+ * Record stores for the cache: one Palm database per store (type 'cach').
+ * Records are written with DmWrite, as the storage heap needs.
+ */
+#define STORE_DB_TYPE  'cach'
+#define MAX_STORES     2
+
+static DmOpenRef stores[MAX_STORES];
+
+long
+pm_plat_store_open(const char *name)
+{
+	LocalID id;
+	long h;
+
+	for (h = 0; h < MAX_STORES && stores[h] != NULL; h ++) {
+	}
+	if (h == MAX_STORES) {
+		return PM_ERR_PARAM;
+	}
+	id = DmFindDatabase(0, name);
+	if (id == 0) {
+		if (DmCreateDatabase(0, name, SEED_CREATOR, STORE_DB_TYPE, false)
+			!= errNone)
+		{
+			return PM_ERR_STORE;
+		}
+		id = DmFindDatabase(0, name);
+		if (id == 0) {
+			return PM_ERR_STORE;
+		}
+	}
+	stores[h] = DmOpenDatabase(0, id, dmModeReadWrite);
+	return stores[h] != NULL ? h : PM_ERR_STORE;
+}
+
+void
+pm_plat_store_close(long h)
+{
+	if (h >= 0 && h < MAX_STORES && stores[h] != NULL) {
+		DmCloseDatabase(stores[h]);
+		stores[h] = NULL;
+	}
+}
+
+long
+pm_plat_store_count(long h)
+{
+	if (h < 0 || h >= MAX_STORES || stores[h] == NULL) {
+		return PM_ERR_PARAM;
+	}
+	return (long)DmNumRecords(stores[h]);
+}
+
+int
+pm_plat_store_get(long h, unsigned long idx, void *buf, unsigned long max,
+	unsigned long *len)
+{
+	MemHandle mh;
+	UInt32 size;
+
+	if (h < 0 || h >= MAX_STORES || stores[h] == NULL) {
+		return PM_ERR_PARAM;
+	}
+	if (idx >= DmNumRecords(stores[h])) {
+		return PM_ERR_NOENT;
+	}
+	mh = DmQueryRecord(stores[h], (UInt16)idx);
+	if (mh == NULL) {
+		return PM_ERR_STORE;
+	}
+	size = MemHandleSize(mh);
+	if (max > 0 && buf != NULL) {
+		MemMove(buf, MemHandleLock(mh), (Int32)(size < max ? size : max));
+		MemHandleUnlock(mh);
+	}
+	*len = size;
+	return PM_OK;
+}
+
+int
+pm_plat_store_put(long h, unsigned long idx, const void *a, unsigned long alen,
+	const void *b, unsigned long blen)
+{
+	MemHandle mh;
+	UInt16 at;
+	UInt8 *p;
+	Err err;
+	UInt32 total;
+
+	if (h < 0 || h >= MAX_STORES || stores[h] == NULL) {
+		return PM_ERR_PARAM;
+	}
+	total = alen + blen;
+	if (total > PM_STORE_REC_MAX || idx > DmNumRecords(stores[h])) {
+		return PM_ERR_PARAM;
+	}
+	if (total == 0) {
+		total = 1;   /* no empty records on Palm OS */
+	}
+	at = (UInt16)idx;
+	if (idx == DmNumRecords(stores[h])) {
+		mh = DmNewRecord(stores[h], &at, total);
+		if (mh == NULL) {
+			return PM_ERR_STORE;
+		}
+	} else {
+		mh = DmQueryRecord(stores[h], at);
+		if (mh == NULL) {
+			return PM_ERR_STORE;
+		}
+		if (MemHandleSize(mh) != total) {
+			mh = DmResizeRecord(stores[h], at, total);
+			if (mh == NULL) {
+				return PM_ERR_STORE;
+			}
+		}
+		mh = DmGetRecord(stores[h], at);
+		if (mh == NULL) {
+			return PM_ERR_STORE;
+		}
+	}
+	p = (UInt8 *)MemHandleLock(mh);
+	err = errNone;
+	if (alen > 0) {
+		err = DmWrite(p, 0, a, alen);
+	}
+	if (err == errNone && blen > 0) {
+		err = DmWrite(p, alen, b, blen);
+	}
+	MemHandleUnlock(mh);
+	DmReleaseRecord(stores[h], at, true);
+	return err == errNone ? PM_OK : PM_ERR_STORE;
+}
+
+int
+pm_plat_store_cut(long h, unsigned long n)
+{
+	UInt16 count;
+
+	if (h < 0 || h >= MAX_STORES || stores[h] == NULL) {
+		return PM_ERR_PARAM;
+	}
+	count = DmNumRecords(stores[h]);
+	while (count > n) {
+		count --;
+		if (DmRemoveRecord(stores[h], count) != errNone) {
+			return PM_ERR_STORE;
+		}
+	}
+	return PM_OK;
+}

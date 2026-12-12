@@ -1,0 +1,21 @@
+# Cache sync, UIDVALIDITY changed: the cache is dropped and read again from the top.
+S: * OK IMAP4rev1 ready
+C: a1 SELECT "INBOX"
+S: * 2 EXISTS
+S: * OK [UIDVALIDITY 9] UIDs valid.
+S: * OK [UIDNEXT 3] Predicted next UID.
+S: a1 OK [READ-WRITE] INBOX selected.
+C: a2 FETCH 1:2 (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])
+S: * 1 FETCH (UID 1 FLAGS () RFC822.SIZE 500 BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {*}
+| Date: 6 Dec 2026 08:15:02 -0800
+| From: new1@example.com
+| Subject: Fresh one
+|
+S: )
+S: * 2 FETCH (UID 2 FLAGS () RFC822.SIZE 500 BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {*}
+| Date: 7 Dec 2026 08:15:02 -0800
+| From: new2@example.com
+| Subject: Fresh two
+|
+S: )
+S: a2 OK Success

@@ -1,5 +1,5 @@
 /*
- * Offline tests for pm_mime and pm_imap. IMAP sessions are replayed from
+ * Offline tests for pm_mime, pm_imap and pm_cache. IMAP sessions are replayed from
  * transcripts in host/testdata (S: server line, C: the line the client
  * must send, "| " lines make up a literal for an S line ending in {*}),
  * served in small pieces and then whole. Body tests that need the server
@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "pm_cache.h"
 #include "pm_imap.h"
 #include "pm_mime.h"
 
@@ -794,6 +795,366 @@ test_body_cap(int chunk)
 	CHECK(fetches == 1);
 }
 
+
+/* Cache */
+
+#define STORE_DIR "build/host/teststore"
+
+static void
+store_wipe(void)
+{
+	if (system("rm -rf " STORE_DIR) != 0) {
+		printf("FAIL can't clear " STORE_DIR "\n");
+		failures ++;
+	}
+	setenv("PM_STORE_DIR", STORE_DIR, 1);
+}
+
+static void
+mk_hdr(pm_imap_hdr *h, unsigned long uid, unsigned flags)
+{
+	memset(h, 0, sizeof *h);
+	h->uid = uid;
+	h->flags = (unsigned char)flags;
+	h->size = 1000 + uid;
+	h->when = 1796832902UL + uid;
+	sprintf(h->from, "Sender %lu", uid);
+	sprintf(h->subject, "Subject number %lu", uid);
+	strcpy(h->date, "9 Dec 2026");
+}
+
+/* A text message with an attachment; the decoder is fresh. */
+static void
+mk_body(pm_imap_msg *m, pm_imap_body *b, unsigned long uid, unsigned long offset,
+	int more)
+{
+	memset(m, 0, sizeof *m);
+	m->uid = uid;
+	m->nparts = 2;
+	m->text = 0;
+	strcpy(m->part[0].section, "1");
+	strcpy(m->part[0].type, "text");
+	strcpy(m->part[0].subtype, "plain");
+	strcpy(m->part[1].section, "2");
+	strcpy(m->part[1].type, "application");
+	strcpy(m->part[1].subtype, "pdf");
+	strcpy(m->part[1].name, "Report.pdf");
+	m->part[1].size = 48212;
+	m->part[1].enc = PM_TE_BASE64;
+	m->part[1].attach = 1;
+	memset(b, 0, sizeof *b);
+	b->uid = uid;
+	strcpy(b->section, "1");
+	b->size = 9000;
+	b->offset = offset;
+	b->more = more;
+	pm_textdec_init(&b->dec, PM_TE_QP, PM_CS_UTF8, 0);
+}
+
+static int
+put_body(pm_cache *c, unsigned long uid, unsigned long len, int more)
+{
+	pm_imap_msg m;
+	pm_imap_body b;
+	static char text[8000];
+
+	mk_body(&m, &b, uid, len, more);
+	memset(text, 'x', sizeof text);
+	return pm_cache_body_put(c, &m, &b, text, len);
+}
+
+static void
+test_cache_headers(void)
+{
+	pm_cache c;
+	pm_imap_hdr h[60], g;
+	int i;
+
+	store_wipe();
+	CHECK(pm_cache_open(&c, "t1", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	CHECK(pm_cache_count(&c) == 0 && pm_cache_highuid(&c) == 0);
+	CHECK(pm_cache_check_validity(&c, 7) == 1);
+	CHECK(pm_cache_check_validity(&c, 7) == 0);
+	for (i = 0; i < 5; i ++) {
+		mk_hdr(&h[i], 500 - (unsigned long)i, i % 2 ? PM_IMAP_SEEN : 0);
+	}
+	CHECK(pm_cache_hdr_add(&c, h, 5) == PM_OK);
+	pm_cache_close(&c);
+
+	/* Reloaded from the store. */
+	CHECK(pm_cache_open(&c, "t1", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	CHECK(pm_cache_count(&c) == 5 && pm_cache_highuid(&c) == 500);
+	CHECK(pm_cache_uidvalidity(&c) == 7);
+	CHECK(pm_cache_hdr(&c, 0, &g) == PM_OK && g.uid == 500 && g.flags == 0);
+	CHECK_STR(g.from, "Sender 500");
+	CHECK_STR(g.subject, "Subject number 500");
+	CHECK_STR(g.date, "9 Dec 2026");
+	CHECK(g.size == 1500 && g.when == 1796832902UL + 500);
+	CHECK(pm_cache_hdr(&c, 3, &g) == PM_OK && g.uid == 497 && g.flags == PM_IMAP_SEEN);
+	CHECK(pm_cache_hdr(&c, 5, &g) == PM_ERR_NOENT);
+	/* Older UIDs are skipped. */
+	CHECK(pm_cache_hdr_add(&c, h, 5) == PM_OK);
+	CHECK(pm_cache_count(&c) == 5);
+	/* Other folders keep their own lists. */
+	CHECK(pm_cache_folder(&c, "Sent") == PM_OK);
+	CHECK(pm_cache_count(&c) == 0);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	CHECK(pm_cache_count(&c) == 5);
+
+	/* The newest 200 stay. */
+	for (i = 0; i < 5; i ++) {
+		int j;
+
+		for (j = 0; j < 60; j ++) {
+			mk_hdr(&h[j], 1000 + 60UL * (unsigned long)i + (59 - (unsigned long)j), 0);
+		}
+		CHECK(pm_cache_hdr_add(&c, h, 60) == PM_OK);
+	}
+	CHECK(pm_cache_count(&c) == PM_CACHE_HDRS);
+	CHECK(pm_cache_hdr(&c, 0, &g) == PM_OK && g.uid == 1299);
+	CHECK(pm_cache_hdr(&c, 199, &g) == PM_OK && g.uid == 1100);
+	pm_cache_close(&c);
+}
+
+static void
+test_cache_bodies(void)
+{
+	pm_cache c;
+	pm_imap_msg m;
+	pm_imap_body b;
+	pm_textdec d;
+	static char buf[PM_CACHE_BODY_BUF];
+	char out[64];
+	unsigned long len, used, budget;
+	int i, n, restart;
+
+	store_wipe();
+	CHECK(pm_cache_open(&c, "t2", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+
+	/* A body cut in the middle of an escape: the decoder state comes back. */
+	mk_body(&m, &b, 4125, 6, 1);
+	pm_textdec_init(&d, PM_TE_QP, PM_CS_UTF8, 0);
+	n = 0;
+	for (i = 0; "caf=C3"[i] != 0; i ++) {
+		n += pm_textdec_byte(&d, (unsigned char)"caf=C3"[i], out + n);
+	}
+	out[n] = 0;
+	CHECK_STR(out, "caf");
+	b.dec = d;
+	CHECK(pm_cache_body_put(&c, &m, &b, out, (unsigned long)n) == PM_OK);
+	pm_cache_close(&c);
+	CHECK(pm_cache_open(&c, "t2", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	CHECK(pm_cache_has_body(&c, 4125) && !pm_cache_has_body(&c, 4126));
+	CHECK(pm_cache_body_get(&c, 4126, &m, &b, buf, sizeof buf, &len, &restart)
+		== PM_ERR_NOENT);
+	CHECK(pm_cache_body_get(&c, 4125, &m, &b, buf, sizeof buf, &len, &restart)
+		== PM_OK);
+	CHECK(len == 3 && !restart);
+	CHECK_STR(buf, "caf");
+	CHECK(b.more && b.offset == 6 && b.size == 9000);
+	CHECK_STR(b.section, "1");
+	CHECK(m.nparts == 1 && m.text == 0 && m.part[0].attach);
+	CHECK_STR(m.part[0].name, "Report.pdf");
+	CHECK_STR(m.part[0].subtype, "pdf");
+	CHECK(m.part[0].size == 48212 && m.part[0].enc == PM_TE_BASE64);
+	n = pm_textdec_byte(&b.dec, '=', out);
+	n += pm_textdec_byte(&b.dec, 'A', out + n);
+	n += pm_textdec_byte(&b.dec, '9', out + n);
+	out[n] = 0;
+	CHECK_STR(out, "\xe9");
+	pm_cache_close(&c);
+
+	/* Text past the body cap is cut and says it isn't complete. */
+	CHECK(pm_cache_open(&c, "t2", PM_CACHE_BUDGET, 100) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	CHECK(put_body(&c, 4200, 300, 0) == PM_OK);
+	CHECK(pm_cache_body_get(&c, 4200, &m, &b, buf, sizeof buf, &len, &restart)
+		== PM_OK);
+	CHECK(len == 100 && strlen(buf) == 100);
+	CHECK(b.more && restart && b.offset == 0);
+	/* Short and complete: kept whole, nothing more to load. */
+	CHECK(put_body(&c, 4201, 60, 0) == PM_OK);
+	CHECK(pm_cache_body_get(&c, 4201, &m, &b, buf, sizeof buf, &len, &restart)
+		== PM_OK);
+	CHECK(len == 60 && !b.more && !restart && b.offset == 60);
+	/* The same message again replaces it. */
+	CHECK(put_body(&c, 4201, 30, 0) == PM_OK);
+	CHECK(pm_cache_body_count(&c) == 3);
+	CHECK(pm_cache_body_get(&c, 4201, &m, &b, buf, sizeof buf, &len, &restart)
+		== PM_OK && len == 30);
+	pm_cache_usage(&c, &used, &budget);
+	CHECK(used > 0 && used < budget && budget == PM_CACHE_BUDGET);
+
+	/* Only 50 bodies; the one opened longest ago goes. */
+	CHECK(pm_cache_clear(&c) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	for (i = 0; i < 52; i ++) {
+		CHECK(put_body(&c, 9000 + (unsigned long)i, 50, 0) == PM_OK);
+	}
+	CHECK(pm_cache_body_count(&c) == PM_CACHE_BODIES);
+	CHECK(!pm_cache_has_body(&c, 9000) && !pm_cache_has_body(&c, 9001)
+		&& pm_cache_has_body(&c, 9002) && pm_cache_has_body(&c, 9051));
+
+	/* Clear leaves only the bookkeeping. */
+	CHECK(pm_cache_clear(&c) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	CHECK(pm_cache_body_count(&c) == 0 && !pm_cache_has_body(&c, 9051));
+	pm_cache_usage(&c, &used, &budget);
+	CHECK(used < sizeof(pm_cache_dir) + sizeof(pm_cache_meta) + 100);
+	pm_cache_close(&c);
+}
+
+/* Bodies by last opened go first, then the oldest headers. */
+static void
+test_cache_budget(void)
+{
+	pm_cache c;
+	pm_imap_msg m;
+	pm_imap_body b;
+	pm_imap_hdr h[20];
+	static char buf[PM_CACHE_BODY_BUF];
+	unsigned long len, used, budget, base;
+	int i, restart;
+
+	store_wipe();
+	CHECK(pm_cache_open(&c, "t3", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	pm_cache_usage(&c, &base, &budget);
+	/* Room for the bookkeeping and three 2000-byte bodies. */
+	CHECK(pm_cache_set_budget(&c, base + 3 * (2000 + 400)) == PM_OK);
+	CHECK(put_body(&c, 11, 2000, 0) == PM_OK);
+	CHECK(put_body(&c, 12, 2000, 0) == PM_OK);
+	CHECK(put_body(&c, 13, 2000, 0) == PM_OK);
+	CHECK(pm_cache_body_count(&c) == 3);
+	/* Open 11 again, so 12 was opened longest ago. */
+	CHECK(pm_cache_body_get(&c, 11, &m, &b, buf, sizeof buf, &len, &restart)
+		== PM_OK);
+	CHECK(put_body(&c, 14, 2000, 0) == PM_OK);
+	CHECK(pm_cache_has_body(&c, 11) && !pm_cache_has_body(&c, 12)
+		&& pm_cache_has_body(&c, 13) && pm_cache_has_body(&c, 14));
+	pm_cache_usage(&c, &used, &budget);
+	CHECK(used <= budget);
+
+	/* Headers are only dropped once no body is left, the oldest first. */
+	for (i = 0; i < 20; i ++) {
+		mk_hdr(&h[i], 100 - (unsigned long)i, 0);
+	}
+	CHECK(pm_cache_hdr_add(&c, h, 20) == PM_OK);
+	CHECK(pm_cache_count(&c) == 20);
+	CHECK(pm_cache_body_count(&c) < 3);
+	pm_cache_usage(&c, &used, &budget);
+	CHECK(used <= budget);
+	CHECK(pm_cache_set_budget(&c, base + 10 * 120) == PM_OK);
+	CHECK(pm_cache_body_count(&c) == 0);
+	CHECK(pm_cache_count(&c) < 20 && pm_cache_count(&c) > 0);
+	{
+		pm_imap_hdr g;
+
+		CHECK(pm_cache_hdr(&c, 0, &g) == PM_OK && g.uid == 100);
+		CHECK(pm_cache_hdr(&c, pm_cache_count(&c) - 1, &g) == PM_OK
+			&& g.uid == 100UL - (unsigned long)pm_cache_count(&c) + 1);
+	}
+	pm_cache_usage(&c, &used, &budget);
+	CHECK(used <= budget);
+	/* The count of used bytes holds up through a reopen. */
+	pm_cache_close(&c);
+	CHECK(pm_cache_open(&c, "t3", base + 10 * 120, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	{
+		unsigned long used2;
+
+		pm_cache_usage(&c, &used2, &budget);
+		CHECK(used2 == used);
+	}
+	pm_cache_close(&c);
+}
+
+static void
+cache_session(pm_imap *im, const char *transcript, int chunk)
+{
+	if (!fake_load(&fk, transcript, chunk)) {
+		return;
+	}
+	fake_imap(im, &fk);
+	CHECK(pm_imap_greeting(im) == PM_OK);
+	CHECK(pm_imap_select(im, "INBOX") == PM_OK);
+}
+
+/* Syncs against four replayed sessions, each opening the cache afresh. */
+static void
+test_cache_sync(int chunk)
+{
+	pm_cache c;
+	pm_imap im;
+	pm_imap_hdr tmp[40], g;
+	pm_imap_msg m;
+	pm_imap_body b;
+	static char buf[PM_CACHE_BODY_BUF];
+	unsigned long len;
+	int nnew, restart;
+
+	store_wipe();
+	/* First run: everything on the server. */
+	CHECK(pm_cache_open(&c, "t4", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	cache_session(&im, "sync-1.txt", chunk);
+	CHECK(pm_cache_sync(&c, &im, tmp, 40, &nnew) == PM_OK);
+	check_done(&fk, __LINE__);
+	CHECK(nnew == 3 && pm_cache_count(&c) == 3);
+	CHECK(pm_cache_highuid(&c) == 102 && pm_cache_uidvalidity(&c) == 7);
+	CHECK(pm_cache_hdr(&c, 0, &g) == PM_OK && g.uid == 102);
+	CHECK_STR(g.subject, "Three");
+	CHECK(pm_cache_hdr(&c, 2, &g) == PM_OK && g.uid == 100 && g.flags == 0);
+	CHECK(put_body(&c, 101, 40, 0) == PM_OK);
+	CHECK(put_body(&c, 100, 40, 0) == PM_OK);
+	pm_cache_close(&c);
+
+	/* Second run: asks for UIDs from 103 on and the flags of the old ones. */
+	CHECK(pm_cache_open(&c, "t4", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	cache_session(&im, "sync-2.txt", chunk);
+	CHECK(pm_cache_sync(&c, &im, tmp, 40, &nnew) == PM_OK);
+	check_done(&fk, __LINE__);
+	CHECK(nnew == 2 && pm_cache_count(&c) == 4);
+	CHECK(pm_cache_highuid(&c) == 105);
+	CHECK(pm_cache_hdr(&c, 0, &g) == PM_OK && g.uid == 105 && g.flags == PM_IMAP_SEEN);
+	CHECK(pm_cache_hdr(&c, 1, &g) == PM_OK && g.uid == 104);
+	CHECK(pm_cache_hdr(&c, 2, &g) == PM_OK && g.uid == 102);
+	CHECK(pm_cache_hdr(&c, 3, &g) == PM_OK && g.uid == 100 && g.flags == PM_IMAP_SEEN);
+	/* 101 was expunged: its header and body are gone, 100's body stays. */
+	CHECK(!pm_cache_has_body(&c, 101) && pm_cache_has_body(&c, 100));
+	CHECK(pm_cache_body_get(&c, 100, &m, &b, buf, sizeof buf, &len, &restart)
+		== PM_OK && len == 40);
+	pm_cache_close(&c);
+
+	/* Third run: nothing new, UIDNEXT says so, only flags are asked for. */
+	CHECK(pm_cache_open(&c, "t4", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	cache_session(&im, "sync-3.txt", chunk);
+	CHECK(pm_cache_sync(&c, &im, tmp, 40, &nnew) == PM_OK);
+	check_done(&fk, __LINE__);
+	CHECK(nnew == 0 && pm_cache_count(&c) == 4);
+	CHECK(pm_cache_hdr(&c, 2, &g) == PM_OK && g.uid == 102 && g.flags == PM_IMAP_SEEN);
+	CHECK(pm_cache_hdr(&c, 1, &g) == PM_OK && g.uid == 104 && g.flags == 0);
+	pm_cache_close(&c);
+
+	/* Fourth run: a new UIDVALIDITY drops it all and starts over. */
+	CHECK(pm_cache_open(&c, "t4", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	cache_session(&im, "sync-4.txt", chunk);
+	CHECK(pm_cache_sync(&c, &im, tmp, 40, &nnew) == PM_OK);
+	check_done(&fk, __LINE__);
+	CHECK(nnew == 2 && pm_cache_count(&c) == 2 && pm_cache_uidvalidity(&c) == 9);
+	CHECK(pm_cache_highuid(&c) == 2 && pm_cache_body_count(&c) == 0);
+	CHECK(pm_cache_hdr(&c, 0, &g) == PM_OK && g.uid == 2);
+	CHECK_STR(g.subject, "Fresh two");
+	pm_cache_close(&c);
+}
+
 int
 main(void)
 {
@@ -816,7 +1177,14 @@ main(void)
 		test_body_cap(chunk);
 	}
 	test_greeting_bye();
-	printf("sizes: pm_imap %u, pm_imap_msg %u, pm_imap_body %u, pm_imap_hdr %u\n",
+	test_cache_headers();
+	test_cache_bodies();
+	test_cache_budget();
+	for (chunk = 0; chunk <= 7; chunk += 7) {
+		test_cache_sync(chunk);
+	}
+	printf("sizes: pm_cache %u, ", (unsigned)sizeof(pm_cache));
+	printf("pm_imap %u, pm_imap_msg %u, pm_imap_body %u, pm_imap_hdr %u\n",
 		(unsigned)sizeof(pm_imap), (unsigned)sizeof(pm_imap_msg),
 		(unsigned)sizeof(pm_imap_body), (unsigned)sizeof(pm_imap_hdr));
 	if (failures != 0) {

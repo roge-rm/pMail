@@ -234,3 +234,160 @@ pm_plat_seed_save(const unsigned char *buf, unsigned long len)
 	}
 	return PM_OK;
 }
+
+/*
+ * Record stores: a directory per store under PM_STORE_DIR (default
+ * build/host/store), one file per record named by its index.
+ */
+#include <sys/stat.h>
+
+#define MAX_STORES 4
+#define STORE_PATH 300
+
+static struct {
+	int used;
+	char dir[STORE_PATH];
+	long count;
+} stores[MAX_STORES];
+
+static void
+rec_path(long h, unsigned long idx, char *out)
+{
+	sprintf(out, "%s/r%lu", stores[h].dir, idx);
+}
+
+long
+pm_plat_store_open(const char *name)
+{
+	const char *base;
+	char path[STORE_PATH];
+	struct stat st;
+	long h;
+
+	for (h = 0; h < MAX_STORES && stores[h].used; h ++) {
+	}
+	if (h == MAX_STORES || strchr(name, '/') != NULL) {
+		return PM_ERR_PARAM;
+	}
+	base = getenv("PM_STORE_DIR");
+	if (base == NULL) {
+		base = "build/host/store";
+	}
+	if (strlen(base) + strlen(name) + 16 > STORE_PATH) {
+		return PM_ERR_PARAM;
+	}
+	if (mkdir(base, 0777) != 0 && errno != EEXIST) {
+		return PM_ERR_STORE;
+	}
+	sprintf(stores[h].dir, "%s/%s", base, name);
+	if (mkdir(stores[h].dir, 0777) != 0 && errno != EEXIST) {
+		return PM_ERR_STORE;
+	}
+	stores[h].count = 0;
+	for (;;) {
+		rec_path(h, (unsigned long)stores[h].count, path);
+		if (stat(path, &st) != 0) {
+			break;
+		}
+		stores[h].count ++;
+	}
+	stores[h].used = 1;
+	return h;
+}
+
+void
+pm_plat_store_close(long h)
+{
+	if (h >= 0 && h < MAX_STORES) {
+		stores[h].used = 0;
+	}
+}
+
+long
+pm_plat_store_count(long h)
+{
+	if (h < 0 || h >= MAX_STORES || !stores[h].used) {
+		return PM_ERR_PARAM;
+	}
+	return stores[h].count;
+}
+
+int
+pm_plat_store_get(long h, unsigned long idx, void *buf, unsigned long max,
+	unsigned long *len)
+{
+	char path[STORE_PATH];
+	FILE *f;
+	size_t n;
+	long size;
+
+	if (h < 0 || h >= MAX_STORES || !stores[h].used) {
+		return PM_ERR_PARAM;
+	}
+	if ((long)idx >= stores[h].count) {
+		return PM_ERR_NOENT;
+	}
+	rec_path(h, idx, path);
+	f = fopen(path, "rb");
+	if (f == NULL) {
+		return PM_ERR_STORE;
+	}
+	fseek(f, 0, SEEK_END);
+	size = ftell(f);
+	fseek(f, 0, SEEK_SET);
+	n = 0;
+	if (max > 0 && buf != NULL) {
+		n = fread(buf, 1, max, f);
+	}
+	(void)n;
+	fclose(f);
+	*len = (unsigned long)size;
+	return PM_OK;
+}
+
+int
+pm_plat_store_put(long h, unsigned long idx, const void *a, unsigned long alen,
+	const void *b, unsigned long blen)
+{
+	char path[STORE_PATH];
+	FILE *f;
+	int ok;
+
+	if (h < 0 || h >= MAX_STORES || !stores[h].used
+		|| alen + blen > PM_STORE_REC_MAX) {
+		return PM_ERR_PARAM;
+	}
+	if ((long)idx > stores[h].count) {
+		return PM_ERR_PARAM;
+	}
+	rec_path(h, idx, path);
+	f = fopen(path, "wb");
+	if (f == NULL) {
+		return PM_ERR_STORE;
+	}
+	ok = (alen == 0 || fwrite(a, 1, alen, f) == alen)
+		&& (blen == 0 || fwrite(b, 1, blen, f) == blen);
+	if (fclose(f) != 0 || !ok) {
+		return PM_ERR_STORE;
+	}
+	if ((long)idx == stores[h].count) {
+		stores[h].count ++;
+	}
+	return PM_OK;
+}
+
+int
+pm_plat_store_cut(long h, unsigned long n)
+{
+	char path[STORE_PATH];
+
+	if (h < 0 || h >= MAX_STORES || !stores[h].used) {
+		return PM_ERR_PARAM;
+	}
+	while (stores[h].count > (long)n) {
+		stores[h].count --;
+		rec_path(h, (unsigned long)stores[h].count, path);
+		unlink(path);
+	}
+	return PM_OK;
+}

@@ -23,6 +23,8 @@
 #define M_HDRS    1
 #define M_STRUCT  2
 #define M_BODY    3
+#define M_UIDHDRS 4
+#define M_FLAGS   5
 
 #define MAX_DEPTH 8
 
@@ -939,20 +941,39 @@ fetch_items(pm_imap *im, unsigned long seq)
 {
 	pm_imap_hdr *h;
 	pm_imap_msg *m;
+	pm_imap_flag *fe;
+	unsigned char *fl;
 	pm_date d;
 	unsigned long v;
 	int t, any;
 
 	h = NULL;
 	m = NULL;
+	fe = NULL;
 	any = 0;
 	if (im->mode == M_HDRS && seq >= im->lo && seq <= im->hi) {
 		h = (pm_imap_hdr *)im->dst + (im->hi - seq);
 		h->seq = seq;
 		pm_hdrscan_init(&im->hs);
+	} else if (im->mode == M_UIDHDRS) {
+		/* Slots fill in the order sent; past the end the entry is
+		   read into oh and the rest shifted down when it's done. */
+		if (im->n < im->hi) {
+			h = (pm_imap_hdr *)im->dst + im->n;
+		} else {
+			h = &im->oh;
+		}
+		memset(h, 0, sizeof *h);
+		pm_hdrscan_init(&im->hs);
+	} else if (im->mode == M_FLAGS) {
+		if (im->n < im->hi) {
+			fe = (pm_imap_flag *)im->dst + im->n;
+			memset(fe, 0, sizeof *fe);
+		}
 	} else if (im->mode == M_STRUCT) {
 		m = (pm_imap_msg *)im->dst;
 	}
+	fl = h != NULL ? &h->flags : fe != NULL ? &fe->flags : NULL;
 	for (;;) {
 		t = next(im);
 		if (t < 0) {
@@ -972,6 +993,8 @@ fetch_items(pm_imap *im, unsigned long seq)
 			to_ul(im->tok, &v);
 			if (h != NULL) {
 				h->uid = v;
+			} else if (fe != NULL) {
+				fe->uid = v;
 			}
 			continue;
 		}
@@ -985,7 +1008,7 @@ fetch_items(pm_imap *im, unsigned long seq)
 			}
 			continue;
 		}
-		if (pm_mime_ieq(im->tok, "FLAGS") && h != NULL) {
+		if (pm_mime_ieq(im->tok, "FLAGS") && fl != NULL) {
 			t = next(im);
 			if (t != T_LP) {
 				return t < 0 ? t : (im->err = PM_ERR_PROTO);
@@ -999,13 +1022,13 @@ fetch_items(pm_imap *im, unsigned long seq)
 					break;
 				}
 				if (pm_mime_ieq(im->tok, "\\Seen")) {
-					h->flags |= PM_IMAP_SEEN;
+					*fl |= PM_IMAP_SEEN;
 				} else if (pm_mime_ieq(im->tok, "\\Answered")) {
-					h->flags |= PM_IMAP_ANSWERED;
+					*fl |= PM_IMAP_ANSWERED;
 				} else if (pm_mime_ieq(im->tok, "\\Flagged")) {
-					h->flags |= PM_IMAP_FLAGGED;
+					*fl |= PM_IMAP_FLAGGED;
 				} else if (pm_mime_ieq(im->tok, "\\Deleted")) {
-					h->flags |= PM_IMAP_DELETED;
+					*fl |= PM_IMAP_DELETED;
 				}
 			}
 			continue;
@@ -1045,7 +1068,14 @@ fetch_items(pm_imap *im, unsigned long seq)
 			return t;
 		}
 	}
-	if (h != NULL && any) {
+	if (fe != NULL || (im->mode == M_FLAGS && fl == NULL)) {
+		/* Only entries with a UID count; a flags-only update has none. */
+		if (fe != NULL && fe->uid != 0) {
+			im->n ++;
+		} else if (fe == NULL) {
+			im->over ++;
+		}
+	} else if (h != NULL && any) {
 		/* A FETCH without BODY[ (unsolicited flags) only updates flags. */
 		pm_hdrscan_end(&im->hs);
 		pm_mime_from(im->hs.from, h->from, sizeof h->from);
@@ -1054,7 +1084,14 @@ fetch_items(pm_imap *im, unsigned long seq)
 			h->when = d.when;
 			pm_mime_date_short(&d, h->date);
 		}
-		im->n ++;
+		if (im->mode == M_UIDHDRS && h == &im->oh) {
+			memmove(im->dst, (pm_imap_hdr *)im->dst + 1,
+				sizeof *h * (im->hi - 1));
+			((pm_imap_hdr *)im->dst)[im->hi - 1] = *h;
+			im->over ++;
+		} else {
+			im->n ++;
+		}
 	} else if (h == NULL && any) {
 		im->n ++;
 	}
@@ -1475,6 +1512,84 @@ pm_imap_headers(pm_imap *im, unsigned long top, pm_imap_hdr *h, int max,
 		}
 	}
 	*n = k;
+	return PM_OK;
+}
+
+int
+pm_imap_headers_uid(pm_imap *im, unsigned long from_uid, pm_imap_hdr *h,
+	int max, int *n, unsigned long *over)
+{
+	pm_imap_hdr t;
+	int err, i, k;
+
+	*n = 0;
+	*over = 0;
+	if (max <= 0 || from_uid == 0) {
+		return PM_ERR_PARAM;
+	}
+	memset(h, 0, sizeof *h * (unsigned long)max);
+	cmd_begin(im);
+	cmd_add(im, "UID FETCH ");
+	cmd_num(im, from_uid);
+	cmd_add(im, ":* (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])");
+	im->mode = M_UIDHDRS;
+	im->dst = h;
+	im->hi = (unsigned long)max;
+	im->n = 0;
+	im->over = 0;
+	err = command(im);
+	if (err != PM_OK) {
+		return err;
+	}
+	/* "n:*" always includes the last message, even if it's older. */
+	k = 0;
+	for (i = 0; i < (int)im->n; i ++) {
+		if (h[i].uid >= from_uid) {
+			if (k != i) {
+				h[k] = h[i];
+			}
+			k ++;
+		}
+	}
+	/* Oldest first as sent; hand them back newest first. */
+	for (i = 0; i < k / 2; i ++) {
+		t = h[i];
+		h[i] = h[k - 1 - i];
+		h[k - 1 - i] = t;
+	}
+	*n = k;
+	*over = im->over;
+	return PM_OK;
+}
+
+int
+pm_imap_flags(pm_imap *im, unsigned long lo, unsigned long hi,
+	pm_imap_flag *f, int max, int *n, unsigned long *over)
+{
+	int err;
+
+	*n = 0;
+	*over = 0;
+	if (max <= 0 || lo == 0 || hi < lo) {
+		return PM_ERR_PARAM;
+	}
+	cmd_begin(im);
+	cmd_add(im, "UID FETCH ");
+	cmd_num(im, lo);
+	cmd_add(im, ":");
+	cmd_num(im, hi);
+	cmd_add(im, " (FLAGS)");
+	im->mode = M_FLAGS;
+	im->dst = f;
+	im->hi = (unsigned long)max;
+	im->n = 0;
+	im->over = 0;
+	err = command(im);
+	if (err != PM_OK) {
+		return err;
+	}
+	*n = (int)im->n;
+	*over = im->over;
 	return PM_OK;
 }
 

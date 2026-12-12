@@ -44,6 +44,11 @@
 #define PM_ERR_GONE      -47  /* message no longer on the server */
 #define PM_ERR_CANCEL    -48  /* stopped by the user */
 
+/* Cache and storage */
+#define PM_ERR_STORE     -50  /* the device's storage failed or is full */
+#define PM_ERR_NOENT     -51  /* not in the cache */
+#define PM_ERR_CORRUPT   -52  /* cache contents not readable */
+
 /* Short readable text for an error code. */
 const char *pm_err_text(int err);
 

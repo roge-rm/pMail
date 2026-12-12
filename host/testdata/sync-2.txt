@@ -1,0 +1,25 @@
+# Cache sync, second run: 101 expunged, 104 and 105 new, 100 now read. Only 104: is fetched, then flags of 100:102.
+S: * OK IMAP4rev1 ready
+C: a1 SELECT "INBOX"
+S: * 4 EXISTS
+S: * OK [UIDVALIDITY 7] UIDs valid.
+S: * OK [UIDNEXT 106] Predicted next UID.
+S: a1 OK [READ-WRITE] INBOX selected.
+C: a2 UID FETCH 103:* (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])
+S: * 3 FETCH (UID 104 FLAGS () RFC822.SIZE 500 BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {*}
+| Date: 4 Dec 2026 08:15:02 -0800
+| From: four@example.com
+| Subject: Four
+|
+S: )
+S: * 4 FETCH (UID 105 FLAGS (\Seen) RFC822.SIZE 500 BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {*}
+| Date: 5 Dec 2026 08:15:02 -0800
+| From: five@example.com
+| Subject: Five
+|
+S: )
+S: a2 OK Success
+C: a3 UID FETCH 100:102 (FLAGS)
+S: * 1 FETCH (UID 100 FLAGS (\Seen))
+S: * 2 FETCH (UID 102 FLAGS ())
+S: a3 OK Success

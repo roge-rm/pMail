@@ -45,4 +45,36 @@ unsigned long pm_plat_seed_load(unsigned char *buf, unsigned long len);
 /* Save the random seed. Returns PM_OK or an error. */
 int pm_plat_seed_save(const unsigned char *buf, unsigned long len);
 
+/*
+ * Record stores, for the cache. A store is a named list of records
+ * (a Palm database, a directory of files on the host), each at most
+ * PM_STORE_REC_MAX bytes. Record indexes run from 0 to count - 1 and
+ * stay put; the only way to remove records is to cut the list short.
+ */
+#define PM_STORE_REC_MAX  60000UL
+
+/* Open the store, making it if it isn't there. Returns a handle >= 0 or an error. */
+long pm_plat_store_open(const char *name);
+void pm_plat_store_close(long h);
+
+/* Number of records, or an error. */
+long pm_plat_store_count(long h);
+
+/*
+ * Read record idx into buf (at most max bytes, buf may be NULL if max is
+ * 0). *len gets the record's whole length. PM_ERR_NOENT if it isn't there.
+ */
+int pm_plat_store_get(long h, unsigned long idx, void *buf, unsigned long max,
+	unsigned long *len);
+
+/*
+ * Write record idx as a followed by b (either may be empty). idx == count
+ * adds a record, a smaller idx replaces one (it may change size).
+ */
+int pm_plat_store_put(long h, unsigned long idx, const void *a,
+	unsigned long alen, const void *b, unsigned long blen);
+
+/* Remove the records from index n up. */
+int pm_plat_store_cut(long h, unsigned long n);
+
 #endif
