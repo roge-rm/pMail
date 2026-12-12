@@ -1194,7 +1194,8 @@ reply(int kind)
 	pm_reply_subject(t, kind == RE_FWD ? "Fwd: " : "Re: ", subj, sizeof subj);
 	if (kind != RE_FWD) {
 		/* Without the reply fields the list's From is all there is; it may be only a name. */
-		t = e->have ? pm_reply_to(e) : StrChr(ms->curh.from, '@') != NULL ? ms->curh.from : "";
+		t = e->have ? pm_reply_to(e, ms->acct.address)
+			: StrChr(ms->curh.from, '@') != NULL ? ms->curh.from : "";
 		StrNCopy(to, t, sizeof to - 1);
 		to[sizeof to - 1] = 0;
 		if (kind == RE_ALL && e->have) {

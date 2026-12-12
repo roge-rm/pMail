@@ -80,6 +80,15 @@ unsigned long pm_mime_b64_encode(const unsigned char *in, unsigned long len,
  */
 void pm_mime_header(const char *in, char *out, unsigned long max);
 
+/*
+ * An address list header decoded like pm_mime_header, with a display
+ * name that has specials (a comma, etc.) once decoded put in quotes, so
+ * the list still reads back as the same addresses. Only whole addresses
+ * go in out, except a first one too long for it, which is cut. in is
+ * changed while it runs and put back.
+ */
+void pm_mime_addrs(char *in, char *out, unsigned long max);
+
 /* The first address's display name, or the address if there's none. */
 void pm_mime_from(const char *in, char *out, unsigned long max);
 

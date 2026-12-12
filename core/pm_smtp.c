@@ -662,14 +662,24 @@ needs_ew(const char *s)
 	return 0;
 }
 
-/* RFC 2047 Q words in ISO-8859-1, each 75 bytes at most. */
+/*
+ * RFC 2047 Q words in ISO-8859-1, each 75 bytes at most. The first is
+ * cut to fit the rest of the line, or folds to its own line if little
+ * room is left, so no line goes past 76.
+ */
 static void
 hdr_ew(pm_smtp *sm, const char *s)
 {
 	char w[76];
-	unsigned long n;
+	unsigned long n, max;
 	int c, lit;
 
+	max = 75;
+	if (HDR_FOLD - sm->col - 1 < 30) {
+		sm->hw = 1;
+	} else if (HDR_FOLD - sm->col - 1 < 75) {
+		max = (unsigned long)(HDR_FOLD - sm->col - 1);
+	}
 	n = 0;
 	while (*s != 0) {
 		if (n == 0) {
@@ -687,11 +697,12 @@ hdr_ew(pm_smtp *sm, const char *s)
 			w[n ++] = hexd[c >> 4];
 			w[n ++] = hexd[c & 15];
 		}
-		if (n + 3 + 2 > 75 || *s == 0) {
+		if (n + 3 + 2 > max || *s == 0) {
 			w[n ++] = '?';
 			w[n ++] = '=';
 			hdr_word(sm, w, n);
 			n = 0;
+			max = 75;
 		}
 	}
 }

@@ -114,10 +114,11 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 		FrmDispatchEvent(&e);
 	} while (e.eType != appStopEvent);
 
+	/* Compose's close saves a draft, which needs the account, so forms close first. */
+	FrmCloseAllForms();
 	setup_stop();
 	compose_stop();
 	mail_stop();
-	FrmCloseAllForms();
 	pm_palm_net_close();
 	return 0;
 }

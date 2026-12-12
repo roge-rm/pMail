@@ -538,11 +538,11 @@ send_progress(void *ctx, unsigned long bytes)
 	StrPrintF(s, "Sending: %lu bytes, Esc stops", bytes);
 	set_note(s, false);
 	pm_palm_stir((UInt32)bytes);
-	if (!EvtKeyQueueEmpty() && EvtDequeueKeyEvent(&e, 1) == errNone
-		&& is_escape(e.data.keyDown.chr, e.data.keyDown.keyCode))
-	{
-		EvtDequeueKeyEvent(&e, 0);
-		return 1;
+	/* Keys typed during a send are dropped, so an Esc behind them is still seen. */
+	while (!EvtKeyQueueEmpty() && EvtDequeueKeyEvent(&e, 0) == errNone) {
+		if (is_escape(e.data.keyDown.chr, e.data.keyDown.keyCode)) {
+			return 1;
+		}
 	}
 	return 0;
 }
@@ -573,24 +573,40 @@ leave(const char *s, Boolean err)
 	FrmGotoForm(MainForm);
 }
 
+/* Adds s to errtext, cut to fit. */
+static void
+err_add(const char *s)
+{
+	UInt16 n;
+
+	n = StrLen(errtext);
+	while (*s != 0 && n < sizeof errtext - 1) {
+		errtext[n ++] = *s ++;
+	}
+	errtext[n] = 0;
+}
+
 /* What went wrong, for the panel: the error, the address, the server's words. */
 static void
 error_text(int err, const pm_smtp *sm, Boolean reached)
 {
-	char *p;
-
-	StrPrintF(errtext, "Not sent: %s", pm_err_text(err));
-	p = errtext + StrLen(errtext);
+	errtext[0] = 0;
+	err_add("Not sent: ");
+	err_add(pm_err_text(err));
 	if (reached && sm->bad[0] != 0) {
-		StrPrintF(p, " (%s)", sm->bad);
-		p += StrLen(p);
+		err_add(" (");
+		err_add(sm->bad);
+		err_add(")");
 	}
 	if (reached && sm->text[0] != 0) {
-		StrPrintF(p, ". The server said: %s%s%s", sm->code[0] != 0 ? sm->code : "",
-			sm->code[0] != 0 ? " " : "", sm->text);
-		p += StrLen(p);
+		err_add(". The server said: ");
+		if (sm->code[0] != 0) {
+			err_add(sm->code);
+			err_add(" ");
+		}
+		err_add(sm->text);
 	}
-	StrPrintF(p, ". A draft is kept.");
+	err_add(". A draft is kept.");
 }
 
 /* Check, connect, log in, send. Returns once it's sent or has failed. */
@@ -626,15 +642,22 @@ do_send(FormPtr f)
 		err = PM_ERR_NORCPT;
 	}
 	if (err != PM_OK) {
-		StrPrintF(errtext, "Not sent: %s%s%s", pm_err_text(err), bad[0] != 0 ? ": " : "",
-			err != PM_ERR_NORCPT ? bad : "");
+		errtext[0] = 0;
+		err_add("Not sent: ");
+		err_add(pm_err_text(err));
+		if (bad[0] != 0 && err != PM_ERR_NORCPT) {
+			err_add(": ");
+			err_add(bad);
+		}
 		goto done;
 	}
 
 	st = (send_state *)MemPtrNew(sizeof *st);
 	if (st == NULL) {
 		err = PM_ERR_NOMEM;
-		StrPrintF(errtext, "Not sent: %s", pm_err_text(err));
+		errtext[0] = 0;
+		err_add("Not sent: ");
+		err_add(pm_err_text(err));
 		goto done;
 	}
 	MemSet(st, sizeof *st, 0);
@@ -690,8 +713,12 @@ do_send(FormPtr f)
 	}
 	t1 = pm_plat_msec();
 	if (err == PM_OK) {
-		StrPrintF(s, "Compose: sent %s in %lu ms, %lu body bytes", st->sm.msgid,
+		StrPrintF(s, "Compose: sent in %lu ms, %lu body bytes",
 			(unsigned long)(t1 - t0), StrLen(t[F_BODY]));
+		applog(s);
+		StrCopy(s, "Compose: id ");
+		StrNCopy(s + StrLen(s), st->sm.msgid, (Int16)(sizeof s - 1 - StrLen(s)));
+		s[sizeof s - 1] = 0;
 		applog(s);
 	} else {
 		error_text(err, &st->sm, reached);
@@ -726,7 +753,7 @@ done:
 	/* Nothing typed is lost: the draft is kept, and the text stays on screen. */
 	if (any_dirty(f) || draft_idx < 0) {
 		if (save_fields(f) != errNone) {
-			StrCopy(errtext + StrLen(errtext), " The draft could not be saved.");
+			err_add(" The draft could not be saved.");
 		} else {
 			applog("Compose: draft saved");
 		}

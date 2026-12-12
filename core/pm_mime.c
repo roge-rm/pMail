@@ -680,6 +680,122 @@ pm_mime_header(const char *in, char *out, unsigned long max)
 	out[n] = 0;
 }
 
+/* in[a..b) decoded onto the end of out (n bytes so far). Returns the new length. */
+static unsigned long
+addr_part(char *in, unsigned long a, unsigned long b, char *out,
+	unsigned long n, unsigned long max)
+{
+	char c;
+
+	c = in[b];
+	in[b] = 0;
+	pm_mime_header(in + a, out + n, max - n);
+	in[b] = c;
+	return n + strlen(out + n);
+}
+
+void
+pm_mime_addrs(char *in, char *out, unsigned long max)
+{
+	unsigned long i, a, lt, start, n, len, j, k;
+	int q, ang, par, has_lt, special;
+	char c;
+
+	if (max == 0) {
+		return;
+	}
+	n = 0;
+	i = 0;
+	for (;;) {
+		while (in[i] == ' ' || in[i] == '\t' || in[i] == ',') {
+			i ++;
+		}
+		if (in[i] == 0) {
+			break;
+		}
+		/* One address is in[a..i); lt is its first '<' outside quotes and comments. */
+		a = i;
+		lt = 0;
+		q = ang = par = has_lt = 0;
+		for (; in[i] != 0; i ++) {
+			c = in[i];
+			if (q) {
+				if (c == '\\' && in[i + 1] != 0) {
+					i ++;
+				} else if (c == '"') {
+					q = 0;
+				}
+			} else if (c == '"') {
+				q = 1;
+			} else if (c == '(') {
+				par ++;
+			} else if (c == ')') {
+				par -= par > 0;
+			} else if (par > 0) {
+				continue;
+			} else if (c == '<') {
+				if (!has_lt) {
+					lt = i;
+					has_lt = 1;
+				}
+				ang = 1;
+			} else if (c == '>') {
+				ang = 0;
+			} else if (c == ',' && !ang) {
+				break;
+			}
+		}
+		start = n;
+		if (n > 0) {
+			if (n + 3 > max) {
+				break;
+			}
+			out[n ++] = ',';
+			out[n ++] = ' ';
+		}
+		if (has_lt && lt > a) {
+			len = addr_part(in, a, lt, out, n, max) - n;
+			/* Only a name from encoded words; raw specials are the sender's own syntax. */
+			special = 0;
+			for (j = a; j + 1 < lt && !special; j ++) {
+				special = in[j] == '=' && in[j + 1] == '?';
+			}
+			for (j = 0; j < len && special == 1; j ++) {
+				if (strchr(",;:<>@()[]\\\"", out[n + j]) != NULL) {
+					special = 2;
+				}
+			}
+			if (special == 2 && out[n] != '"') {
+				/* Quotes and backslashes in the name are dropped, then it's quoted. */
+				for (j = k = 0; j < len; j ++) {
+					if (out[n + j] != '"' && out[n + j] != '\\') {
+						out[n + k ++] = out[n + j];
+					}
+				}
+				len = k;
+				if (n + len + 2 < max) {
+					memmove(out + n + 1, out + n, len);
+					out[n] = '"';
+					out[n + len + 1] = '"';
+					len += 2;
+				}
+			}
+			n += len;
+			if (len > 0 && n + 1 < max) {
+				out[n ++] = ' ';
+			}
+			out[n] = 0;
+			a = lt;
+		}
+		n = addr_part(in, a, i, out, n, max);
+		if (n + 1 >= max && start > 0) {
+			n = start;   /* didn't fit whole */
+			break;
+		}
+	}
+	out[n] = 0;
+}
+
 /* Copy s[a..b) to out trimmed, without surrounding quotes, unescaped. */
 static void
 copy_name(const char *s, unsigned long a, unsigned long b, char *out,

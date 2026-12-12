@@ -14,6 +14,7 @@
 #include "pm_imap.h"
 #include "pm_mime.h"
 #include "pm_reply.h"
+#include "pm_smtp.h"
 
 static int failures;
 
@@ -294,7 +295,7 @@ check_done(fake *f, int line)
 static void
 test_mime_words(void)
 {
-	char out[128];
+	char in[256], out[256];
 
 	pm_mime_header("=?UTF-8?Q?Caf=C3=A9_ouvert?=", out, sizeof out);
 	CHECK_STR(out, "Caf\xe9 ouvert");
@@ -320,6 +321,19 @@ test_mime_words(void)
 	/* Cut to fit. */
 	pm_mime_header("abcdefghij", out, 5);
 	CHECK_STR(out, "abcd");
+
+	/* Address lists: a decoded name with a comma gets quotes, whole addresses only. */
+	strcpy(in, "=?ISO-8859-1?Q?M=FCller=2C_Hans?= <h@x.de>, \"Martin, Alex\" <a@x.com>,"
+		" =?UTF-8?Q?Ann_=22A=22_Lee?= <ann@x.com>, plain@x.com, (c, d) Bo <b@x.com>");
+	pm_mime_addrs(in, out, sizeof out);
+	CHECK_STR(out, "\"M\xfcller, Hans\" <h@x.de>, \"Martin, Alex\" <a@x.com>,"
+		" \"Ann A Lee\" <ann@x.com>, plain@x.com, (c, d) Bo <b@x.com>");
+	CHECK(strncmp(in, "=?ISO-8859-1?Q?M=FCller=2C", 26) == 0);
+	pm_mime_addrs(in, out, 40);
+	CHECK_STR(out, "\"M\xfcller, Hans\" <h@x.de>");
+	strcpy(in, "=?ISO-8859-1?Q?Lee=3B_Ann?= <ann@x.com>");
+	pm_mime_addrs(in, out, sizeof out);
+	CHECK_STR(out, "\"Lee; Ann\" <ann@x.com>");
 }
 
 static void
@@ -1353,6 +1367,7 @@ test_reply(void)
 	static char out[PM_REPLY_BODY_MAX + 1];
 	static char text[40000];
 	char s[PM_ENV_REFS];
+	int k;
 	unsigned long n, i;
 
 	pm_reply_subject("Lunch", "Re: ", s, sizeof s);
@@ -1374,9 +1389,19 @@ test_reply(void)
 
 	memset(&e, 0, sizeof e);
 	strcpy(e.from, "A <a@x.com>");
-	CHECK_STR(pm_reply_to(&e), "A <a@x.com>");
+	CHECK_STR(pm_reply_to(&e, "me@x.com"), "A <a@x.com>");
 	strcpy(e.replyto, "List <l@x.com>");
-	CHECK_STR(pm_reply_to(&e), "List <l@x.com>");
+	CHECK_STR(pm_reply_to(&e, "me@x.com"), "List <l@x.com>");
+	/* Your own message: back to its To. */
+	strcpy(e.from, "Me <ME@x.com>");
+	e.replyto[0] = 0;
+	strcpy(e.to, "Bob <bob@x.com>");
+	CHECK_STR(pm_reply_to(&e, "me@x.com"), "Bob <bob@x.com>");
+	CHECK_STR(pm_reply_to(&e, "you@x.com"), "Me <ME@x.com>");
+	/* A decoded name with a comma still reads back as one address. */
+	strcpy(text, "=?ISO-8859-1?Q?M=FCller=2C_Hans?= <h@x.de>");
+	pm_mime_addrs(text, e.from, sizeof e.from);
+	CHECK(pm_smtp_addr_check(pm_reply_to(&e, "me@x.com"), &k, s) == PM_OK && k == 1);
 
 	/* Reply all: own address (any case) and the To dropped, each once, names kept. */
 	strcpy(e.to, "\"Martin, Alex\" <alex@x.com>, Me <ME@x.com>, l@x.com, bob@x.com");

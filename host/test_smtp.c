@@ -99,6 +99,11 @@ script_line(fake *f, const char *line)
 	unsigned long n;
 	int ok;
 
+	/* Lines with encoded words stay within 76 (a long Message-ID can't fold). */
+	if (strlen(line) > 76 && strstr(line, "=?") != NULL) {
+		printf("FAIL client line over 76: \"%s\"\n", line);
+		failures ++;
+	}
 	ok = 0;
 	if (f->pos < f->nitems && f->items[f->pos].client) {
 		want = f->items[f->pos].data;

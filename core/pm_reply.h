@@ -17,8 +17,11 @@
 void pm_reply_subject(const char *subj, const char *prefix, char *out,
 	unsigned long max);
 
-/* Who a reply goes to: Reply-To, else From. "" if neither came. */
-const char *pm_reply_to(const pm_imap_env *e);
+/*
+ * Who a reply goes to: Reply-To, else From. "" if neither came. A reply
+ * to your own message (From is self) goes to its To instead.
+ */
+const char *pm_reply_to(const pm_imap_env *e, const char *self);
 
 /*
  * Cc for reply all: the original's To and Cc, without self and without

@@ -823,7 +823,11 @@ env_end(pm_imap_env *e, pm_envscan *s)
 			continue;
 		}
 		copy_cut(tmp, p, sizeof tmp);
-		pm_mime_header(tmp, p, max);
+		if (f < 6) {
+			pm_mime_addrs(tmp, p, max);   /* From, Reply-To, To, Cc */
+		} else {
+			pm_mime_header(tmp, p, max);
+		}
 	}
 	e->have = 1;
 }

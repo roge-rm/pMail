@@ -155,12 +155,6 @@ pm_reply_subject(const char *subj, const char *prefix, char *out,
 	out[n] = 0;
 }
 
-const char *
-pm_reply_to(const pm_imap_env *e)
-{
-	return e->replyto[0] != 0 ? e->replyto : e->from;
-}
-
 /* Is addr in the list? */
 static int
 in_list(const char *list, const char *addr, pm_smtp_addr *a)
@@ -176,6 +170,21 @@ in_list(const char *list, const char *addr, pm_smtp_addr *a)
 			return 1;
 		}
 	}
+}
+
+const char *
+pm_reply_to(const pm_imap_env *e, const char *self)
+{
+	pm_smtp_addr a;
+	const char *p;
+
+	p = e->from;
+	if (self != NULL && self[0] != 0 && e->to[0] != 0
+		&& pm_smtp_addr_next(&p, &a) > 0 && pm_mime_ieq(a.addr, self))
+	{
+		return e->to;
+	}
+	return e->replyto[0] != 0 ? e->replyto : e->from;
 }
 
 /* A name needs quotes if it has any of these. */
