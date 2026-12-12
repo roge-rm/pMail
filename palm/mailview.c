@@ -74,6 +74,7 @@ static pm_rand *rnd;
 static unsigned char *tlsbuf;
 
 static Boolean active, online, net_logged;
+static Boolean ready;   /* buffers allocated and the account loaded */
 static int screen;
 static int nhdr, sel, ltop;     /* list */
 static int cur;                 /* message open, index into hdr */
@@ -600,6 +601,13 @@ view_rows(void)
 	return (UInt16)((att[0] != 0) + nlines + has_footer());
 }
 
+/* No room left for another fetch (the fetch needs PM_TEXTDEC_OUT + 1). */
+static Boolean
+text_full(void)
+{
+	return TEXT_MAX - textlen <= PM_TEXTDEC_OUT + 1;
+}
+
 static void
 view_row(UInt16 i, Coord y)
 {
@@ -628,9 +636,9 @@ view_row(UInt16 i, Coord y)
 	FntSetFont(boldFont);
 	if (ms->msg.text < 0) {
 		StrCopy(s, "No text in this message");
-	} else if (textlen + 1 >= TEXT_MAX) {
+	} else if (text_full()) {
 		fmt_size(a, ms->body.offset);
-		StrPrintF(s, "Cut off at %s, the most this screen holds", a);
+		StrPrintF(s, "Cut off at %s, the limit for one message", a);
 	} else {
 		fmt_size(a, ms->body.offset);
 		fmt_size(b, ms->body.size);
@@ -788,7 +796,7 @@ load_rest(void)
 	if (ms->msg.text < 0 || !ms->body.more) {
 		return;
 	}
-	if (textlen + 1 >= TEXT_MAX) {
+	if (text_full()) {
 		draw_status("No room for more");
 		return;
 	}
@@ -910,6 +918,9 @@ mail_key(EventPtr e)
 		}
 		break;
 	default:
+		if (!ready) {
+			break;
+		}
 		if (k == K_ENTER || k == K_RELOAD) {
 			say_clear();
 			reload();
@@ -948,7 +959,8 @@ mail_active(void)
 Boolean
 mail_start(void)
 {
-	char s[40 + 2 * PM_TLS_HOST_MAX + PM_IMAP_USER_MAX];
+	/* Longest status line: address, three hosts' worth of text and ports. */
+	char s[96 + PM_IMAP_USER_MAX + 2 * PM_TLS_HOST_MAX + 40];
 	UInt16 count;
 	Err err;
 
@@ -957,6 +969,7 @@ mail_start(void)
 		return false;
 	}
 	active = true;
+	ready = false;
 	applog_open();
 	screen = SCR_LOG;
 	say_on_screen = true;
@@ -970,6 +983,7 @@ mail_start(void)
 	lines = (UInt16 *)MemPtrNew(LINES_MAX * sizeof *lines);
 	if (ms == NULL || text == NULL || lines == NULL) {
 		say("Not enough memory");
+		draw_head("pMail", "Not enough memory");
 		return true;
 	}
 	MemSet(ms, sizeof *ms, 0);
@@ -983,6 +997,7 @@ mail_start(void)
 		StrPrintF(s, "Account 1 of %lu can't be read (0x%lx)", (unsigned long)count,
 			(unsigned long)err);
 		say(s);
+		draw_head("pMail", "Account can't be read");
 		return true;
 	}
 	if (ms->acct.via == PM_VIA_DIRECT) {
@@ -1001,6 +1016,7 @@ mail_start(void)
 	say(s);
 	say_clock();
 	say_heap("at start");
+	ready = true;
 	reload();
 	return true;
 }

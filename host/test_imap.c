@@ -514,6 +514,55 @@ test_gmail_list(int chunk)
 }
 
 static void
+test_list_flags(int chunk)
+{
+	pm_imap im;
+	pm_imap_hdr h[2];
+	int n;
+
+	if (!fake_load(&fk, "list-flags.txt", chunk)) {
+		return;
+	}
+	fake_imap(&im, &fk);
+	CHECK(pm_imap_greeting(&im) == PM_OK);
+	CHECK(pm_imap_select(&im, "INBOX") == PM_OK);
+	CHECK(pm_imap_headers(&im, 0, h, 2, &n) == PM_OK);
+	CHECK(n == 2);
+	CHECK(h[1].uid == 4120 && h[1].flags == PM_IMAP_SEEN);
+	CHECK_STR(h[1].from, "first@example.com");
+	CHECK_STR(h[1].subject, "First");
+	CHECK_STR(h[0].from, "second@example.com");
+	CHECK_STR(h[0].subject, "Second");
+	check_done(&fk, __LINE__);
+}
+
+static void
+test_body_quoted_long(int chunk)
+{
+	pm_imap im;
+	pm_imap_msg m;
+	pm_imap_body b;
+	char out[1024];
+	unsigned long len;
+
+	if (!fake_load(&fk, "body-quoted-long.txt", chunk)) {
+		return;
+	}
+	fake_imap(&im, &fk);
+	CHECK(pm_imap_greeting(&im) == PM_OK);
+	memset(&m, 0, sizeof m);
+	m.uid = 77;
+	m.nparts = 1;
+	strcpy(m.part[0].section, "1");
+	strcpy(m.part[0].type, "text");
+	strcpy(m.part[0].subtype, "plain");
+	m.part[0].enc = PM_TE_NONE;
+	m.part[0].cs = PM_CS_UTF8;
+	pm_imap_body_init(&b, &m, 0);
+	CHECK(pm_imap_body_fetch(&im, &b, 4096, out, sizeof out, &len) == PM_ERR_PROTO);
+}
+
+static void
 test_logins(int chunk)
 {
 	pm_imap im;
@@ -761,6 +810,8 @@ main(void)
 	for (chunk = 0; chunk <= 7; chunk += 7) {
 		test_gmail_list(chunk);
 		test_logins(chunk);
+		test_list_flags(chunk);
+		test_body_quoted_long(chunk);
 		test_bodies(chunk);
 		test_body_cap(chunk);
 	}

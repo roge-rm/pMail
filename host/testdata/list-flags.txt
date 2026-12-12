@@ -1,0 +1,23 @@
+# An unsolicited FLAGS-only FETCH for a message already listed must
+# update its flags and leave its from and subject alone. Synthetic data.
+S: * OK IMAP4rev1 ready
+C: a1 SELECT "INBOX"
+S: * 2 EXISTS
+S: * OK [UIDVALIDITY 3] UIDs valid.
+S: * OK [UIDNEXT 4130] Predicted next UID.
+S: a1 OK [READ-WRITE] INBOX selected.
+C: a2 FETCH 1:2 (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])
+S: * 1 FETCH (UID 4120 FLAGS () RFC822.SIZE 500 BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {*}
+| Date: Wed, 9 Dec 2026 08:15:02 -0800
+| From: first@example.com
+| Subject: First
+|
+S: )
+S: * 1 FETCH (FLAGS (\Seen))
+S: * 2 FETCH (UID 4125 FLAGS () RFC822.SIZE 600 BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {*}
+| Date: Thu, 10 Dec 2026 09:00:00 -0800
+| From: second@example.com
+| Subject: Second
+|
+S: )
+S: a2 OK Success

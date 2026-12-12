@@ -625,6 +625,10 @@ feed_body(pm_imap *im, int t)
 	int c;
 
 	if (t == T_STR) {
+		/* A quoted body longer than the token would lose its end. */
+		if (im->toklen + 1 >= sizeof im->tok) {
+			return im->err = PM_ERR_PROTO;
+		}
 		im->litlen = im->toklen;
 		for (i = 0; im->tok[i] != 0; i ++) {
 			if (im->olen + PM_TEXTDEC_OUT + 1 > im->omax) {
@@ -1041,7 +1045,8 @@ fetch_items(pm_imap *im, unsigned long seq)
 			return t;
 		}
 	}
-	if (h != NULL) {
+	if (h != NULL && any) {
+		/* A FETCH without BODY[ (unsolicited flags) only updates flags. */
 		pm_hdrscan_end(&im->hs);
 		pm_mime_from(im->hs.from, h->from, sizeof h->from);
 		pm_mime_header(im->hs.subj, h->subject, sizeof h->subject);
@@ -1050,7 +1055,7 @@ fetch_items(pm_imap *im, unsigned long seq)
 			pm_mime_date_short(&d, h->date);
 		}
 		im->n ++;
-	} else if (any) {
+	} else if (h == NULL && any) {
 		im->n ++;
 	}
 	return PM_OK;
