@@ -46,6 +46,7 @@ typedef struct {
 	int resumed;            /* 1 if the last handshake resumed a session */
 	unsigned long connect_ms;
 	unsigned long handshake_ms;
+	const br_ec_impl *ec;   /* EC code to use; NULL for br_ec_all_m15 */
 } pm_tls;
 
 /* Set up a context with its I/O buffer (PM_TLS_BUFSIZE bytes). */

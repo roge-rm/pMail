@@ -16,4 +16,5 @@ A Gmail client for Palm OS, first for the AlphaSmart Dana. Milestone 1: a hello 
 - `make host` builds the Linux side in build/host: `tlsprobe` connects to imap.gmail.com:993 (or `tlsprobe HOST PORT`), prints the greeting, cipher suite, curve and handshake time, then reconnects to try session reuse. It also checks core/ as C89.
 - `make host-test` runs the offline tests of core/
 - `tools/make_trust_anchors.py --brssl PATH` remakes core/trust_anchors.c from the certificates in third_party/trust/; brssl comes from building a BearSSL checkout
+- `tools/frond-run.py --tls [--fast] [--bench]` gets the Dana online through Frond's USB Wi-Fi, runs pMail's connect at real speed (or uncapped with --fast) and prints its log; the benchmarks need a build with `make PALM_DEFS=-DPM_PALM_BENCH`
 - `make run` boots the Dana in Frond, installs and launches the app, and saves launcher.png and app.png to /srv/downloads/temp/debug/pMail/

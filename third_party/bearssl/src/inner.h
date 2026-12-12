@@ -1007,6 +1007,10 @@ MUL31_lo(uint32_t x, uint32_t y)
 #define MUL15(x, y)   (((uint32_t)(x) | (uint32_t)0x80000000) \
                        * ((uint32_t)(y) | (uint32_t)0x80000000) \
 		       & (uint32_t)0x7FFFFFFF)
+#elif defined __palmos__
+/* pMail: the 68000 has a 16x16->32 multiply but no 32-bit one; both
+   operands fit in 16 bits, so this gives one mulu.w, not a call. */
+#define MUL15(x, y)   ((uint32_t)(uint16_t)(x) * (uint32_t)(uint16_t)(y))
 #else
 #define MUL15(x, y)   ((uint32_t)(x) * (uint32_t)(y))
 #endif

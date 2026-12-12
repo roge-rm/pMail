@@ -1,0 +1,2 @@
+application { "pMail" RMRF stack = 16384 }
+multiple code { "ec" "big" "hash" "tls" "sym" }
