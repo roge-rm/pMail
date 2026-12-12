@@ -2,15 +2,17 @@
  * tlsprobe: connect to an IMAP server over TLS, print the greeting,
  * suite, curve and handshake time, then reconnect to try session reuse.
  *
- * tlsprobe [host [port]] [--bufsize N] [--time SECONDS]
+ * tlsprobe [host [port]] [--bufsize N] [--time SECONDS] [--via HOST:PORT]
  * Defaults to imap.gmail.com 993. On port 443 it sends a HEAD request
- * and prints the status line instead of a greeting.
+ * and prints the status line instead of a greeting. --via goes through
+ * a TLS helper (Pollen or tools/tls-helper.py) instead, once.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "pm_tls.h"
+#include "pm_conn.h"
 #include "pm_plat.h"
 
 extern unsigned long pm_host_fake_time;
@@ -43,6 +45,57 @@ read_line(pm_tls *t, char *line, unsigned long max)
 	}
 	line[n] = 0;
 	return (long)n;
+}
+
+/* Through the helper: connect, request, OK, greeting. */
+static int
+probe_via(const char *helper, const char *host, unsigned short port)
+{
+	pm_conn_cfg cfg;
+	pm_conn c;
+	char line[256];
+	const char *colon;
+	unsigned long n;
+	long r;
+	int err;
+
+	pm_conn_cfg_default(&cfg);
+	colon = strrchr(helper, ':');
+	n = colon != NULL ? (unsigned long)(colon - helper) : strlen(helper);
+	if (n == 0 || n >= sizeof cfg.helper_host) {
+		printf("bad --via %s\n", helper);
+		return PM_ERR_PARAM;
+	}
+	memcpy(cfg.helper_host, helper, n);
+	cfg.helper_host[n] = 0;
+	if (colon != NULL) {
+		cfg.helper_port = (unsigned short)atoi(colon + 1);
+	}
+	pm_conn_init(&c, &cfg, NULL, NULL);
+	printf("connecting to %s:%u via %s:%u\n", host, (unsigned)port,
+		cfg.helper_host, (unsigned)cfg.helper_port);
+	err = pm_conn_open(&c, host, port, 20000);
+	if (err != PM_OK) {
+		printf("failed: %s (%d)\n", pm_err_text(err), err);
+		return err;
+	}
+	printf("connect %lu ms, OK %lu ms later\n", c.connect_ms, c.ready_ms);
+	if (port == 443) {
+		sprintf(line, "HEAD / HTTP/1.0\r\nHost: %.100s\r\n\r\n", host);
+		pm_conn_write(&c, line, strlen(line));
+	}
+	r = pm_conn_read_line(&c, line, sizeof line);
+	if (r < 0) {
+		printf("read failed: %s (%d)\n", pm_err_text((int)r), (int)r);
+		pm_conn_close(&c);
+		return (int)r;
+	}
+	printf("greeting: %s\n", line);
+	if (port != 443) {
+		pm_conn_write(&c, "a1 LOGOUT\r\n", 11);
+	}
+	pm_conn_close(&c);
+	return PM_OK;
 }
 
 static int
@@ -89,7 +142,7 @@ probe(const char *host, unsigned short port, int round)
 int
 main(int argc, char **argv)
 {
-	const char *host;
+	const char *host, *via;
 	unsigned short port;
 	unsigned long bufsize;
 	int i, npos, err;
@@ -98,6 +151,7 @@ main(int argc, char **argv)
 	port = 993;
 	bufsize = sizeof iobuf;
 	npos = 0;
+	via = NULL;
 	for (i = 1; i < argc; i ++) {
 		if (strcmp(argv[i], "--bufsize") == 0 && i + 1 < argc) {
 			bufsize = strtoul(argv[++ i], NULL, 0);
@@ -106,6 +160,8 @@ main(int argc, char **argv)
 			}
 		} else if (strcmp(argv[i], "--time") == 0 && i + 1 < argc) {
 			pm_host_fake_time = strtoul(argv[++ i], NULL, 0);
+		} else if (strcmp(argv[i], "--via") == 0 && i + 1 < argc) {
+			via = argv[++ i];
 		} else if (npos == 0) {
 			host = argv[i];
 			npos ++;
@@ -114,6 +170,9 @@ main(int argc, char **argv)
 		}
 	}
 
+	if (via != NULL) {
+		return probe_via(via, host, port) == PM_OK ? 0 : 1;
+	}
 	printf("sizes: client context %u, x509 context %u, buffer %lu, pm_tls %u\n",
 		(unsigned)sizeof(br_ssl_client_context),
 		(unsigned)sizeof(br_x509_minimal_context), bufsize,

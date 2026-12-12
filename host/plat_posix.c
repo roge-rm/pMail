@@ -112,6 +112,9 @@ pm_plat_send(long sock, const void *buf, unsigned long len,
 			}
 			continue;
 		}
+		if (n < 0 && (errno == ECONNRESET || errno == EPIPE)) {
+			return PM_ERR_RESET;
+		}
 		return PM_ERR_LOST;
 	}
 }
@@ -134,6 +137,9 @@ pm_plat_recv(long sock, void *buf, unsigned long len,
 		}
 		if (n == 0) {
 			return PM_ERR_CLOSED;
+		}
+		if (errno == ECONNRESET) {
+			return PM_ERR_RESET;
 		}
 		if (errno != EAGAIN && errno != EINTR) {
 			return PM_ERR_LOST;

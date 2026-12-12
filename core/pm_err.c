@@ -17,6 +17,21 @@ pm_err_text(int err)
 	case PM_ERR_TLS:      return "Secure connection failed";
 	case PM_ERR_RANDOM:   return "No random seed";
 	case PM_ERR_NOMEM:    return "Out of memory";
+	case PM_ERR_RESET:    return "Connection reset";
+	case PM_ERR_H_OFF:    return "Pollen: TLS offload is off in its settings";
+	case PM_ERR_H_BUSY:   return "Pollen: busy, too many connections";
+	case PM_ERR_H_BADREQ: return "Pollen: didn't understand the request";
+	case PM_ERR_H_DNS:    return "Pollen: server not found";
+	case PM_ERR_H_CONNECT: return "Pollen: can't connect to the server";
+	case PM_ERR_H_TIMEOUT: return "Pollen: server didn't answer in time";
+	case PM_ERR_H_CLOCK:  return "Pollen: its clock isn't set";
+	case PM_ERR_H_CERT:   return "Pollen: certificate check failed";
+	case PM_ERR_H_TLS:    return "Pollen: secure connection failed";
+	case PM_ERR_H_NOWIFI: return "Pollen: no Wi-Fi";
+	case PM_ERR_H_REPLY:  return "Pollen: reply not understood";
+	case PM_ERR_H_REACH:  return "Can't reach Pollen";
+	case PM_ERR_H_NOREPLY: return "Pollen: no answer";
+	case PM_ERR_H_RESET:  return "Pollen: connection broken (server or TLS error)";
 	default:              return "Unknown error";
 	}
 }

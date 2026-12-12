@@ -1,0 +1,376 @@
+#include <string.h>
+
+#include "pm_conn.h"
+#include "pm_plat.h"
+
+void
+pm_conn_cfg_default(pm_conn_cfg *cfg)
+{
+	cfg->via = PM_VIA_HELPER;
+	strcpy(cfg->helper_host, PM_HELPER_HOST);
+	cfg->helper_port = PM_HELPER_PORT;
+}
+
+void
+pm_conn_init(pm_conn *c, const pm_conn_cfg *cfg, pm_tls *tls,
+	pm_rand *rnd)
+{
+	memset(c, 0, sizeof *c);
+	c->cfg = *cfg;
+	c->tls = tls;
+	c->rnd = rnd;
+	c->sock = -1;
+}
+
+long
+pm_helper_request(char *out, unsigned long max, const char *host,
+	unsigned short port)
+{
+	unsigned long hlen, n;
+	char digits[6];
+	int nd;
+	const char *p;
+
+	hlen = strlen(host);
+	if (hlen == 0) {
+		return PM_ERR_PARAM;
+	}
+	/* A host name has no spaces or control characters. */
+	for (p = host; *p != 0; p ++) {
+		if ((unsigned char)*p <= ' ' || (unsigned char)*p >= 127) {
+			return PM_ERR_PARAM;
+		}
+	}
+	nd = 0;
+	do {
+		digits[nd ++] = (char)('0' + port % 10);
+		port = (unsigned short)(port / 10);
+	} while (port != 0);
+	/* "TLS1 " host " " digits CR LF NUL */
+	n = 5 + hlen + 1 + (unsigned long)nd + 2;
+	if (n > PM_HELPER_LINE_MAX || n + 1 > max) {
+		return PM_ERR_PARAM;
+	}
+	memcpy(out, "TLS1 ", 5);
+	memcpy(out + 5, host, hlen);
+	n = 5 + hlen;
+	out[n ++] = ' ';
+	while (nd > 0) {
+		out[n ++] = digits[-- nd];
+	}
+	out[n ++] = '\r';
+	out[n ++] = '\n';
+	out[n] = 0;
+	return (long)n;
+}
+
+static const struct {
+	const char *code;
+	int err;
+} helper_codes[] = {
+	{ "OFF",     PM_ERR_H_OFF },
+	{ "BUSY",    PM_ERR_H_BUSY },
+	{ "BADREQ",  PM_ERR_H_BADREQ },
+	{ "DNS",     PM_ERR_H_DNS },
+	{ "CONNECT", PM_ERR_H_CONNECT },
+	{ "TIMEOUT", PM_ERR_H_TIMEOUT },
+	{ "CLOCK",   PM_ERR_H_CLOCK },
+	{ "CERT",    PM_ERR_H_CERT },
+	{ "TLS",     PM_ERR_H_TLS },
+	{ "NOWIFI",  PM_ERR_H_NOWIFI }
+};
+
+int
+pm_helper_parse_reply(const char *line)
+{
+	unsigned long len, i;
+	const char *code;
+
+	if (strcmp(line, "OK") == 0) {
+		return PM_OK;
+	}
+	if (memcmp(line, "ERR ", 4) != 0) {
+		return PM_ERR_H_REPLY;
+	}
+	code = line + 4;
+	for (len = 0; code[len] != 0 && code[len] != ' '; len ++) {
+	}
+	for (i = 0; i < sizeof helper_codes / sizeof helper_codes[0]; i ++) {
+		if (strlen(helper_codes[i].code) == len
+			&& memcmp(helper_codes[i].code, code, len) == 0)
+		{
+			return helper_codes[i].err;
+		}
+	}
+	return PM_ERR_H_REPLY;
+}
+
+int
+pm_helper_map_net(int err, int ok)
+{
+	if (!ok) {
+		switch (err) {
+		case PM_ERR_CLOSED:
+		case PM_ERR_RESET:
+		case PM_ERR_LOST:
+		case PM_ERR_TIMEOUT:
+			return PM_ERR_H_NOREPLY;
+		default:
+			return err;
+		}
+	}
+	return err == PM_ERR_RESET ? PM_ERR_H_RESET : err;
+}
+
+/* Helper path: fill the read buffer. Returns PM_OK or an error. */
+static int
+fill(pm_conn *c)
+{
+	long n;
+
+	n = pm_plat_recv(c->sock, c->rbuf, sizeof c->rbuf, c->timeout_ms);
+	if (n < 0) {
+		return (int)n;
+	}
+	c->rpos = 0;
+	c->rlen = (unsigned)n;
+	return PM_OK;
+}
+
+static int
+fail(pm_conn *c, int err)
+{
+	if (c->err == PM_OK) {
+		c->err = err;
+	}
+	if (c->sock >= 0) {
+		pm_plat_close(c->sock);
+		c->sock = -1;
+	}
+	c->open = 0;
+	return c->err;
+}
+
+static int
+send_all(pm_conn *c, const void *buf, unsigned long len)
+{
+	const unsigned char *p;
+	long n;
+
+	p = (const unsigned char *)buf;
+	while (len > 0) {
+		n = pm_plat_send(c->sock, p, len, c->timeout_ms);
+		if (n <= 0) {
+			return n < 0 ? (int)n : PM_ERR_LOST;
+		}
+		p += n;
+		len -= (unsigned long)n;
+	}
+	return PM_OK;
+}
+
+/* Reads the helper's reply line into line (CR LF dropped). */
+static int
+read_reply(pm_conn *c, char *line, unsigned long max)
+{
+	unsigned long n;
+	int err;
+	char ch;
+
+	n = 0;
+	for (;;) {
+		if (c->rpos >= c->rlen) {
+			err = fill(c);
+			if (err != PM_OK) {
+				return pm_helper_map_net(err, 0);
+			}
+		}
+		ch = (char)c->rbuf[c->rpos ++];
+		if (ch == '\n') {
+			break;
+		}
+		if (ch == '\r') {
+			continue;
+		}
+		if (n + 1 >= max) {
+			return PM_ERR_H_REPLY;
+		}
+		line[n ++] = ch;
+	}
+	line[n] = 0;
+	return PM_OK;
+}
+
+static int
+open_helper(pm_conn *c, const char *host, unsigned short port)
+{
+	char line[PM_HELPER_LINE_MAX + 1];
+	unsigned long t0;
+	long sock, n;
+	int err;
+
+	n = pm_helper_request(line, sizeof line, host, port);
+	if (n < 0) {
+		return (int)n;
+	}
+	c->err = PM_OK;
+	c->rpos = c->rlen = 0;
+	t0 = pm_plat_msec();
+	sock = pm_plat_connect(c->cfg.helper_host, c->cfg.helper_port,
+		c->timeout_ms);
+	if (sock < 0) {
+		c->err = sock == PM_ERR_NOMEM ? PM_ERR_NOMEM : PM_ERR_H_REACH;
+		return c->err;
+	}
+	c->sock = sock;
+	c->connect_ms = pm_plat_msec() - t0;
+
+	t0 = pm_plat_msec();
+	err = send_all(c, line, (unsigned long)n);
+	if (err != PM_OK) {
+		return fail(c, pm_helper_map_net(err, 0));
+	}
+	err = read_reply(c, line, sizeof line);
+	if (err == PM_OK) {
+		err = pm_helper_parse_reply(line);
+	}
+	if (err != PM_OK) {
+		return fail(c, err);
+	}
+	c->ready_ms = pm_plat_msec() - t0;
+	c->open = 1;
+	return PM_OK;
+}
+
+int
+pm_conn_open(pm_conn *c, const char *host, unsigned short port,
+	unsigned long timeout_ms)
+{
+	int err;
+
+	if (c->open) {
+		return PM_ERR_PARAM;
+	}
+	c->timeout_ms = timeout_ms;
+	c->connect_ms = 0;
+	c->ready_ms = 0;
+	if (c->cfg.via == PM_VIA_HELPER) {
+		return open_helper(c, host, port);
+	}
+	if (c->tls == NULL || c->rnd == NULL) {
+		return PM_ERR_PARAM;
+	}
+	err = pm_tls_open(c->tls, c->rnd, host, port, NULL, timeout_ms);
+	c->connect_ms = c->tls->connect_ms;
+	if (err == PM_OK) {
+		c->ready_ms = c->tls->handshake_ms;
+		c->open = 1;
+	}
+	return err;
+}
+
+long
+pm_conn_read(pm_conn *c, void *buf, unsigned long len)
+{
+	unsigned long n;
+	long r;
+	int err;
+
+	if (c->cfg.via == PM_VIA_DIRECT) {
+		return pm_tls_read(c->tls, buf, len);
+	}
+	if (!c->open) {
+		return c->err != PM_OK ? c->err : PM_ERR_PARAM;
+	}
+	if (len == 0) {
+		return 0;
+	}
+	if (c->rpos >= c->rlen) {
+		if (len >= sizeof c->rbuf) {
+			r = pm_plat_recv(c->sock, buf, len, c->timeout_ms);
+			if (r < 0) {
+				return fail(c, pm_helper_map_net((int)r, 1));
+			}
+			return r;
+		}
+		err = fill(c);
+		if (err != PM_OK) {
+			return fail(c, pm_helper_map_net(err, 1));
+		}
+	}
+	n = c->rlen - c->rpos;
+	if (n > len) {
+		n = len;
+	}
+	memcpy(buf, c->rbuf + c->rpos, n);
+	c->rpos += (unsigned)n;
+	return (long)n;
+}
+
+long
+pm_conn_read_line(pm_conn *c, char *line, unsigned long max)
+{
+	unsigned long n;
+	long r;
+	char ch;
+
+	n = 0;
+	for (;;) {
+		r = pm_conn_read(c, &ch, 1);
+		if (r < 0) {
+			return r;
+		}
+		if (ch == '\n') {
+			break;
+		}
+		if (ch != '\r' && n + 1 < max) {
+			line[n ++] = ch;
+		}
+	}
+	line[n] = 0;
+	return (long)n;
+}
+
+int
+pm_conn_write(pm_conn *c, const void *buf, unsigned long len)
+{
+	int err;
+
+	if (c->cfg.via == PM_VIA_DIRECT) {
+		return pm_tls_write(c->tls, buf, len);
+	}
+	if (!c->open) {
+		return c->err != PM_OK ? c->err : PM_ERR_PARAM;
+	}
+	err = send_all(c, buf, len);
+	if (err != PM_OK) {
+		return fail(c, pm_helper_map_net(err, 1));
+	}
+	return PM_OK;
+}
+
+int
+pm_conn_flush(pm_conn *c)
+{
+	if (c->cfg.via == PM_VIA_DIRECT) {
+		return pm_tls_flush(c->tls);
+	}
+	if (!c->open) {
+		return c->err != PM_OK ? c->err : PM_ERR_PARAM;
+	}
+	return PM_OK;
+}
+
+void
+pm_conn_close(pm_conn *c)
+{
+	if (c->cfg.via == PM_VIA_DIRECT) {
+		if (c->tls != NULL) {
+			pm_tls_close(c->tls);
+		}
+	} else if (c->sock >= 0) {
+		pm_plat_close(c->sock);
+		c->sock = -1;
+	}
+	c->open = 0;
+}

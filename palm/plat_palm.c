@@ -80,6 +80,7 @@ map_net_err(Err err, int dflt)
 	case netErrDNSTimeout:
 		return PM_ERR_TIMEOUT;
 	case netErrSocketClosedByRemote:
+		return PM_ERR_RESET;
 	case netErrSocketInputShutdown:
 		return PM_ERR_CLOSED;
 	case netErrOutOfMemory:

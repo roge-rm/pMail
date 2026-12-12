@@ -1,10 +1,21 @@
-/* Offline tests for core/: random seed mixing, error mapping, trust anchors. */
+/*
+ * Offline tests for core/: random seed mixing, error mapping, trust
+ * anchors, and the TLS helper's request, reply and errors.
+ */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include <unistd.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+
 #include "pm_tls.h"
+#include "pm_conn.h"
 #include "pm_plat.h"
 #include "trust_anchors.h"
 
@@ -173,6 +184,206 @@ test_trust_anchors(void)
 	CHECK(ec == 2);
 }
 
+static void
+test_helper_request(void)
+{
+	char out[PM_HELPER_LINE_MAX + 8], host[400];
+
+	CHECK(pm_helper_request(out, sizeof out, "imap.gmail.com", 993) == 25);
+	CHECK(strcmp(out, "TLS1 imap.gmail.com 993\r\n") == 0);
+	CHECK(pm_helper_request(out, sizeof out, "a", 0) == 10);
+	CHECK(strcmp(out, "TLS1 a 0\r\n") == 0);
+	CHECK(pm_helper_request(out, sizeof out, "smtp.gmail.com", 65535) > 0);
+	CHECK(strcmp(out, "TLS1 smtp.gmail.com 65535\r\n") == 0);
+	CHECK(pm_helper_request(out, sizeof out, "", 993) == PM_ERR_PARAM);
+	CHECK(pm_helper_request(out, sizeof out, "a b", 993) == PM_ERR_PARAM);
+	CHECK(pm_helper_request(out, sizeof out, "a\r\n", 993) == PM_ERR_PARAM);
+	CHECK(pm_helper_request(out, 10, "imap.gmail.com", 993) == PM_ERR_PARAM);
+
+	/* 300 bytes at most, CR LF included. */
+	memset(host, 'a', sizeof host);
+	host[300 - 5 - 1 - 3 - 2] = 0;
+	CHECK(pm_helper_request(out, sizeof out, host, 993) == 300);
+	host[300 - 5 - 1 - 3 - 2] = 'a';
+	host[300 - 5 - 1 - 3 - 1] = 0;
+	CHECK(pm_helper_request(out, sizeof out, host, 993) == PM_ERR_PARAM);
+}
+
+static void
+test_helper_reply(void)
+{
+	CHECK(pm_helper_parse_reply("OK") == PM_OK);
+	CHECK(pm_helper_parse_reply("OK ") == PM_ERR_H_REPLY);
+	CHECK(pm_helper_parse_reply("") == PM_ERR_H_REPLY);
+	CHECK(pm_helper_parse_reply("ERR") == PM_ERR_H_REPLY);
+	CHECK(pm_helper_parse_reply("ERR ") == PM_ERR_H_REPLY);
+	CHECK(pm_helper_parse_reply("ERR OFF TLS offload is off") == PM_ERR_H_OFF);
+	CHECK(pm_helper_parse_reply("ERR BUSY 3 sessions") == PM_ERR_H_BUSY);
+	CHECK(pm_helper_parse_reply("ERR BADREQ bad") == PM_ERR_H_BADREQ);
+	CHECK(pm_helper_parse_reply("ERR DNS x") == PM_ERR_H_DNS);
+	CHECK(pm_helper_parse_reply("ERR CONNECT x") == PM_ERR_H_CONNECT);
+	CHECK(pm_helper_parse_reply("ERR TIMEOUT x") == PM_ERR_H_TIMEOUT);
+	CHECK(pm_helper_parse_reply("ERR CLOCK x") == PM_ERR_H_CLOCK);
+	CHECK(pm_helper_parse_reply("ERR CERT x") == PM_ERR_H_CERT);
+	CHECK(pm_helper_parse_reply("ERR TLS x") == PM_ERR_H_TLS);
+	CHECK(pm_helper_parse_reply("ERR NOWIFI") == PM_ERR_H_NOWIFI);
+	CHECK(pm_helper_parse_reply("ERR CERTX x") == PM_ERR_H_REPLY);
+	CHECK(pm_helper_parse_reply("ERR CER x") == PM_ERR_H_REPLY);
+	CHECK(pm_helper_parse_reply("ERR WHAT x") == PM_ERR_H_REPLY);
+	CHECK(pm_helper_parse_reply("* OK Gimap ready") == PM_ERR_H_REPLY);
+
+	CHECK(pm_helper_map_net(PM_ERR_RESET, 0) == PM_ERR_H_NOREPLY);
+	CHECK(pm_helper_map_net(PM_ERR_CLOSED, 0) == PM_ERR_H_NOREPLY);
+	CHECK(pm_helper_map_net(PM_ERR_TIMEOUT, 0) == PM_ERR_H_NOREPLY);
+	CHECK(pm_helper_map_net(PM_ERR_NOMEM, 0) == PM_ERR_NOMEM);
+	CHECK(pm_helper_map_net(PM_ERR_RESET, 1) == PM_ERR_H_RESET);
+	CHECK(pm_helper_map_net(PM_ERR_CLOSED, 1) == PM_ERR_CLOSED);
+	CHECK(pm_helper_map_net(PM_ERR_TIMEOUT, 1) == PM_ERR_TIMEOUT);
+
+	CHECK(strcmp(pm_err_text(PM_ERR_H_CERT), "Pollen: certificate check failed") == 0);
+	CHECK(strcmp(pm_err_text(PM_ERR_H_OFF), "Pollen: TLS offload is off in its settings") == 0);
+	CHECK(strcmp(pm_err_text(PM_ERR_H_NOWIFI), "Pollen: no Wi-Fi") == 0);
+	CHECK(strcmp(pm_err_text(PM_ERR_H_REACH), "Can't reach Pollen") == 0);
+}
+
+/*
+ * A one-shot stand-in helper in a child process: reads the request,
+ * checks it, sends reply, then FIN, or RST when rst is set.
+ */
+static pid_t
+fake_helper(unsigned short *port, const char *reply, int rst)
+{
+	struct sockaddr_in a;
+	socklen_t alen;
+	struct linger lg;
+	char req[64];
+	int ls, s, n, got;
+	pid_t pid;
+
+	ls = socket(AF_INET, SOCK_STREAM, 0);
+	memset(&a, 0, sizeof a);
+	a.sin_family = AF_INET;
+	a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	bind(ls, (struct sockaddr *)&a, sizeof a);
+	listen(ls, 1);
+	alen = sizeof a;
+	getsockname(ls, (struct sockaddr *)&a, &alen);
+	*port = ntohs(a.sin_port);
+	pid = fork();
+	if (pid != 0) {
+		close(ls);
+		return pid;
+	}
+	s = accept(ls, NULL, NULL);
+	got = 0;
+	while (got < (int)sizeof req - 1) {
+		n = (int)read(s, req + got, sizeof req - 1 - got);
+		if (n <= 0) {
+			break;
+		}
+		got += n;
+		if (req[got - 1] == '\n') {
+			break;
+		}
+	}
+	req[got] = 0;
+	if (strcmp(req, "TLS1 imap.gmail.com 993\r\n") != 0) {
+		_exit(2);
+	}
+	n = write(s, reply, strlen(reply));
+	(void)n;
+	if (rst) {
+		usleep(100000);
+		lg.l_onoff = 1;
+		lg.l_linger = 0;
+		setsockopt(s, SOL_SOCKET, SO_LINGER, &lg, sizeof lg);
+	}
+	close(s);
+	_exit(0);
+}
+
+static int
+helper_run(const char *reply, int rst, char *line, unsigned long max,
+	int *read_err)
+{
+	pm_conn_cfg cfg;
+	pm_conn c;
+	unsigned short port;
+	pid_t pid;
+	int err, st;
+
+	pid = fake_helper(&port, reply, rst);
+	pm_conn_cfg_default(&cfg);
+	strcpy(cfg.helper_host, "127.0.0.1");
+	cfg.helper_port = port;
+	pm_conn_init(&c, &cfg, NULL, NULL);
+	err = pm_conn_open(&c, "imap.gmail.com", 993, 5000);
+	*read_err = PM_OK;
+	line[0] = 0;
+	if (err == PM_OK) {
+		long r = pm_conn_read_line(&c, line, max);
+		if (r >= 0) {
+			r = pm_conn_read_line(&c, line + strlen(line), max - strlen(line));
+		}
+		*read_err = r < 0 ? (int)r : PM_OK;
+		pm_conn_close(&c);
+	}
+	waitpid(pid, &st, 0);
+	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+	return err;
+}
+
+static void
+test_helper_session(void)
+{
+	char line[128];
+	int rerr;
+
+	/* OK, a greeting in the same segment, then FIN. */
+	CHECK(helper_run("OK\r\n* OK ready\r\n", 0, line, sizeof line, &rerr) == PM_OK);
+	CHECK(strcmp(line, "* OK ready") == 0);
+	CHECK(rerr == PM_ERR_CLOSED);
+
+	/* OK, a greeting, then RST. */
+	CHECK(helper_run("OK\r\n* OK ready\r\n", 1, line, sizeof line, &rerr) == PM_OK);
+	CHECK(rerr == PM_ERR_H_RESET);
+
+	CHECK(helper_run("ERR CERT certificate verify failed\r\n", 0, line,
+		sizeof line, &rerr) == PM_ERR_H_CERT);
+	CHECK(helper_run("ERR OFF\r\n", 0, line, sizeof line, &rerr)
+		== PM_ERR_H_OFF);
+	CHECK(helper_run("", 0, line, sizeof line, &rerr) == PM_ERR_H_NOREPLY);
+	CHECK(helper_run("", 1, line, sizeof line, &rerr) == PM_ERR_H_NOREPLY);
+	CHECK(helper_run("HELLO\r\n", 0, line, sizeof line, &rerr)
+		== PM_ERR_H_REPLY);
+}
+
+static void
+test_helper_unreachable(void)
+{
+	pm_conn_cfg cfg;
+	pm_conn c;
+	struct sockaddr_in a;
+	socklen_t alen;
+	int ls;
+
+	/* A port nothing listens on: bound, closed, then used. */
+	ls = socket(AF_INET, SOCK_STREAM, 0);
+	memset(&a, 0, sizeof a);
+	a.sin_family = AF_INET;
+	a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	bind(ls, (struct sockaddr *)&a, sizeof a);
+	alen = sizeof a;
+	getsockname(ls, (struct sockaddr *)&a, &alen);
+	close(ls);
+
+	pm_conn_cfg_default(&cfg);
+	strcpy(cfg.helper_host, "127.0.0.1");
+	cfg.helper_port = ntohs(a.sin_port);
+	pm_conn_init(&c, &cfg, NULL, NULL);
+	CHECK(pm_conn_open(&c, "imap.gmail.com", 993, 2000) == PM_ERR_H_REACH);
+}
+
 int
 main(void)
 {
@@ -182,6 +393,11 @@ main(void)
 	test_error_map();
 	test_clock_before_build();
 	test_trust_anchors();
+	signal(SIGPIPE, SIG_IGN);
+	test_helper_request();
+	test_helper_reply();
+	test_helper_session();
+	test_helper_unreachable();
 	if (failures != 0) {
 		printf("%d failed\n", failures);
 		return 1;

@@ -1,9 +1,13 @@
 /*
- * pMail, step 2b: connects to imap.gmail.com:993 over TLS on launch and
- * shows the greeting, cipher suite, curve, handshake time, stack and heap
- * use. Connect (or Enter) connects again, Bench (or B) runs the crypto
- * benchmarks. Every line shown also goes into the "pMail Log" database,
- * one record per line.
+ * pMail, step 2c: connects to imap.gmail.com:993 on launch, through the
+ * TLS helper (Pollen) by default, and shows the times and the greeting.
+ * Connect (or Enter) connects again the same way, D connects with TLS on
+ * the device, Bench (or B) runs the crypto benchmarks. Every line shown
+ * also goes into the "pMail Log" database, one record per line.
+ *
+ * The helper's address comes from the "pMail Helper" database if there
+ * is one (record 0: "HOST PORT", or "direct" for TLS on the device),
+ * else from PM_HELPER_HOST and PM_HELPER_PORT.
  */
 #include <PalmOS.h>
 #include "pMailRsc.h"
@@ -11,10 +15,12 @@
 #include "bench.h"
 #include "pm_tls.h"
 #include "pm_plat.h"
+#include "pm_conn.h"
 
 #define appCreator   'RMRF'
 #define LOG_DB_NAME  "pMail Log"
 #define LOG_DB_TYPE  'log '
+#define CONF_DB_NAME "pMail Helper"
 
 #define HOST  "imap.gmail.com"
 #define PORT  993
@@ -267,39 +273,76 @@ timed_muladd(unsigned char *A, const unsigned char *B, size_t len,
 
 static br_ec_impl timed_ec;
 
-/* Reads one line (up to LF) from the server. */
-static long
-read_line(pm_tls *t, char *line, UInt16 max)
-{
-	UInt16 n;
-	long r;
-	char c;
-
-	n = 0;
-	for (;;) {
-		r = pm_tls_read(t, &c, 1);
-		if (r < 0) {
-			return r;
-		}
-		if (c == '\n') {
-			break;
-		}
-		if (c != '\r' && n + 1 < max) {
-			line[n ++] = c;
-		}
-	}
-	line[n] = 0;
-	return (long)n;
-}
-
 static void
 say_error(const char *what, int err, pm_tls *t)
 {
 	char s[96];
 
-	StrPrintF(s, "%s: %s (%ld, BearSSL %ld)", what, pm_err_text(err),
-		(long)err, t != NULL ? (long)br_ssl_engine_last_error(&t->cc.eng) : 0L);
+	if (t != NULL) {
+		StrPrintF(s, "%s: %s (%ld, BearSSL %ld)", what, pm_err_text(err),
+			(long)err, (long)br_ssl_engine_last_error(&t->cc.eng));
+	} else {
+		StrPrintF(s, "%s: %s (%ld)", what, pm_err_text(err), (long)err);
+	}
 	say(s);
+}
+
+/*
+ * Settings from the "pMail Helper" database, record 0: "HOST PORT" for
+ * the helper, or "direct". Leaves cfg as it is when there's none.
+ */
+static void
+load_conf(pm_conn_cfg *cfg)
+{
+	LocalID id;
+	DmOpenRef db;
+	MemHandle h;
+	char *p, *q;
+	UInt32 size, i;
+	UInt32 port;
+
+	id = DmFindDatabase(0, CONF_DB_NAME);
+	if (id == 0) {
+		return;
+	}
+	db = DmOpenDatabase(0, id, dmModeReadOnly);
+	if (db == NULL) {
+		return;
+	}
+	h = DmQueryRecord(db, 0);
+	if (h != NULL) {
+		p = (char *)MemHandleLock(h);
+		size = MemHandleSize(h);
+		if (size >= 6 && MemCmp(p, "direct", 6) == 0) {
+			cfg->via = PM_VIA_DIRECT;
+		} else {
+			for (i = 0; i < size && p[i] != ' ' && p[i] != 0; i ++) {
+			}
+			if (i > 0 && i < sizeof cfg->helper_host && i < size) {
+				MemMove(cfg->helper_host, p, (Int32)i);
+				cfg->helper_host[i] = 0;
+				port = 0;
+				for (q = p + i + 1; q < p + size && *q >= '0' && *q <= '9'; q ++) {
+					port = port * 10 + (UInt32)(*q - '0');
+				}
+				if (port > 0 && port < 65536) {
+					cfg->helper_port = (UInt16)port;
+				}
+				cfg->via = PM_VIA_HELPER;
+			}
+		}
+		MemHandleUnlock(h);
+	}
+	DmCloseDatabase(db);
+}
+
+/* Milliseconds as "S.MMM". */
+static void
+fmt_ms(char *s, UInt32 ms)
+{
+	StrPrintF(s, "%lu.%s%lu", (unsigned long)(ms / 1000),
+		ms % 1000 < 100 ? (ms % 1000 < 10 ? "00" : "0") : "",
+		(unsigned long)(ms % 1000));
 }
 
 static void
@@ -335,10 +378,16 @@ say_ec(void)
 	}
 }
 
-/* The whole step: NetLib, random, handshake, greeting, logout. */
+/*
+ * The whole step: NetLib, then through the helper (or random and the
+ * handshake on the device), greeting, logout. force_direct uses TLS on
+ * the device whatever the setting.
+ */
 static void
-run_tls(void)
+run_connect(Boolean force_direct)
 {
+	pm_conn_cfg cfg;
+	pm_conn *c;
 	pm_tls *t;
 	pm_rand *r;
 	unsigned char *buf;
@@ -353,16 +402,34 @@ run_tls(void)
 	say_clock();
 	say_heap("at start");
 
-	t = (pm_tls *)MemPtrNew(sizeof *t);
-	r = (pm_rand *)MemPtrNew(sizeof *r);
-	buf = (unsigned char *)MemPtrNew(TLS_BUFSIZE);
-	if (t == NULL || r == NULL || buf == NULL) {
+	pm_conn_cfg_default(&cfg);
+	load_conf(&cfg);
+	if (force_direct) {
+		cfg.via = PM_VIA_DIRECT;
+	}
+	t = NULL;
+	r = NULL;
+	buf = NULL;
+	c = (pm_conn *)MemPtrNew(sizeof *c);
+	if (c == NULL) {
 		say_error("Memory", PM_ERR_NOMEM, NULL);
 		goto done;
 	}
-	StrPrintF(s, "Sizes: pm_tls %lu, buffer %lu, rand %lu",
-		(unsigned long)sizeof *t, (unsigned long)TLS_BUFSIZE,
-		(unsigned long)sizeof *r);
+	if (cfg.via == PM_VIA_DIRECT) {
+		t = (pm_tls *)MemPtrNew(sizeof *t);
+		r = (pm_rand *)MemPtrNew(sizeof *r);
+		buf = (unsigned char *)MemPtrNew(TLS_BUFSIZE);
+		if (t == NULL || r == NULL || buf == NULL) {
+			say_error("Memory", PM_ERR_NOMEM, NULL);
+			goto done;
+		}
+		StrPrintF(s, "TLS on the device. Sizes: pm_tls %lu, buffer %lu, rand %lu",
+			(unsigned long)sizeof *t, (unsigned long)TLS_BUFSIZE,
+			(unsigned long)sizeof *r);
+	} else {
+		StrPrintF(s, "Through Pollen at %s:%lu", cfg.helper_host,
+			(unsigned long)cfg.helper_port);
+	}
 	say(s);
 
 	say("Opening NetLib");
@@ -375,50 +442,59 @@ run_tls(void)
 	say_heap("NetLib open");
 
 	t0 = TimGetTicks();
-	err = pm_rand_init(r);
+	if (cfg.via == PM_VIA_DIRECT) {
+		err = pm_rand_init(r);
+		if (err != PM_OK) {
+			say_error("Random", err, NULL);
+			goto done;
+		}
+		pm_tls_init(t, buf, TLS_BUFSIZE);
+		MemSet(ec_ticks, sizeof ec_ticks, 0);
+		MemSet(ec_calls, sizeof ec_calls, 0);
+		t->ec = &timed_ec;
+		t1 = TimGetTicks();
+		fmt_secs(a, t1 - t0);
+		StrPrintF(s, "Random seeded in %s s", a);
+		say(s);
+	}
+	pm_conn_init(c, &cfg, t, r);
+
+	err = pm_conn_open(c, HOST, PORT, TIMEOUT_MS);
 	if (err != PM_OK) {
-		say_error("Random", err, NULL);
+		say_error(cfg.via == PM_VIA_DIRECT ? "TLS" : "Connect", err, t);
+		if (cfg.via == PM_VIA_DIRECT) {
+			say_ec();
+		}
 		goto done;
 	}
-	pm_tls_init(t, buf, TLS_BUFSIZE);
-	MemSet(ec_ticks, sizeof ec_ticks, 0);
-	MemSet(ec_calls, sizeof ec_calls, 0);
-	t->ec = &timed_ec;
-	t1 = TimGetTicks();
-	fmt_secs(a, t1 - t0);
-	StrPrintF(s, "Random seeded in %s s", a);
-	say(s);
-
-	err = pm_tls_open(t, r, HOST, PORT, NULL, TIMEOUT_MS);
-	if (err != PM_OK) {
-		say_error("TLS", err, t);
+	fmt_ms(a, c->connect_ms);
+	fmt_ms(b, c->ready_ms);
+	if (cfg.via == PM_VIA_DIRECT) {
+		StrPrintF(s, "Connect %s s, handshake %s s", a, b);
+		say(s);
 		say_ec();
-		goto done;
+		StrPrintF(s, "Suite %s", pm_tls_suite_name(pm_tls_suite(t)));
+		say(s);
+		StrPrintF(s, "Curve %s", pm_tls_curve_name(pm_tls_curve(t)));
+		say(s);
+	} else {
+		StrPrintF(s, "Connect %s s, OK %s s later", a, b);
+		say(s);
 	}
-	StrPrintF(s, "Handshake %lu.%s%lu s (connect %lu ms)",
-		t->handshake_ms / 1000,
-		t->handshake_ms % 1000 < 100 ? (t->handshake_ms % 1000 < 10 ? "00" : "0") : "",
-		t->handshake_ms % 1000, t->connect_ms);
-	say(s);
-	say_ec();
-	StrPrintF(s, "Suite %s", pm_tls_suite_name(pm_tls_suite(t)));
-	say(s);
-	StrPrintF(s, "Curve %s", pm_tls_curve_name(pm_tls_curve(t)));
-	say(s);
-	say_heap("handshake");
 
-	if (read_line(t, s, sizeof s) < 0) {
-		say_error("Read", t->err, t);
-		pm_tls_close(t);
+	if (pm_conn_read_line(c, s, sizeof s) < 0) {
+		say_error("Read", t != NULL ? t->err : c->err, t);
+		pm_conn_close(c);
 		goto done;
 	}
 	say(s);
-	pm_tls_write(t, "a1 LOGOUT\r\n", 11);
-	pm_tls_flush(t);
-	pm_tls_close(t);
+	pm_conn_write(c, "a1 LOGOUT\r\n", 11);
+	pm_conn_flush(c);
+	pm_conn_close(c);
 	fmt_secs(b, TimGetTicks() - t0);
 	StrPrintF(s, "Done in %s s", b);
 	say(s);
+	say_heap("after");
 
 done:
 	StrPrintF(s, "Stack used %lu of %lu", stack_used(),
@@ -434,6 +510,9 @@ done:
 	}
 	if (t != NULL) {
 		MemPtrFree(t);
+	}
+	if (c != NULL) {
+		MemPtrFree(c);
 	}
 	log_close();
 }
@@ -499,7 +578,11 @@ MainFormHandleEvent(EventPtr e)
 		if (e->data.keyDown.chr == chrLineFeed
 			|| e->data.keyDown.chr == chrCarriageReturn)
 		{
-			run_tls();
+			run_connect(false);
+			return true;
+		}
+		if (e->data.keyDown.chr == 'd' || e->data.keyDown.chr == 'D') {
+			run_connect(true);
 			return true;
 		}
 		if (e->data.keyDown.chr == 'b' || e->data.keyDown.chr == 'B') {
@@ -510,7 +593,7 @@ MainFormHandleEvent(EventPtr e)
 	case penDownEvent:
 		if (e->screenY >= BTN_Y && e->screenY < BTN_Y + BTN_H + 2) {
 			if (e->screenX >= CONNECT_X && e->screenX < CONNECT_X + CONNECT_W) {
-				run_tls();
+				run_connect(false);
 				return true;
 			}
 			if (e->screenX >= BENCH_X && e->screenX < BENCH_X + BENCH_W) {
@@ -560,7 +643,7 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 		pm_palm_stir((UInt32)e.eType);
 		if (e.eType == nilEvent && !started && FrmGetActiveForm() != NULL) {
 			started = true;
-			run_tls();
+			run_connect(false);
 #ifdef PM_PALM_BENCH
 			/* Test builds: the benchmarks right after, for scripted runs. */
 			run_bench();
