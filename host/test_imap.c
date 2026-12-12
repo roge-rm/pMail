@@ -1371,7 +1371,7 @@ test_queue(int chunk)
 		fake_imap(&im, &fk);
 		CHECK(pm_imap_greeting(&im) == PM_OK);
 		CHECK(pm_imap_select(&im, "INBOX") == PM_OK);
-		CHECK(pm_queue_send(&q, &im, "INBOX", 0, &sent) == PM_OK);
+		CHECK(pm_queue_send(&q, &im, NULL, "INBOX", 0, &sent) == PM_OK);
 		CHECK(sent == 2 && q.n == 3);
 		CHECK(q.e[0].uid == 102 && q.e[0].tries == 1);
 		CHECK(q.e[1].uid == 100 && q.e[1].tries == 1);
@@ -1396,8 +1396,11 @@ test_queue(int chunk)
 		fake_imap(&im, &fk);
 		CHECK(pm_imap_greeting(&im) == PM_OK);
 		CHECK(pm_imap_select(&im, "INBOX") == PM_OK);
-		CHECK(pm_queue_send(&q, &im, "INBOX", 0, &sent) == PM_OK);
+		CHECK(pm_cache_count(&c) > 0 && pm_cache_highuid(&c) != 0);
+		CHECK(pm_queue_send(&q, &im, &c, "INBOX", 0, &sent) == PM_OK);
 		CHECK(sent == 0 && q.n == 0);
+		/* Given up: the folder is empty and refetched whole by the next sync. */
+		CHECK(pm_cache_count(&c) == 0 && pm_cache_highuid(&c) == 0);
 		check_done(&fk, __LINE__);
 	}
 
@@ -1409,7 +1412,7 @@ test_queue(int chunk)
 		fake_imap(&im, &fk);
 		CHECK(pm_imap_greeting(&im) == PM_OK);
 		CHECK(pm_imap_select(&im, "INBOX") == PM_OK);
-		CHECK(pm_queue_send(&q, &im, "INBOX", 102, &sent) < 0);
+		CHECK(pm_queue_send(&q, &im, NULL, "INBOX", 102, &sent) < 0);
 		CHECK(sent == 0 && q.n == 2);
 		CHECK(pm_queue_open(&q2, "q2") == PM_OK && q2.n == 2 && q2.e[0].tries == 0);
 	}
@@ -1874,13 +1877,13 @@ test_queue_folders(int chunk)
 		fake_imap(&im, &fk);
 		CHECK(pm_imap_greeting(&im) == PM_OK);
 		CHECK(pm_imap_list(&im, f.b, PM_FOLDERS_MAX, &f.n, &f.delim) == PM_OK);
-		CHECK(pm_queue_send_others(&q, &im, "Work/Projects", &sent) == PM_OK);
+		CHECK(pm_queue_send_others(&q, &im, NULL, "Work/Projects", &sent) == PM_OK);
 		CHECK(sent == 3 && q.n == 2);
 		CHECK_STR(q.e[0].folder, "Work/Projects");
 		CHECK_STR(q.e[1].folder, "Old");
 		CHECK(q.e[1].tries == 1);
 		CHECK(pm_imap_select(&im, "Work/Projects") == PM_OK);
-		CHECK(pm_queue_send(&q, &im, "Work/Projects", 0, &sent) == PM_OK);
+		CHECK(pm_queue_send(&q, &im, NULL, "Work/Projects", 0, &sent) == PM_OK);
 		CHECK(sent == 1 && q.n == 1 && q.e[0].uid == 9);
 		check_done(&fk, __LINE__);
 		CHECK(pm_queue_open(&q2, "q3") == PM_OK && q2.n == 1 && q2.e[0].tries == 1);

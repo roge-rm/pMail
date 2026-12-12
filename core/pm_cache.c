@@ -841,6 +841,44 @@ pm_cache_drop(pm_cache *c, unsigned long uid)
 	return err;
 }
 
+int
+pm_cache_refetch(pm_cache *c, const char *name)
+{
+	char prev[PM_CACHE_NAME];
+	unsigned long i;
+	int err, rerr;
+
+	for (i = 0; i < c->meta.nfolders; i ++) {
+		if (strcmp(c->meta.name[i], name) == 0) {
+			break;
+		}
+	}
+	if (i >= c->meta.nfolders) {
+		return PM_OK;
+	}
+	prev[0] = 0;
+	if (c->cur >= 0 && (unsigned long)c->cur != i) {
+		strcpy(prev, c->meta.name[c->cur]);
+	}
+	if ((unsigned long)c->cur != i) {
+		err = pm_cache_folder(c, name);
+		if (err != PM_OK) {
+			return err;
+		}
+	}
+	wipe_dir(c);
+	c->dir.highuid = 0;
+	c->dirty_dir = 1;
+	err = commit(c);
+	if (prev[0] != 0) {
+		rerr = pm_cache_folder(c, prev);
+		if (err == PM_OK) {
+			err = rerr;
+		}
+	}
+	return err;
+}
+
 static int
 hdrs_add(pm_cache *c, const pm_imap_hdr *h, int n)
 {

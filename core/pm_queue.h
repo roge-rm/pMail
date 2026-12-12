@@ -66,9 +66,11 @@ int pm_queue_apply(const pm_queue *q, pm_cache *c, const char *folder);
  * (a UID FETCH of its flags says so), else it stays for next time, up to
  * PM_QUEUE_TRIES refusals. A failed connection stops it, keeping what's
  * left, and returns the error. *sent counts the entries that went
- * through. The queue is written after.
+ * through. The queue is written after. An entry given up on (refused
+ * the last time, or from another UIDVALIDITY) has its message cached
+ * again by the next sync, as c's pm_cache_refetch does; c may be NULL.
  */
-int pm_queue_send(pm_queue *q, pm_imap *im, const char *folder,
+int pm_queue_send(pm_queue *q, pm_imap *im, pm_cache *c, const char *folder,
 	unsigned long uid, int *sent);
 
 /*
@@ -76,6 +78,7 @@ int pm_queue_send(pm_queue *q, pm_imap *im, const char *folder,
  * (select skip again after). A folder that can't be selected counts a
  * refusal on each of its entries. *sent counts what went through.
  */
-int pm_queue_send_others(pm_queue *q, pm_imap *im, const char *skip, int *sent);
+int pm_queue_send_others(pm_queue *q, pm_imap *im, pm_cache *c, const char *skip,
+	int *sent);
 
 #endif

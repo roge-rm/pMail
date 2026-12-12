@@ -105,7 +105,7 @@ pm_sess_run(pm_sess *s, int (*op)(pm_sess *s, void *arg), void *arg, int safe)
 		return err;
 	}
 	err = op(s, arg);
-	if (err != PM_OK && pm_sess_dropped(err) && safe && !s->fresh) {
+	if (err != PM_OK && pm_sess_dropped(err) && safe && !s->fresh && !s->im->copied) {
 		pm_sess_close(s, 0);
 		s->why = PM_SESS_DROPPED;
 		s->reopens ++;

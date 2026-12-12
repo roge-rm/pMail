@@ -118,6 +118,7 @@ static int cur;                 /* message open, index into hdr */
 static int lsel, lltop;         /* label screen */
 static UInt32 textlen;
 static UInt16 nlines, vtop;     /* view */
+#define ERR_LINE 160   /* a log line with a folder name, an error text and its number */
 static char att[160];           /* attachment line, "" if none */
 static char status[100];        /* right side of the list's header row */
 static const char *prog_what;
@@ -387,7 +388,7 @@ say_took(const char *what, UInt32 t0, const char *more)
 static int
 queue_send(unsigned long uid, int *sent)
 {
-	char s[80], a[16];
+	char s[ERR_LINE], a[16];
 	UInt32 t0;
 	int err;
 
@@ -397,7 +398,7 @@ queue_send(unsigned long uid, int *sent)
 	}
 	prog_what = "Changes";
 	t0 = pm_plat_msec();
-	err = pm_queue_send(&ms->queue, &ms->im, ms->folder, uid, sent);
+	err = pm_queue_send(&ms->queue, &ms->im, &ms->cache, ms->folder, uid, sent);
 	fmt_ms(a, pm_plat_msec() - t0);
 	StrPrintF(s, "Changes %s s: %ld sent, %ld waiting", a, (long)*sent,
 		(long)pm_queue_count(&ms->queue, ms->folder));
@@ -474,7 +475,7 @@ folder_is(int which)
 static int
 set_folder(const char *name)
 {
-	char s[40 + PM_IMAP_BOX], db[32];
+	char s[ERR_LINE], db[32];
 	int err;
 
 	err = pm_cache_folder(&ms->cache, name);
@@ -504,7 +505,7 @@ set_folder(const char *name)
 static int
 list_folders(void)
 {
-	char s[80], a[16], db[32], cur[PM_IMAP_BOX];
+	char s[ERR_LINE], a[16], db[32], cur[PM_IMAP_BOX];
 	UInt32 t0;
 	int err;
 
@@ -668,7 +669,7 @@ sess_open(pm_sess *ss)
 	if (pm_queue_count(&ms->queue, NULL) > pm_queue_count(&ms->queue, ms->folder)) {
 		prog_what = "Changes";
 		t0 = pm_plat_msec();
-		err = pm_queue_send_others(&ms->queue, im, ms->folder, &n);
+		err = pm_queue_send_others(&ms->queue, im, &ms->cache, ms->folder, &n);
 		fmt_ms(a, pm_plat_msec() - t0);
 		StrPrintF(s, "Other folders' changes %s s: %ld sent, %ld waiting", a, (long)n,
 			(long)(pm_queue_count(&ms->queue, NULL) - pm_queue_count(&ms->queue, ms->folder)));
@@ -1243,7 +1244,7 @@ say_showing(void)
 static void
 cache_body(void)
 {
-	char s[80];
+	char s[ERR_LINE];
 	int err;
 
 	err = pm_cache_body_put(&ms->cache, &ms->msg, &ms->body, text, textlen);
@@ -1300,7 +1301,7 @@ queue_add(int op, unsigned long uid)
 static void
 mark_seen(void)
 {
-	char s[80];
+	char s[ERR_LINE];
 	int err;
 
 	if (ms->curh.flags & PM_IMAP_SEEN) {
@@ -1357,7 +1358,7 @@ static void
 open_msg(int i)
 {
 	pm_imap_part *p;
-	char s[100], a[16];
+	char s[ERR_LINE], a[16];
 	unsigned long len;
 	UInt32 t0;
 	int err, restart;
@@ -1518,7 +1519,7 @@ view_step(int by)
 static Boolean
 remove_msg(int op, unsigned long uid)
 {
-	char s[80];
+	char s[ERR_LINE];
 	const char *what;
 	int err, waiting;
 	Boolean sent;
@@ -1769,7 +1770,7 @@ op_env(pm_sess *ss, void *arg)
 static void
 reply_fields(void)
 {
-	char s[80];
+	char s[ERR_LINE];
 	UInt32 t0;
 	int err;
 

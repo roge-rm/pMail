@@ -105,6 +105,14 @@ int pm_cache_set_budget(pm_cache *c, unsigned long budget);
  */
 int pm_cache_folder(pm_cache *c, const char *name);
 
+/*
+ * Empty the named folder, so the next sync fetches it again from the
+ * server (a message that was dropped for a change the server never took
+ * comes back). The current folder stays the same. Nothing if the cache
+ * has no such folder.
+ */
+int pm_cache_refetch(pm_cache *c, const char *name);
+
 /* Of the current folder. */
 unsigned long pm_cache_uidvalidity(const pm_cache *c);
 unsigned long pm_cache_highuid(const pm_cache *c);

@@ -2,6 +2,8 @@
 #ifndef PM_ERR_H
 #define PM_ERR_H
 
+#define PM_ERR_TEXT_MAX  80   /* longest pm_err_text, with its NUL */
+
 #define PM_OK             0
 #define PM_ERR_PARAM     -1   /* bad argument or state */
 #define PM_ERR_DNS       -2   /* host name not found */

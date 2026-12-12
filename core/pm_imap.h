@@ -194,6 +194,7 @@ typedef struct {
 	pm_imap_hdr oh;                /* the entry being read past it */
 	/* Trash and All Mail, once pm_imap_specials has run */
 	int specials;
+	int copied;                    /* a COPY went out and its move isn't done */
 	char trash[PM_IMAP_BOX];
 	char allmail[PM_IMAP_BOX];
 	char delim;                    /* from the last LIST */

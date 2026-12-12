@@ -218,9 +218,11 @@ still_there(pm_imap *im, unsigned long uid)
  * counts a refusal, and goes after PM_QUEUE_TRIES.
  */
 static int
-refuse(pm_queue *q, const char *folder)
+refuse(pm_queue *q, pm_cache *c, const char *folder)
 {
-	int i;
+	int i, gave;
+
+	gave = 0;
 
 	i = 0;
 	while (i < q->n) {
@@ -229,22 +231,27 @@ refuse(pm_queue *q, const char *folder)
 		{
 			memmove(&q->e[i], &q->e[i + 1], sizeof q->e[0] * (unsigned long)(q->n - i - 1));
 			q->n --;
+			gave = 1;
 		} else {
 			i ++;
 		}
+	}
+	if (gave && c != NULL) {
+		pm_cache_refetch(c, folder);
 	}
 	return save(q);
 }
 
 int
-pm_queue_send(pm_queue *q, pm_imap *im, const char *folder,
+pm_queue_send(pm_queue *q, pm_imap *im, pm_cache *c, const char *folder,
 	unsigned long uid, int *sent)
 {
 	pm_queue_ent *e;
-	int i, err, there, drop, changed;
+	int i, err, there, drop, changed, gave;
 
 	*sent = 0;
 	changed = 0;
+	gave = 0;
 	err = PM_OK;
 	i = 0;
 	while (i < q->n) {
@@ -282,12 +289,16 @@ pm_queue_send(pm_queue *q, pm_imap *im, const char *folder,
 				if (there && e->tries + 1 < PM_QUEUE_TRIES) {
 					e->tries ++;
 					drop = 0;
+				} else if (there) {
+					gave = 1;
 				}
 				changed = 1;
 				err = PM_OK;
 			} else {
 				break;
 			}
+		} else if (e->uidvalidity != im->uidvalidity) {
+			gave = 1;
 		}
 		if (drop) {
 			memmove(e, e + 1, sizeof *e * (unsigned long)(q->n - i - 1));
@@ -296,6 +307,9 @@ pm_queue_send(pm_queue *q, pm_imap *im, const char *folder,
 		} else {
 			i ++;
 		}
+	}
+	if (gave && c != NULL) {
+		pm_cache_refetch(c, folder);
 	}
 	if (changed) {
 		int serr = save(q);
@@ -308,7 +322,8 @@ pm_queue_send(pm_queue *q, pm_imap *im, const char *folder,
 }
 
 int
-pm_queue_send_others(pm_queue *q, pm_imap *im, const char *skip, int *sent)
+pm_queue_send_others(pm_queue *q, pm_imap *im, pm_cache *c, const char *skip,
+	int *sent)
 {
 	char folder[PM_CACHE_NAME];
 	int i, j, n, err, dup;
@@ -327,10 +342,10 @@ pm_queue_send_others(pm_queue *q, pm_imap *im, const char *skip, int *sent)
 		strcpy(folder, q->e[i].folder);
 		err = pm_imap_select(im, folder);
 		if (err == PM_OK) {
-			err = pm_queue_send(q, im, folder, 0, &n);
+			err = pm_queue_send(q, im, c, folder, 0, &n);
 			*sent += n;
 		} else if (err == PM_ERR_NOMAILBOX || err == PM_ERR_PARAM) {
-			err = refuse(q, folder);
+			err = refuse(q, c, folder);
 		}
 		if (err != PM_OK) {
 			return err;

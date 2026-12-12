@@ -2195,9 +2195,12 @@ pm_imap_move(pm_imap *im, unsigned long uid, const char *mailbox)
 	if (uid == 0 || !pm_imap_quote(mailbox, q, sizeof q)) {
 		return PM_ERR_PARAM;
 	}
+	im->copied = 0;
 	cmd_uid(im, (im->caps & PM_CAP_MOVE) ? "UID MOVE " : "UID COPY ", uid);
 	cmd_add(im, " ");
 	cmd_add(im, q);
+	/* Once a COPY is out, doing it all again could copy twice. */
+	im->copied = !(im->caps & PM_CAP_MOVE);
 	err = command(im);
 	if (err != PM_OK || (im->caps & PM_CAP_MOVE)) {
 		return err;
@@ -2205,11 +2208,18 @@ pm_imap_move(pm_imap *im, unsigned long uid, const char *mailbox)
 	cmd_uid(im, "UID STORE ", uid);
 	cmd_add(im, " +FLAGS.SILENT (\\Deleted)");
 	err = command(im);
-	if (err != PM_OK || !(im->caps & PM_CAP_UIDPLUS)) {
+	if (err != PM_OK) {
 		return err;
 	}
-	cmd_uid(im, "UID EXPUNGE ", uid);
-	return command(im);
+	if (im->caps & PM_CAP_UIDPLUS) {
+		cmd_uid(im, "UID EXPUNGE ", uid);
+		err = command(im);
+		if (err != PM_OK) {
+			return err;
+		}
+	}
+	im->copied = 0;
+	return PM_OK;
 }
 
 int

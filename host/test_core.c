@@ -160,7 +160,7 @@ test_error_texts(void)
 	for (i = 0; i < sizeof codes / sizeof codes[0]; i ++) {
 		const char *t = pm_err_text(codes[i]);
 
-		if (strlen(t) > 72 || strcmp(t, pm_err_text(-999)) == 0) {
+		if (strlen(t) >= PM_ERR_TEXT_MAX || strcmp(t, pm_err_text(-999)) == 0) {
 			printf("FAIL error %d: \"%s\"\n", codes[i], t);
 			failures ++;
 		}
