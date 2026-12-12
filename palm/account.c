@@ -305,6 +305,12 @@ account_queue_name(const char *address, char *name)
 }
 
 void
+account_labels_name(const char *address, char *name)
+{
+	StrPrintF(name, "pMail Labels %08lx", (unsigned long)address_hash(address));
+}
+
+void
 account_cache_delete(const char *address)
 {
 	char name[32];
@@ -316,6 +322,11 @@ account_cache_delete(const char *address)
 		DmDeleteDatabase(0, id);
 	}
 	account_queue_name(address, name);
+	id = DmFindDatabase(0, name);
+	if (id != 0) {
+		DmDeleteDatabase(0, id);
+	}
+	account_labels_name(address, name);
 	id = DmFindDatabase(0, name);
 	if (id != 0) {
 		DmDeleteDatabase(0, id);

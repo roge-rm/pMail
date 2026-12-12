@@ -92,7 +92,10 @@ void account_cache_name(const char *address, char *name);
 /* Name of the address's queue of changes for the server ("pMail Queue" and the same digits). */
 void account_queue_name(const char *address, char *name);
 
-/* Delete the address's cache and queue databases. They must not be open. */
+/* Name of the address's folder list and open folder ("pMail Labels" and the same digits). */
+void account_labels_name(const char *address, char *name);
+
+/* Delete the address's cache, queue and label databases. They must not be open. */
 void account_cache_delete(const char *address);
 
 #endif

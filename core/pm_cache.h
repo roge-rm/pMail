@@ -4,14 +4,18 @@
  * Per folder it keeps the UIDVALIDITY, the highest UID seen, the headers
  * of the newest PM_CACHE_HDRS messages and the bodies of the last
  * PM_CACHE_BODIES opened, each cut to the body cap, with the decoder state
- * so "load the rest" carries on. A byte budget covers all of it; when it's
- * full the bodies opened longest ago go first, then the oldest headers.
+ * so "load the rest" carries on. A byte budget covers all the folders;
+ * when it's full the folder opened longest ago gives way first (its bodies
+ * opened longest ago, then its oldest headers, until it's empty), then the
+ * next, and the current folder last. Up to PM_CACHE_FOLDERS folders are
+ * kept; opening one more drops the one opened longest ago.
  *
  * Only a small directory of the current folder (about 2 KB) is held in
  * memory; headers and bodies are read from the store one at a time.
  *
  * Store layout, record by record:
  *   0     meta: magic, byte count used, free list head, folder table
+ *         (name, directory record, when last opened, records held)
  *   other a folder's directory (UID and record number of each header and
  *         body), a header, a body, or a free record holding the number of
  *         the next free one
@@ -30,7 +34,7 @@
 #define PM_CACHE_HDRS      200
 #define PM_CACHE_BODIES    50
 #define PM_CACHE_FOLDERS   8
-#define PM_CACHE_NAME      24
+#define PM_CACHE_NAME      PM_IMAP_BOX
 #define PM_CACHE_BUDGET    300000UL   /* default bytes, 100 KB and 1 MB too */
 #define PM_CACHE_BODY_CAP  4096UL     /* default, bytes of text kept per body */
 #define PM_CACHE_BODY_MAX  30000UL    /* most text a body can keep */
@@ -47,9 +51,11 @@ typedef struct {
 
 typedef struct {
 	char magic[4];
-	unsigned long ver, used, freehead, nfolders;
+	unsigned long ver, used, freehead, nfolders, useseq;
 	char name[PM_CACHE_FOLDERS][PM_CACHE_NAME];
 	unsigned long dir[PM_CACHE_FOLDERS];
+	unsigned long last[PM_CACHE_FOLDERS];  /* useseq when last made current */
+	unsigned long nrec[PM_CACHE_FOLDERS];  /* headers and bodies held */
 } pm_cache_meta;
 
 typedef struct {
@@ -86,7 +92,10 @@ void pm_cache_usage(const pm_cache *c, unsigned long *used,
 /* New budget; drops what no longer fits. */
 int pm_cache_set_budget(pm_cache *c, unsigned long budget);
 
-/* Make the folder current, adding it if the cache hasn't seen it. */
+/*
+ * Make the folder current, adding it if the cache hasn't seen it. With
+ * PM_CACHE_FOLDERS already kept, the one opened longest ago is dropped.
+ */
 int pm_cache_folder(pm_cache *c, const char *name);
 
 /* Of the current folder. */

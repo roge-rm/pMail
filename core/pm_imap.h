@@ -46,6 +46,23 @@ void pm_imap_io_conn(pm_imap_io *io, pm_conn *c);
 #define PM_CAP_LISTEXT    0x400UL  /* LIST-EXTENDED */
 #define PM_CAP_KNOWN      0x80000000UL
 
+/*
+ * A mailbox from LIST: its name as the server has it (modified UTF-7) and
+ * which special one it is, if any.
+ */
+#define PM_BOX_TRASH     0x01
+#define PM_BOX_ALL       0x02
+#define PM_BOX_SENT      0x04
+#define PM_BOX_DRAFTS    0x08
+#define PM_BOX_JUNK      0x10
+#define PM_BOX_FLAGGED   0x20
+#define PM_BOX_IMPORTANT 0x40
+
+typedef struct {
+	char name[PM_IMAP_BOX];
+	unsigned char flags;           /* PM_BOX_* */
+} pm_imap_box;
+
 /* One list entry, fields cut to fit. */
 #define PM_IMAP_FROM   40
 #define PM_IMAP_SUBJ   80
@@ -179,6 +196,7 @@ typedef struct {
 	int specials;
 	char trash[PM_IMAP_BOX];
 	char allmail[PM_IMAP_BOX];
+	char delim;                    /* from the last LIST */
 	pm_hdrscan hs;
 	pm_envscan es;
 	/*
@@ -263,6 +281,17 @@ int pm_imap_seen(pm_imap *im, unsigned long uid);
  * or [Gmail]/All Mail. Runs once a session; later calls return at once.
  */
 int pm_imap_specials(pm_imap *im);
+
+/*
+ * List every mailbox (LIST "" "*", with RETURN (SPECIAL-USE) when the
+ * server has LIST-EXTENDED and SPECIAL-USE) into b, at most max, in the
+ * server's order. \Noselect and \NonExistent ones and names of
+ * PM_IMAP_BOX bytes or more are left out. When b is full, INBOX and the
+ * special ones take the places of the last others. *delim gets the
+ * hierarchy delimiter ('/' if the server gave none). Trash and All Mail
+ * are set as by pm_imap_specials, so it doesn't need to LIST again.
+ */
+int pm_imap_list(pm_imap *im, pm_imap_box *b, int max, int *n, char *delim);
 
 /*
  * Move a message from the selected mailbox to another: UID MOVE if the

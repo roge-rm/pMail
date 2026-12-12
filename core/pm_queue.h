@@ -1,6 +1,8 @@
 /*
  * Changes waiting for the server, one queue per account: delete (move to
- * Trash), archive (move to All Mail) and \Seen from reading.
+ * Trash), archive (move to All Mail, which takes it out of the Inbox or
+ * off the label it's in) and \Seen from reading, each in the folder it
+ * was made in. Archive in All Mail and delete in Trash do nothing.
  *
  * The queue is one record in its own pm_plat store, read whole when it's
  * opened and written whole after each change, so it outlives the app and
@@ -68,5 +70,12 @@ int pm_queue_apply(const pm_queue *q, pm_cache *c, const char *folder);
  */
 int pm_queue_send(pm_queue *q, pm_imap *im, const char *folder,
 	unsigned long uid, int *sent);
+
+/*
+ * Send what's waiting for every folder but skip, selecting each in turn
+ * (select skip again after). A folder that can't be selected counts a
+ * refusal on each of its entries. *sent counts what went through.
+ */
+int pm_queue_send_others(pm_queue *q, pm_imap *im, const char *skip, int *sent);
 
 #endif

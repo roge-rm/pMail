@@ -5,7 +5,7 @@
 #include "pm_plat.h"
 
 #define MAGIC        "pMC1"
-#define VERSION      1UL
+#define VERSION      2UL
 #define DIR_VERSION  1UL
 #define HDR_REC_MAX  192
 #define ATT_BYTES    74       /* type 12, subtype 16, name 40, size 4, enc, cs */
@@ -156,6 +156,10 @@ write_dir(pm_cache *c)
 	err = pm_plat_store_put(c->store, c->meta.dir[c->cur], &c->dir,
 		sizeof c->dir, NULL, 0);
 	c->dirty_dir = 0;
+	if (c->meta.nrec[c->cur] != c->dir.nh + c->dir.nb) {
+		c->meta.nrec[c->cur] = c->dir.nh + c->dir.nb;
+		c->dirty_meta = 1;
+	}
 	return err == PM_OK ? PM_OK : PM_ERR_STORE;
 }
 
@@ -332,17 +336,109 @@ oldest_body(const pm_cache *c)
 	return (int)best;
 }
 
+/* Read folder k's directory into c->dir. */
+static int
+dir_read(pm_cache *c, int k)
+{
+	unsigned long len;
+
+	if (pm_plat_store_get(c->store, c->meta.dir[k], &c->dir, sizeof c->dir,
+		&len) != PM_OK || len != sizeof c->dir || !dir_ok(&c->dir))
+	{
+		return PM_ERR_CORRUPT;
+	}
+	return PM_OK;
+}
+
+/* The folder other than the current one opened longest ago, with records if full is set; -1 if none. */
+static int
+lru_folder(const pm_cache *c, int full)
+{
+	unsigned long i;
+	int best;
+
+	best = -1;
+	for (i = 0; i < c->meta.nfolders; i ++) {
+		if ((int)i == c->cur || (full && c->meta.nrec[i] == 0)) {
+			continue;
+		}
+		if (best < 0 || c->meta.last[i] < c->meta.last[best]) {
+			best = (int)i;
+		}
+	}
+	return best;
+}
+
 /*
- * Drop what's needed so need more bytes fit in the budget: bodies opened
- * longest ago first, then the oldest headers.
+ * Trim folder k, not the current one, until need more bytes fit (or it's
+ * empty), or empty it all if need is ~0. Its directory takes c->dir for a
+ * while: the current one is written first and read back after.
+ */
+static int
+trim_folder(pm_cache *c, int k, unsigned long need)
+{
+	int cur, err, rerr;
+
+	cur = c->cur;
+	err = commit(c);
+	if (err != PM_OK) {
+		return err;
+	}
+	c->cur = k;
+	err = dir_read(c, k);
+	if (err != PM_OK) {
+		/* Unreadable: leave its records until the cache is cleared. */
+		c->meta.nrec[k] = 0;
+		c->dirty_meta = 1;
+		c->dir.nh = c->dir.nb = 0;
+		err = PM_OK;
+	} else {
+		while ((need == ~0UL || c->meta.used + need > c->budget)
+			&& (c->dir.nb > 0 || c->dir.nh > 0) && err == PM_OK)
+		{
+			if (c->dir.nb > 0) {
+				err = drop_body(c, oldest_body(c));
+			} else {
+				err = drop_hdr(c, (int)c->dir.nh - 1);
+			}
+		}
+		if (c->dir.nh == 0) {
+			/* Emptied: fetch its newest again from scratch next time. */
+			c->dir.highuid = 0;
+			c->dirty_dir = 1;
+		}
+		rerr = commit(c);
+		if (err == PM_OK) {
+			err = rerr;
+		}
+	}
+	c->cur = cur;
+	if (cur >= 0) {
+		rerr = dir_read(c, cur);
+		if (err == PM_OK) {
+			err = rerr;
+		}
+	}
+	return err;
+}
+
+/*
+ * Drop what's needed so need more bytes fit in the budget: other folders
+ * first, the one opened longest ago first, then in the current folder
+ * the bodies opened longest ago and then the oldest headers.
  */
 static int
 make_room(pm_cache *c, unsigned long need)
 {
-	int err;
+	int err, k;
 
 	while (c->meta.used + need > c->budget) {
-		if (c->dir.nb > 0) {
+		k = lru_folder(c, 1);
+		if (k >= 0) {
+			err = trim_folder(c, k, need);
+		} else if (c->cur < 0) {
+			return PM_ERR_NOMEM;
+		} else if (c->dir.nb > 0) {
 			err = drop_body(c, oldest_body(c));
 		} else if (c->dir.nh > 0) {
 			err = drop_hdr(c, (int)c->dir.nh - 1);
@@ -362,7 +458,7 @@ pm_cache_set_budget(pm_cache *c, unsigned long budget)
 	int err;
 
 	c->budget = budget;
-	err = c->cur >= 0 ? make_room(c, 0) : PM_OK;
+	err = make_room(c, 0);
 	if (err == PM_ERR_NOMEM) {
 		err = PM_OK;
 	}
@@ -385,10 +481,37 @@ wipe_dir(pm_cache *c)
 	}
 }
 
+/* Drop folder k, not the current one, and everything in it from the table. */
+static int
+drop_folder(pm_cache *c, int k)
+{
+	unsigned long n;
+	int err;
+
+	err = trim_folder(c, k, ~0UL);
+	if (err == PM_OK) {
+		err = rec_free(c, c->meta.dir[k]);
+	}
+	if (err != PM_OK) {
+		return err;
+	}
+	n = c->meta.nfolders - (unsigned long)k - 1;
+	memmove(c->meta.name[k], c->meta.name[k + 1], PM_CACHE_NAME * n);
+	memmove(&c->meta.dir[k], &c->meta.dir[k + 1], sizeof c->meta.dir[0] * n);
+	memmove(&c->meta.last[k], &c->meta.last[k + 1], sizeof c->meta.last[0] * n);
+	memmove(&c->meta.nrec[k], &c->meta.nrec[k + 1], sizeof c->meta.nrec[0] * n);
+	c->meta.nfolders --;
+	if (c->cur > k) {
+		c->cur --;
+	}
+	c->dirty_meta = 1;
+	return PM_OK;
+}
+
 int
 pm_cache_folder(pm_cache *c, const char *name)
 {
-	unsigned long len, i, rec;
+	unsigned long i, rec;
 	int err;
 
 	if (strlen(name) >= PM_CACHE_NAME) {
@@ -401,10 +524,7 @@ pm_cache_folder(pm_cache *c, const char *name)
 	c->cur = -1;
 	for (i = 0; i < c->meta.nfolders; i ++) {
 		if (strcmp(c->meta.name[i], name) == 0) {
-			if (pm_plat_store_get(c->store, c->meta.dir[i], &c->dir,
-				sizeof c->dir, &len) != PM_OK || len != sizeof c->dir
-				|| !dir_ok(&c->dir))
-			{
+			if (dir_read(c, (int)i) != PM_OK) {
 				/* Not readable: the cache is only a copy, start again. */
 				err = fresh(c);
 				if (err != PM_OK) {
@@ -413,11 +533,16 @@ pm_cache_folder(pm_cache *c, const char *name)
 				break;
 			}
 			c->cur = (int)i;
-			return PM_OK;
+			c->meta.last[i] = ++ c->meta.useseq;
+			c->dirty_meta = 1;
+			return commit(c);
 		}
 	}
 	if (c->meta.nfolders >= PM_CACHE_FOLDERS) {
-		return PM_ERR_NOMEM;
+		err = drop_folder(c, lru_folder(c, 0));
+		if (err != PM_OK) {
+			return err;
+		}
 	}
 	err = rec_alloc(c, &rec);
 	if (err != PM_OK) {
@@ -429,6 +554,8 @@ pm_cache_folder(pm_cache *c, const char *name)
 	memset(c->meta.name[i], 0, PM_CACHE_NAME);
 	strcpy(c->meta.name[i], name);
 	c->meta.dir[i] = rec;
+	c->meta.last[i] = ++ c->meta.useseq;
+	c->meta.nrec[i] = 0;
 	err = rec_put(c, rec, &c->dir, sizeof c->dir, NULL, 0);
 	if (err != PM_OK) {
 		return err;

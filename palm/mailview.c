@@ -4,8 +4,11 @@
  * connecting, and the list syncs once at launch and on R.
  *
  * List: Up and Down move, Fn with them (or Page Up and Down) a page,
- * Enter or a tap opens, R syncs, A or Tab switches account, S opens
- * settings (setup.c, which stops this and starts it again after). Message:
+ * Enter or a tap opens, R syncs, A or Tab switches account, G opens the
+ * label screen, S opens settings (setup.c, which stops this and starts it
+ * again after). Labels: Up, Down and pages move, Enter opens that folder
+ * (its cached list at once, then a sync), R lists them again, Escape goes
+ * back. The folder open is kept per account across launches. Message:
  * Up and Down scroll, Space and Fn with the arrows a page, M loads the
  * rest of a cut-off body, N and P the next (older) and previous message,
  * R replies, L replies to all, F forwards (compose.c), Escape or Backspace
@@ -30,6 +33,7 @@
 #include "plat_palm.h"
 #include "setup.h"
 #include "pm_cache.h"
+#include "pm_folders.h"
 #include "pm_imap.h"
 #include "pm_plat.h"
 #include "pm_queue.h"
@@ -39,8 +43,6 @@
 /* 16 KB in, 512 out: the smallest buffer Gmail works with. */
 #define TLS_BUFSIZE  (BR_SSL_BUFSIZE_INPUT + 597)
 
-#define MAILBOX      "INBOX"
-#define FOLDER_NAME  "Inbox"   /* as shown */
 #define PAGE_HDRS    40        /* headers fetched at a time, 168 bytes each */
 #define TEXT_MAX     32000UL   /* decoded text kept for one message */
 #define LINES_MAX    2000
@@ -71,10 +73,10 @@
 #define ICODE_ESC         0x48
 #define ICODE_FUNCTION    0x2000
 
-enum { SCR_LOG, SCR_LIST, SCR_VIEW };
+enum { SCR_LOG, SCR_LIST, SCR_VIEW, SCR_LABELS };
 enum { K_NONE, K_UP, K_DOWN, K_PGUP, K_PGDN, K_ENTER, K_BACK, K_MORE, K_RELOAD,
 	K_NEXT, K_PREV, K_ACCT, K_SETUP, K_COMPOSE, K_DRAFT, K_REPLYALL, K_FORWARD,
-	K_ARCHIVE, K_DELETE };
+	K_ARCHIVE, K_DELETE, K_LABELS };
 
 typedef struct {
 	pm_account acct;
@@ -82,6 +84,8 @@ typedef struct {
 	pm_imap im;
 	pm_cache cache;
 	pm_queue queue;                 /* changes waiting for the server */
+	pm_folders folders;             /* for the label screen */
+	char folder[PM_IMAP_BOX];       /* open, as the server names it */
 	pm_imap_hdr hdr[PAGE_HDRS];     /* scratch for a sync */
 	pm_imap_hdr rowh, curh;         /* a list row, the open message */
 	pm_imap_msg msg;
@@ -103,6 +107,7 @@ static Boolean ready;   /* buffers allocated and the account loaded */
 static int screen;
 static int nhdr, sel, ltop;     /* list */
 static int cur;                 /* message open, index into hdr */
+static int lsel, lltop;         /* label screen */
 static UInt32 textlen;
 static UInt16 nlines, vtop;     /* view */
 static char att[160];           /* attachment line, "" if none */
@@ -116,6 +121,7 @@ static pm_imap_io conn_io;      /* pm_conn's own io, under timed_read */
 static UInt32 read_ms;          /* time spent waiting in reads */
 
 static void draw_list(void);
+static void draw_labels(void);
 static void draw_view(void);
 static void head_refresh(void);
 static void fmt_size(char *s, UInt32 n);
@@ -358,15 +364,15 @@ queue_send(unsigned long uid, int *sent)
 	int err;
 
 	*sent = 0;
-	if (!online || pm_queue_count(&ms->queue, MAILBOX) == 0) {
+	if (!online || pm_queue_count(&ms->queue, ms->folder) == 0) {
 		return PM_OK;
 	}
 	prog_what = "Changes";
 	t0 = pm_plat_msec();
-	err = pm_queue_send(&ms->queue, &ms->im, MAILBOX, uid, sent);
+	err = pm_queue_send(&ms->queue, &ms->im, ms->folder, uid, sent);
 	fmt_ms(a, pm_plat_msec() - t0);
 	StrPrintF(s, "Changes %s s: %ld sent, %ld waiting", a, (long)*sent,
-		(long)pm_queue_count(&ms->queue, MAILBOX));
+		(long)pm_queue_count(&ms->queue, ms->folder));
 	if (err != PM_OK) {
 		StrPrintF(s + StrLen(s), ", %s (%ld)", pm_err_text(err), (long)err);
 	}
@@ -374,7 +380,116 @@ queue_send(unsigned long uid, int *sent)
 	return err == PM_ERR_STORE ? PM_OK : err;
 }
 
-/* Connect, greeting, login, select, then the queue. PM_OK, or the error shown. */
+/* Flags of the open folder in the label list, 0 if it isn't there. */
+static int
+folder_flags(void)
+{
+	int i;
+
+	i = pm_folders_find(&ms->folders, ms->folder);
+	return i >= 0 ? ms->folders.b[i].flags : 0;
+}
+
+/* Is the open folder All Mail (PM_BOX_ALL) or Trash (PM_BOX_TRASH)? Gmail's names if not listed yet. */
+static Boolean
+folder_is(int which)
+{
+	if (folder_flags() & which) {
+		return true;
+	}
+	return StrCompare(ms->folder, which == PM_BOX_ALL ? "[Gmail]/All Mail"
+		: "[Gmail]/Trash") == 0;
+}
+
+/*
+ * Makes name the open folder: its cache directory, kept as the one to
+ * open next launch, with what's queued for it applied. PM_OK or the
+ * cache's error, which leaves the folder as it was.
+ */
+static int
+set_folder(const char *name)
+{
+	char s[40 + PM_IMAP_BOX], db[32];
+	int err;
+
+	err = pm_cache_folder(&ms->cache, name);
+	if (err != PM_OK) {
+		StrPrintF(s, "Cache %s: %s (%ld)", name, pm_err_text(err), (long)err);
+		say(s);
+		pm_cache_folder(&ms->cache, ms->folder);
+		return err;
+	}
+	if (StrCompare(name, ms->folder) != 0) {
+		StrCopy(ms->folder, name);
+		account_labels_name(ms->acct.address, db);
+		pm_folders_save_cur(name, db);
+	}
+	pm_queue_apply(&ms->queue, &ms->cache, ms->folder);
+	nhdr = pm_cache_count(&ms->cache);
+	exists = 0;
+	sel = 0;
+	ltop = 0;
+	StrPrintF(s, "Folder %s: %ld headers, %ld bodies cached", name, (long)nhdr,
+		(long)pm_cache_body_count(&ms->cache));
+	say(s);
+	return PM_OK;
+}
+
+/* LIST the folders into the label list and keep it. A refused LIST keeps the old one. */
+static int
+list_folders(void)
+{
+	char s[80], a[16], db[32], cur[PM_IMAP_BOX];
+	UInt32 t0;
+	int err;
+
+	prog_what = "Labels";
+	t0 = pm_plat_msec();
+	account_labels_name(ms->acct.address, db);
+	err = pm_imap_list(&ms->im, ms->folders.b, PM_FOLDERS_MAX, &ms->folders.n,
+		&ms->folders.delim);
+	fmt_ms(a, pm_plat_msec() - t0);
+	if (err != PM_OK) {
+		pm_folders_load(&ms->folders, cur, db);
+		StrPrintF(s, "Labels %s s: %s (%ld)", a, pm_err_text(err), (long)err);
+		say(s);
+		return err == PM_ERR_IMAP_NO || err == PM_ERR_IMAP_BAD ? PM_OK : err;
+	}
+	pm_folders_order(&ms->folders);
+	pm_folders_save(&ms->folders, db);
+	StrPrintF(s, "Labels %s s: %ld", a, (long)ms->folders.n);
+	say(s);
+	return PM_OK;
+}
+
+/* SELECT the open folder. One that's gone falls back to INBOX. */
+static int
+select_folder(void)
+{
+	char s[60 + PM_IMAP_BOX];
+	UInt32 t0;
+	int err;
+
+	prog_what = "Select";
+	t0 = pm_plat_msec();
+	err = pm_imap_select(&ms->im, ms->folder);
+	if (err == PM_ERR_NOMAILBOX && StrCompare(ms->folder, "INBOX") != 0) {
+		StrPrintF(s, "Select %s: gone, back to INBOX", ms->folder);
+		say(s);
+		if (set_folder("INBOX") == PM_OK) {
+			err = pm_imap_select(&ms->im, ms->folder);
+		}
+	}
+	if (err != PM_OK) {
+		return err;
+	}
+	StrPrintF(s, "Select %s", ms->folder);
+	StrPrintF(s + 60, ": %lu messages, uidnext %lu", ms->im.exists, ms->im.uidnext);
+	say_took(s, t0, s + 60);
+	return PM_OK;
+}
+
+/* Connect, greeting, login, LIST, the queue of other folders, select, then the folder's queue. PM_OK, or the error shown. */
 static int
 session_open(void)
 {
@@ -457,15 +572,30 @@ session_open(void)
 		status[sizeof status - 1] = 0;
 	}
 
-	prog_what = "Select";
-	t0 = pm_plat_msec();
-	err = pm_imap_select(im, MAILBOX);
+	err = list_folders();
+	if (err != PM_OK) {
+		fail("Labels", err);
+		return err;
+	}
+	if (pm_queue_count(&ms->queue, NULL) > pm_queue_count(&ms->queue, ms->folder)) {
+		prog_what = "Changes";
+		t0 = pm_plat_msec();
+		err = pm_queue_send_others(&ms->queue, im, ms->folder, &n);
+		fmt_ms(a, pm_plat_msec() - t0);
+		StrPrintF(s, "Other folders' changes %s s: %ld sent, %ld waiting", a, (long)n,
+			(long)(pm_queue_count(&ms->queue, NULL) - pm_queue_count(&ms->queue, ms->folder)));
+		say(s);
+		if (err != PM_OK && err != PM_ERR_STORE) {
+			fail("Changes", err);
+			return err;
+		}
+	}
+
+	err = select_folder();
 	if (err != PM_OK) {
 		fail("Select", err);
 		return err;
 	}
-	StrPrintF(s, ": %lu messages, uidnext %lu", im->exists, im->uidnext);
-	say_took("Select " MAILBOX, t0, s);
 
 	err = queue_send(0, &n);
 	if (err != PM_OK) {
@@ -494,23 +624,30 @@ ensure_online(void)
 
 /* List */
 
+/* "address, folder" (or what's given for folder), with "(1 of 2)" when there are more accounts. */
 static void
-title_left(char *l)
+title_left(char *l, const char *what)
 {
+	char f[PM_IMAP_BOX];
+
+	if (what == NULL) {
+		pm_folders_show(ms->folder, folder_flags(), ms->folders.delim, f, sizeof f);
+		what = f;
+	}
 	if (acct_n > 1) {
-		StrPrintF(l, "%s (%lu of %lu), " FOLDER_NAME, ms->acct.address,
-			(unsigned long)acct_idx + 1, (unsigned long)acct_n);
+		StrPrintF(l, "%s (%lu of %lu), %s", ms->acct.address,
+			(unsigned long)acct_idx + 1, (unsigned long)acct_n, what);
 	} else {
-		StrPrintF(l, "%s, " FOLDER_NAME, ms->acct.address);
+		StrPrintF(l, "%s, %s", ms->acct.address, what);
 	}
 }
 
 static void
 list_head(void)
 {
-	char l[PM_IMAP_USER_MAX + 40], r[48];
+	char l[PM_IMAP_USER_MAX + 40 + PM_IMAP_BOX], r[48];
 
-	title_left(l);
+	title_left(l, NULL);
 	r[0] = 0;
 	if (status[0] != 0) {
 		StrNCopy(r, status, sizeof r - 1);
@@ -531,9 +668,9 @@ list_head(void)
 static void
 view_head(void)
 {
-	char l[PM_IMAP_USER_MAX + 40], r[64], a[16], b[16];
+	char l[PM_IMAP_USER_MAX + 40 + PM_IMAP_BOX], r[64], a[16], b[16];
 
-	title_left(l);
+	title_left(l, NULL);
 	if (status[0] != 0) {
 		StrNCopy(r, status, sizeof r - 1);
 		r[sizeof r - 1] = 0;
@@ -548,6 +685,8 @@ view_head(void)
 	draw_head(l, r);
 }
 
+static void labels_head(void);
+
 static void
 head_refresh(void)
 {
@@ -555,6 +694,8 @@ head_refresh(void)
 		list_head();
 	} else if (screen == SCR_VIEW) {
 		view_head();
+	} else if (screen == SCR_LABELS) {
+		labels_head();
 	}
 }
 
@@ -645,15 +786,11 @@ reload(void)
 
 	if (online) {
 		/* SELECT again for a fresh count. */
-		prog_what = "Select";
-		t0 = pm_plat_msec();
-		err = pm_imap_select(&ms->im, MAILBOX);
+		err = select_folder();
 		if (err != PM_OK) {
 			fail("Select", err);
 			return;
 		}
-		StrPrintF(s, ": %lu messages", ms->im.exists);
-		say_took("Select " MAILBOX, t0, s);
 		err = queue_send(0, &n);
 		if (err != PM_OK) {
 			fail("Changes", err);
@@ -672,7 +809,7 @@ reload(void)
 		return;
 	}
 	/* What's still queued stays out of the list (or read) whatever the server said. */
-	pm_queue_apply(&ms->queue, &ms->cache, MAILBOX);
+	pm_queue_apply(&ms->queue, &ms->cache, ms->folder);
 	exists = ms->im.exists;
 	nhdr = pm_cache_count(&ms->cache);
 	fmt_ms(a, pm_plat_msec() - t0);
@@ -1035,7 +1172,7 @@ mark_seen(void)
 	}
 	ms->curh.flags |= PM_IMAP_SEEN;
 	pm_cache_hdr_flags(&ms->cache, ms->curh.uid, ms->curh.flags);
-	err = pm_queue_add(&ms->queue, PM_Q_SEEN, MAILBOX,
+	err = pm_queue_add(&ms->queue, PM_Q_SEEN, ms->folder,
 		pm_cache_uidvalidity(&ms->cache), ms->curh.uid);
 	if (err != PM_OK) {
 		StrPrintF(s, "Mark read not kept: %s (%ld)", pm_err_text(err), (long)err);
@@ -1201,7 +1338,14 @@ remove_msg(int op, unsigned long uid)
 	int err, sent, waiting;
 
 	what = op == PM_Q_TRASH ? "Deleted" : "Archived";
-	err = pm_queue_add(&ms->queue, op, MAILBOX, pm_cache_uidvalidity(&ms->cache), uid);
+	/* Gmail has nothing to do for these; deleting forever is left out. */
+	if (folder_is(op == PM_Q_TRASH ? PM_BOX_TRASH : PM_BOX_ALL)) {
+		StrCopy(status, op == PM_Q_TRASH ? "Already in Trash" : "Already archived");
+		status_err = false;
+		head_refresh();
+		return false;
+	}
+	err = pm_queue_add(&ms->queue, op, ms->folder, pm_cache_uidvalidity(&ms->cache), uid);
 	if (err != PM_OK) {
 		StrPrintF(s, "%s uid %lu not queued: %s (%ld)", what, uid, pm_err_text(err),
 			(long)err);
@@ -1221,7 +1365,7 @@ remove_msg(int op, unsigned long uid)
 	if (online && queue_send(uid, &sent) != PM_OK && ms->im.err != PM_OK) {
 		session_close(false);
 	}
-	waiting = pm_queue_count(&ms->queue, MAILBOX);
+	waiting = pm_queue_count(&ms->queue, ms->folder);
 	StrPrintF(s, "%s uid %lu, %s, %ld waiting, %ld in the list", what, uid,
 		sent > 0 ? "sent" : "queued", (long)waiting, (long)nhdr);
 	say(s);
@@ -1279,6 +1423,144 @@ view_remove(int op)
 	ltop = 0;
 	list_select(sel);
 	back_to_list();
+}
+
+/* Label screen */
+
+static void
+labels_head(void)
+{
+	char l[PM_IMAP_USER_MAX + 40], r[48];
+
+	title_left(l, "Labels");
+	if (status[0] != 0) {
+		StrNCopy(r, status, sizeof r - 1);
+		r[sizeof r - 1] = 0;
+	} else {
+		StrPrintF(r, "%ld of %ld", (long)lsel + 1, (long)ms->folders.n);
+	}
+	draw_head(l, r);
+}
+
+/* A row: the open folder in bold with a bullet, and how many changes wait in each. */
+static void
+draw_label(int i)
+{
+	RectangleType r;
+	const pm_imap_box *b;
+	char name[PM_IMAP_BOX], w[24];
+	int n;
+	Coord y;
+
+	y = (Coord)(ROW_TOP + (i - lltop) * ROW_H);
+	erase(0, y, SCR_W, ROW_H);
+	b = &ms->folders.b[i];
+	pm_folders_show(b->name, b->flags, ms->folders.delim, name, sizeof name);
+	if (StrCompare(b->name, ms->folder) == 0) {
+		FntSetFont(boldFont);
+		WinDrawChar(0x95, COL_MARK, y);
+	} else {
+		FntSetFont(stdFont);
+	}
+	WinDrawTruncChars(name, (Int16)StrLen(name), COL_FROM, y, SCR_W - COL_FROM - 120);
+	n = pm_queue_count(&ms->queue, b->name);
+	if (n > 0) {
+		FntSetFont(stdFont);
+		StrPrintF(w, "%ld to send", (long)n);
+		draw_right(w, SCR_W - 120, y, 117);
+	}
+	if (i == lsel) {
+		r.topLeft.x = 0;
+		r.topLeft.y = y;
+		r.extent.x = SCR_W;
+		r.extent.y = ROW_H;
+		WinInvertRectangle(&r, 0);
+	}
+}
+
+static void
+draw_labels(void)
+{
+	int i;
+
+	labels_head();
+	erase(0, ROW_TOP, SCR_W, 160 - ROW_TOP);
+	for (i = lltop; i < ms->folders.n && i < lltop + ROWS; i ++) {
+		draw_label(i);
+	}
+}
+
+static void
+labels_move(int to)
+{
+	if (to >= ms->folders.n) {
+		to = ms->folders.n - 1;
+	}
+	if (to < 0) {
+		to = 0;
+	}
+	lsel = to;
+	if (lsel < lltop) {
+		lltop = lsel;
+	} else if (lsel >= lltop + ROWS) {
+		lltop = lsel - ROWS + 1;
+	}
+	draw_labels();
+}
+
+/* G on the list: the labels, with the open folder selected. */
+static void
+labels_show(void)
+{
+	int i;
+
+	screen = SCR_LABELS;
+	say_on_screen = false;
+	i = pm_folders_find(&ms->folders, ms->folder);
+	lltop = 0;
+	labels_move(i >= 0 ? i : 0);
+	applog("Showing labels");
+}
+
+/* R on the labels: LIST again (connecting if need be, which lists too). */
+static void
+labels_refresh(void)
+{
+	int err;
+
+	if (online) {
+		err = list_folders();
+		if (err != PM_OK) {
+			fail("Labels", err);
+		}
+	} else {
+		ensure_online();
+	}
+	if (screen == SCR_LABELS) {
+		labels_move(lsel);
+	}
+}
+
+/* Enter on the labels: that folder's cached list at once, then a sync. */
+static void
+labels_open(void)
+{
+	if (StrCompare(ms->folders.b[lsel].name, ms->folder) == 0) {
+		back_to_list();
+		return;
+	}
+	if (set_folder(ms->folders.b[lsel].name) != PM_OK) {
+		StrCopy(status, "Cache can't be opened");
+		status_err = true;
+		labels_head();
+		return;
+	}
+	/* Whatever the session has selected isn't this folder. */
+	ms->im.selected = 0;
+	status[0] = 0;
+	status_err = false;
+	back_to_list();
+	reload();
 }
 
 /* Reply, reply all and forward */
@@ -1490,6 +1772,9 @@ map_key(EventPtr e)
 	case '#':
 	case chrDelete:
 		return K_DELETE;
+	case 'g':
+	case 'G':
+		return K_LABELS;
 	default:
 		return K_NONE;
 	}
@@ -1546,6 +1831,25 @@ mail_key(EventPtr e)
 			list_remove(PM_Q_ARCHIVE);
 		} else if (k == K_DELETE) {
 			list_remove(PM_Q_TRASH);
+		} else if (k == K_LABELS) {
+			labels_show();
+		}
+		break;
+	case SCR_LABELS:
+		if (k == K_UP) {
+			labels_move(lsel - 1);
+		} else if (k == K_DOWN) {
+			labels_move(lsel + 1);
+		} else if (k == K_PGUP) {
+			labels_move(lsel - (ROWS - 1));
+		} else if (k == K_PGDN) {
+			labels_move(lsel + (ROWS - 1));
+		} else if (k == K_ENTER) {
+			labels_open();
+		} else if (k == K_RELOAD) {
+			labels_refresh();
+		} else if (k == K_BACK) {
+			back_to_list();
 		}
 		break;
 	case SCR_VIEW:
@@ -1632,6 +1936,9 @@ mail_draw(void)
 	case SCR_VIEW:
 		draw_view();
 		break;
+	case SCR_LABELS:
+		draw_labels();
+		break;
 	default:
 		break;
 	}
@@ -1674,11 +1981,17 @@ open_account(UInt16 idx)
 	say_heap("at start");
 	ready = true;
 
+	account_labels_name(ms->acct.address, name);
+	pm_folders_load(&ms->folders, ms->folder, name);
 	account_cache_name(ms->acct.address, name);
 	perr = pm_cache_open(&ms->cache, name, account_cache_budget(&ms->acct),
 		account_body_cap(&ms->acct));
 	if (perr == PM_OK) {
-		perr = pm_cache_folder(&ms->cache, MAILBOX);
+		perr = pm_cache_folder(&ms->cache, ms->folder);
+		if (perr != PM_OK && StrCompare(ms->folder, "INBOX") != 0) {
+			StrCopy(ms->folder, "INBOX");
+			perr = pm_cache_folder(&ms->cache, ms->folder);
+		}
 		if (perr != PM_OK) {
 			pm_cache_close(&ms->cache);
 		}
@@ -1690,9 +2003,9 @@ open_account(UInt16 idx)
 		return false;
 	}
 	cache_ok = true;
-	StrPrintF(s, "Cache %s: %ld headers, %ld bodies, uidvalidity %lu", name,
-		(long)pm_cache_count(&ms->cache), (long)pm_cache_body_count(&ms->cache),
-		pm_cache_uidvalidity(&ms->cache));
+	StrPrintF(s, "Cache %s: %s, %ld headers, %ld bodies, uidvalidity %lu", name,
+		ms->folder, (long)pm_cache_count(&ms->cache),
+		(long)pm_cache_body_count(&ms->cache), pm_cache_uidvalidity(&ms->cache));
 	say(s);
 	account_queue_name(ms->acct.address, name);
 	perr = pm_queue_open(&ms->queue, name);
@@ -1701,7 +2014,7 @@ open_account(UInt16 idx)
 		say(s);
 	} else if (ms->queue.n > 0) {
 		/* Already in the cache unless it was cleared since. */
-		pm_queue_apply(&ms->queue, &ms->cache, MAILBOX);
+		pm_queue_apply(&ms->queue, &ms->cache, ms->folder);
 		StrPrintF(s, "Queue: %ld changes waiting", (long)ms->queue.n);
 		say(s);
 	}

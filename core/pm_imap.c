@@ -1370,17 +1370,25 @@ fetch_items(pm_imap *im, unsigned long seq)
 	return PM_OK;
 }
 
+/* The LIST attributes that name a special mailbox, as PM_BOX_* bits. */
+static const char *const box_attr[] = {
+	"\\Trash", "\\All", "\\Sent", "\\Drafts", "\\Junk", "\\Flagged", "\\Important"
+};
+
 /*
- * "* LIST (attributes) delimiter name" while pm_imap_specials asks: the
- * first mailbox with \Trash and the first with \All are kept.
+ * "* LIST (attributes) delimiter name": the first mailbox with \Trash and
+ * the first with \All are kept, and with pm_imap_list each one into im->dst.
  */
 static int
 list_line(pm_imap *im)
 {
+	pm_imap_box *b;
 	char *dst;
-	int t, use;
+	unsigned i;
+	int t, flags, skip, k;
 
-	use = 0;
+	flags = 0;
+	skip = 0;
 	t = next(im);
 	if (t != T_LP) {
 		return t < 0 ? t : t == T_EOL ? PM_OK : skip_line(im);
@@ -1393,24 +1401,58 @@ list_line(pm_imap *im)
 		if (t == T_RP) {
 			break;
 		}
-		if (t == T_ATOM && pm_mime_ieq(im->tok, "\\Trash")) {
-			use = 1;
-		} else if (t == T_ATOM && pm_mime_ieq(im->tok, "\\All")) {
-			use = 2;
+		if (t != T_ATOM) {
+			continue;
+		}
+		if (pm_mime_ieq(im->tok, "\\Noselect") || pm_mime_ieq(im->tok, "\\NonExistent")) {
+			skip = 1;
+		}
+		for (i = 0; i < sizeof box_attr / sizeof box_attr[0]; i ++) {
+			if (pm_mime_ieq(im->tok, box_attr[i])) {
+				flags |= 1 << i;
+			}
 		}
 	}
 	t = next(im);   /* the delimiter */
 	if (t < 0 || t == T_EOL) {
 		return t < 0 ? t : PM_OK;
 	}
+	if (t == T_STR && im->toklen == 1) {
+		im->delim = im->tok[0];
+	}
 	t = next(im);
 	if (t < 0 || t == T_EOL) {
 		return t < 0 ? t : PM_OK;
 	}
-	if (use != 0 && (t == T_STR || t == T_ATOM) && im->toklen < PM_IMAP_BOX) {
-		dst = use == 1 ? im->trash : im->allmail;
+	if ((t != T_STR && t != T_ATOM) || im->toklen >= PM_IMAP_BOX || skip) {
+		return skip_line(im);
+	}
+	if (flags & (PM_BOX_TRASH | PM_BOX_ALL)) {
+		dst = (flags & PM_BOX_TRASH) ? im->trash : im->allmail;
 		if (dst[0] == 0) {
 			strcpy(dst, im->tok);
+		}
+	}
+	if (im->dst != NULL) {
+		b = (pm_imap_box *)im->dst;
+		k = (int)im->n;
+		if (im->n >= im->hi) {
+			/* Full: INBOX and the special ones push out the last of the others. */
+			k = -1;
+			if (flags != 0 || pm_mime_ieq(im->tok, "INBOX")) {
+				for (k = (int)im->hi - 1; k >= 0; k --) {
+					if (b[k].flags == 0 && !pm_mime_ieq(b[k].name, "INBOX")) {
+						break;
+					}
+				}
+			}
+			im->over ++;
+		} else {
+			im->n ++;
+		}
+		if (k >= 0) {
+			strcpy(b[k].name, im->tok);
+			b[k].flags = (unsigned char)flags;
 		}
 	}
 	return skip_line(im);
@@ -1772,7 +1814,7 @@ pm_imap_login(pm_imap *im, const char *user, const char *pass)
 int
 pm_imap_select(pm_imap *im, const char *mailbox)
 {
-	char q[64];
+	char q[2 * PM_IMAP_BOX + 4];
 	int err;
 
 	if (!pm_imap_quote(mailbox, q, sizeof q)) {
@@ -2084,9 +2126,46 @@ pm_imap_specials(pm_imap *im)
 		cmd_add(im, "LIST \"\" \"*\"");
 	}
 	im->mode = M_LIST;
+	im->dst = NULL;
 	err = command(im);
 	/* A refused LIST still leaves Gmail's names to try. */
 	if (err != PM_OK && err != PM_ERR_IMAP_NO && err != PM_ERR_IMAP_BAD) {
+		return err;
+	}
+	if (im->trash[0] == 0) {
+		strcpy(im->trash, "[Gmail]/Trash");
+	}
+	if (im->allmail[0] == 0) {
+		strcpy(im->allmail, "[Gmail]/All Mail");
+	}
+	im->specials = 1;
+	return PM_OK;
+}
+
+int
+pm_imap_list(pm_imap *im, pm_imap_box *b, int max, int *n, char *delim)
+{
+	int err;
+
+	*n = 0;
+	im->trash[0] = 0;
+	im->allmail[0] = 0;
+	im->delim = '/';
+	cmd_begin(im);
+	cmd_add(im, "LIST \"\" \"*\"");
+	if ((im->caps & PM_CAP_SPECIALUSE) && (im->caps & PM_CAP_LISTEXT)) {
+		cmd_add(im, " RETURN (SPECIAL-USE)");
+	}
+	im->mode = M_LIST;
+	im->dst = b;
+	im->n = 0;
+	im->hi = max > 0 ? (unsigned long)max : 0;
+	im->over = 0;
+	err = command(im);
+	im->dst = NULL;
+	*n = (int)im->n;
+	*delim = im->delim;
+	if (err != PM_OK) {
 		return err;
 	}
 	if (im->trash[0] == 0) {

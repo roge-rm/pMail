@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "pm_cache.h"
+#include "pm_folders.h"
 #include "pm_plat.h"
 #include "pm_imap.h"
 #include "pm_mime.h"
@@ -1616,6 +1617,301 @@ test_reply(void)
 		"Cc: c@x.com\n\nBody\n\n(cut off)\n");
 }
 
+/* Modified UTF-7 names to Latin-1. */
+static void
+test_utf7(void)
+{
+	char out[48];
+
+	pm_utf7_decode("Re&AOc-us", out, sizeof out);
+	CHECK_STR(out, "Re\xe7us");
+	pm_utf7_decode("A&-B", out, sizeof out);
+	CHECK_STR(out, "A&B");
+	/* Two in one run, one past Latin-1 (U+20AC), then plain again. */
+	pm_utf7_decode("x&AOkgrADp-y", out, sizeof out);
+	CHECK_STR(out, "x\xe9?\xe9y");
+	/* A surrogate pair is one '?'. */
+	pm_utf7_decode("&2D3eAA-!", out, sizeof out);
+	CHECK_STR(out, "?!");
+	/* Bad base64 and an unended run. */
+	pm_utf7_decode("a&*AOk-b&AOk", out, sizeof out);
+	CHECK_STR(out, "a?b\xe9");
+	pm_utf7_decode("Caf&AOk-", out, 4);
+	CHECK_STR(out, "Caf");
+	pm_folders_show("[Gmail]/Sent Mail", PM_BOX_SENT, '/', out, sizeof out);
+	CHECK_STR(out, "Sent Mail");
+	pm_folders_show("Work/Projects", 0, '/', out, sizeof out);
+	CHECK_STR(out, "Work/Projects");
+	pm_folders_show("inbox", 0, '/', out, sizeof out);
+	CHECK_STR(out, "Inbox");
+	pm_folders_show("[Google Mail]/Papierkorb", PM_BOX_TRASH, '/', out, sizeof out);
+	CHECK_STR(out, "Papierkorb");
+}
+
+/* LIST into the folder list, its order, and the list in its store. */
+static void
+test_list_folders(int chunk)
+{
+	pm_imap im;
+	pm_folders f, g;
+	pm_imap_box b[4];
+	char cur[PM_IMAP_BOX], d;
+	int n, i;
+
+	store_wipe();
+	if (fake_load(&fk, "list-labels.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_list(&im, f.b, PM_FOLDERS_MAX, &f.n, &f.delim) == PM_OK);
+		check_done(&fk, __LINE__);
+		/* Noselect and the long name left out. */
+		CHECK(f.n == 10 && f.delim == '/');
+		CHECK(im.specials && strcmp(im.trash, "[Gmail]/Trash") == 0
+			&& strcmp(im.allmail, "[Gmail]/All Mail") == 0);
+		pm_folders_order(&f);
+		{
+			static const char *const want[] = { "INBOX", "[Gmail]/Starred",
+				"[Gmail]/Sent Mail", "[Gmail]/Drafts", "[Gmail]/All Mail",
+				"[Gmail]/Spam", "[Gmail]/Trash", "[Gmail]/Important",
+				"Re&AOc-us", "Work/Projects" };
+
+			for (i = 0; i < 10; i ++) {
+				CHECK_STR(f.b[i].name, want[i]);
+			}
+		}
+		CHECK(f.b[1].flags == PM_BOX_FLAGGED && f.b[6].flags == PM_BOX_TRASH
+			&& f.b[9].flags == 0);
+		CHECK(pm_folders_find(&f, "Work/Projects") == 9 && pm_folders_find(&f, "Work") < 0);
+
+		/* Kept with the open folder; a store with nothing reads as INBOX. */
+		CHECK(pm_folders_load(&g, cur, "lab1") == PM_OK && g.n == 1);
+		CHECK_STR(cur, "INBOX");
+		CHECK(pm_folders_save_cur("Work/Projects", "lab1") == PM_OK);
+		CHECK(pm_folders_load(&g, cur, "lab1") == PM_OK && g.n == 1);
+		CHECK_STR(cur, "Work/Projects");
+		CHECK(pm_folders_save(&f, "lab1") == PM_OK);
+		memset(&g, 0x55, sizeof g);
+		CHECK(pm_folders_load(&g, cur, "lab1") == PM_OK && g.n == 10 && g.delim == '/');
+		CHECK_STR(cur, "Work/Projects");
+		for (i = 0; i < 10; i ++) {
+			CHECK(strcmp(g.b[i].name, f.b[i].name) == 0 && g.b[i].flags == f.b[i].flags);
+		}
+	}
+
+	/* Room for four: Trash takes Gamma's place, Delta is left out. */
+	if (fake_load(&fk, "list-plain.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_list(&im, b, 4, &n, &d) == PM_OK);
+		CHECK(n == 4 && d == '.');
+		CHECK_STR(b[0].name, "Alpha");
+		CHECK_STR(b[1].name, "Beta");
+		CHECK_STR(b[2].name, "Deleted");
+		CHECK_STR(b[3].name, "INBOX");
+		CHECK(b[2].flags == PM_BOX_TRASH);
+		CHECK_STR(im.allmail, "[Gmail]/All Mail");
+		CHECK_STR(im.trash, "Deleted");
+		CHECK(pm_imap_list(&im, b, 4, &n, &d) == PM_ERR_IMAP_NO);
+		check_done(&fk, __LINE__);
+	}
+
+	/* No INBOX in the answer: it's added first. */
+	f.n = 2;
+	strcpy(f.b[0].name, "Zed");
+	f.b[0].flags = 0;
+	strcpy(f.b[1].name, "Bin");
+	f.b[1].flags = PM_BOX_TRASH;
+	pm_folders_order(&f);
+	CHECK(f.n == 3);
+	CHECK_STR(f.b[0].name, "INBOX");
+	CHECK_STR(f.b[1].name, "Bin");
+	CHECK_STR(f.b[2].name, "Zed");
+}
+
+/* Headers uid0 down, n of them, into the current folder. */
+static void
+fill_folder(pm_cache *c, unsigned long uid0, int n)
+{
+	pm_imap_hdr h[20];
+	int i;
+
+	for (i = 0; i < n; i ++) {
+		mk_hdr(&h[i], uid0 - (unsigned long)i, 0);
+	}
+	CHECK(pm_cache_check_validity(c, 7) == 1);
+	CHECK(pm_cache_hdr_add(c, h, n) == PM_OK);
+}
+
+/* Folders share the budget: the one opened longest ago gives way first. A full table drops one. */
+static void
+test_cache_folders(void)
+{
+	pm_cache c;
+	pm_imap_hdr g;
+	unsigned long used, budget, base;
+	char name[16];
+	int i;
+
+	store_wipe();
+	CHECK(pm_cache_open(&c, "t8", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	fill_folder(&c, 100, 10);
+	CHECK(put_body(&c, 100, 2000, 0) == PM_OK);
+	CHECK(pm_cache_folder(&c, "Work") == PM_OK);
+	CHECK(pm_cache_count(&c) == 0 && pm_cache_highuid(&c) == 0);
+	fill_folder(&c, 50, 10);
+	CHECK(put_body(&c, 50, 2000, 0) == PM_OK);
+	CHECK(pm_cache_folder(&c, "Re&AOc-us") == PM_OK);
+	fill_folder(&c, 20, 5);
+	pm_cache_close(&c);
+
+	/* Each folder reads back its own. */
+	CHECK(pm_cache_open(&c, "t8", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	CHECK(pm_cache_count(&c) == 10 && pm_cache_has_body(&c, 100));
+	CHECK(pm_cache_hdr(&c, 0, &g) == PM_OK && g.uid == 100);
+	CHECK(pm_cache_folder(&c, "Work") == PM_OK);
+	CHECK(pm_cache_count(&c) == 10 && pm_cache_has_body(&c, 50) && !pm_cache_has_body(&c, 100));
+	CHECK(pm_cache_hdr(&c, 9, &g) == PM_OK && g.uid == 41);
+	CHECK(pm_cache_folder(&c, "Re&AOc-us") == PM_OK && pm_cache_count(&c) == 5);
+	CHECK(c.meta.nfolders == 3);
+
+	/* Opened in the order INBOX, Work, Re&AOc-us: a smaller budget empties INBOX first. */
+	pm_cache_usage(&c, &used, &budget);
+	CHECK(pm_cache_set_budget(&c, used - 1500) == PM_OK);
+	pm_cache_usage(&c, &used, &budget);
+	CHECK(used <= budget);
+	CHECK(pm_cache_count(&c) == 5);
+	CHECK(pm_cache_folder(&c, "Work") == PM_OK);
+	CHECK(pm_cache_count(&c) == 10 && pm_cache_has_body(&c, 50));
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	CHECK(!pm_cache_has_body(&c, 100) && pm_cache_count(&c) == 10);
+
+	/* Now INBOX is newest and Re&AOc-us oldest: it goes, all of it, before Work. */
+	pm_cache_usage(&c, &used, &budget);
+	CHECK(pm_cache_set_budget(&c, used - 2000) == PM_OK);
+	CHECK(pm_cache_count(&c) == 10);
+	CHECK(pm_cache_folder(&c, "Re&AOc-us") == PM_OK);
+	CHECK(pm_cache_count(&c) == 0 && pm_cache_highuid(&c) == 0);
+	CHECK(pm_cache_folder(&c, "Work") == PM_OK);
+	CHECK(pm_cache_count(&c) > 0 && !pm_cache_has_body(&c, 50));
+	pm_cache_usage(&c, &used, &budget);
+	CHECK(used <= budget);
+
+	/* New headers in the current folder take room from the others. */
+	CHECK(pm_cache_set_budget(&c, PM_CACHE_BUDGET) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	pm_cache_usage(&c, &used, &budget);
+	CHECK(pm_cache_set_budget(&c, used + 300) == PM_OK);
+	{
+		pm_imap_hdr h[10];
+
+		for (i = 0; i < 10; i ++) {
+			mk_hdr(&h[i], 200 - (unsigned long)i, 0);
+		}
+		CHECK(pm_cache_hdr_add(&c, h, 10) == PM_OK);
+	}
+	CHECK(pm_cache_count(&c) == 20);
+	pm_cache_usage(&c, &used, &budget);
+	CHECK(used <= budget);
+	CHECK(pm_cache_folder(&c, "Work") == PM_OK && pm_cache_count(&c) < 10);
+
+	/* A full table: the one opened longest ago (Re&AOc-us) is dropped. */
+	CHECK(pm_cache_set_budget(&c, PM_CACHE_BUDGET) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	pm_cache_usage(&c, &base, &budget);
+	for (i = 0; i < PM_CACHE_FOLDERS - 3; i ++) {
+		sprintf(name, "L%d", i);
+		CHECK(pm_cache_folder(&c, name) == PM_OK);
+	}
+	CHECK(c.meta.nfolders == PM_CACHE_FOLDERS);
+	CHECK(pm_cache_folder(&c, "Last") == PM_OK && c.meta.nfolders == PM_CACHE_FOLDERS);
+	for (i = 0; i < (int)c.meta.nfolders; i ++) {
+		CHECK(strcmp(c.meta.name[i], "Re&AOc-us") != 0);
+	}
+	fill_folder(&c, 10, 3);
+	/* Work is next: its headers go with it, and the bytes come back. */
+	CHECK(pm_cache_folder(&c, "Again") == PM_OK && c.meta.nfolders == PM_CACHE_FOLDERS);
+	for (i = 0; i < (int)c.meta.nfolders; i ++) {
+		CHECK(strcmp(c.meta.name[i], "Work") != 0);
+	}
+	CHECK(pm_cache_folder(&c, "Last") == PM_OK && pm_cache_count(&c) == 3);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK && pm_cache_count(&c) == 20);
+	pm_cache_close(&c);
+	CHECK(pm_cache_open(&c, "t8", PM_CACHE_BUDGET, 4096) == PM_OK);
+	pm_cache_usage(&c, &used, &budget);
+	CHECK(c.meta.nfolders == PM_CACHE_FOLDERS);
+	pm_cache_close(&c);
+	(void)base;
+}
+
+/* The queue across folders: each sent from its own, an old pMQ1 store still read. */
+static void
+test_queue_folders(int chunk)
+{
+	pm_queue q, q2;
+	pm_imap im;
+	pm_folders f;
+	unsigned char raw[6 + 2 * 34];
+	long h;
+	int sent;
+
+	store_wipe();
+	CHECK(pm_queue_open(&q, "q3") == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_ARCHIVE, "Re&AOc-us", 11, 5) == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_ARCHIVE, "Work/Projects", 13, 2) == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_ARCHIVE, "[Gmail]/All Mail", 12, 301) == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_SEEN, "Re&AOc-us", 11, 6) == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_TRASH, "[Gmail]/All Mail", 12, 300) == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_SEEN, "Old", 1, 9) == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_SEEN, "A folder name of forty-seven bytes, the longest",
+		1, 9) == PM_OK);
+	CHECK(pm_queue_open(&q2, "q3") == PM_OK && q2.n == 7);
+	CHECK_STR(q2.e[6].folder, "A folder name of forty-seven bytes, the longest");
+	q.n --;
+	if (fake_load(&fk, "queue-folders.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_list(&im, f.b, PM_FOLDERS_MAX, &f.n, &f.delim) == PM_OK);
+		CHECK(pm_queue_send_others(&q, &im, "Work/Projects", &sent) == PM_OK);
+		CHECK(sent == 3 && q.n == 2);
+		CHECK_STR(q.e[0].folder, "Work/Projects");
+		CHECK_STR(q.e[1].folder, "Old");
+		CHECK(q.e[1].tries == 1);
+		CHECK(pm_imap_select(&im, "Work/Projects") == PM_OK);
+		CHECK(pm_queue_send(&q, &im, "Work/Projects", 0, &sent) == PM_OK);
+		CHECK(sent == 1 && q.n == 1 && q.e[0].uid == 9);
+		check_done(&fk, __LINE__);
+		CHECK(pm_queue_open(&q2, "q3") == PM_OK && q2.n == 1 && q2.e[0].tries == 1);
+	}
+
+	/* A queue written before 6b, with 24-byte folder names. */
+	memset(raw, 0, sizeof raw);
+	memcpy(raw, "pMQ1", 4);
+	raw[5] = 2;
+	raw[6 + 3] = 104;
+	raw[6 + 7] = 7;
+	raw[6 + 8] = PM_Q_TRASH;
+	strcpy((char *)raw + 6 + 10, "INBOX");
+	raw[40 + 3] = 105;
+	raw[40 + 7] = 7;
+	raw[40 + 8] = PM_Q_SEEN;
+	raw[40 + 9] = 2;
+	strcpy((char *)raw + 40 + 10, "Twenty-three bytes long");
+	h = pm_plat_store_open("q4");
+	CHECK(h >= 0 && pm_plat_store_put(h, 0, raw, sizeof raw, NULL, 0) == PM_OK);
+	pm_plat_store_close(h);
+	CHECK(pm_queue_open(&q, "q4") == PM_OK && q.n == 2);
+	CHECK(q.e[0].uid == 104 && q.e[0].uidvalidity == 7 && q.e[0].op == PM_Q_TRASH);
+	CHECK_STR(q.e[0].folder, "INBOX");
+	CHECK(q.e[1].uid == 105 && q.e[1].tries == 2);
+	CHECK_STR(q.e[1].folder, "Twenty-three bytes long");
+	/* Written back as pMQ2. */
+	CHECK(pm_queue_add(&q, PM_Q_SEEN, "Work/Projects", 13, 1) == PM_OK);
+	CHECK(pm_queue_open(&q2, "q4") == PM_OK && q2.n == 3);
+	CHECK_STR(q2.e[1].folder, "Twenty-three bytes long");
+}
+
 int
 main(void)
 {
@@ -1629,7 +1925,9 @@ main(void)
 	test_mime_html();
 	test_hdrscan();
 	test_quote();
+	test_utf7();
 	for (chunk = 0; chunk <= 7; chunk += 7) {
+		test_list_folders(chunk);
 		test_gmail_list(chunk);
 		test_logins(chunk);
 		test_list_flags(chunk);
@@ -1644,11 +1942,13 @@ main(void)
 	test_cache_cap_body();
 	test_cache_budget();
 	test_cache_env();
+	test_cache_folders();
 	test_reply();
 	for (chunk = 0; chunk <= 7; chunk += 7) {
 		test_cache_sync(chunk);
 		test_move(chunk);
 		test_queue(chunk);
+		test_queue_folders(chunk);
 	}
 	printf("sizes: pm_cache %u, pm_queue %u, ", (unsigned)sizeof(pm_cache),
 		(unsigned)sizeof(pm_queue));

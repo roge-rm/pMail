@@ -1,0 +1,18 @@
+# LIST of everything with SPECIAL-USE, as Gmail answers it: labels, a nested one,
+# a non-ASCII name in modified UTF-7, \Noselect parents and a name too long to keep.
+S: * OK [CAPABILITY IMAP4rev1 UIDPLUS MOVE LIST-EXTENDED SPECIAL-USE] ready
+C: a1 LIST "" "*" RETURN (SPECIAL-USE)
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * LIST (\HasNoChildren) "/" "Re&AOc-us"
+S: * LIST (\HasChildren \Noselect) "/" "Work"
+S: * LIST (\HasNoChildren) "/" "Work/Projects"
+S: * LIST (\HasNoChildren) "/" "A label name that is far too long to be kept by pMail"
+S: * LIST (\HasChildren \Noselect) "/" "[Gmail]"
+S: * LIST (\All \HasNoChildren) "/" "[Gmail]/All Mail"
+S: * LIST (\Drafts \HasNoChildren) "/" "[Gmail]/Drafts"
+S: * LIST (\HasNoChildren \Important) "/" "[Gmail]/Important"
+S: * LIST (\HasNoChildren \Sent) "/" "[Gmail]/Sent Mail"
+S: * LIST (\HasNoChildren \Junk) "/" "[Gmail]/Spam"
+S: * LIST (\Flagged \HasNoChildren) "/" "[Gmail]/Starred"
+S: * LIST (\HasNoChildren \Trash) "/" "[Gmail]/Trash"
+S: a1 OK Success

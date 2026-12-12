@@ -1,0 +1,34 @@
+# The queue with entries in three folders while Work/Projects is open: Re&AOc-us
+# and All Mail are selected and sent first, then Work/Projects. Archive in All Mail
+# is dropped unsent; a folder that's gone counts a refusal.
+S: * OK [CAPABILITY IMAP4rev1 UIDPLUS MOVE LIST-EXTENDED SPECIAL-USE] ready
+C: a1 LIST "" "*" RETURN (SPECIAL-USE)
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * LIST (\All \HasNoChildren) "/" "[Gmail]/All Mail"
+S: * LIST (\HasNoChildren \Trash) "/" "[Gmail]/Trash"
+S: a1 OK Success
+C: a2 SELECT "Re&AOc-us"
+S: * 2 EXISTS
+S: * OK [UIDVALIDITY 11] UIDs valid.
+S: a2 OK [READ-WRITE] selected.
+C: a3 UID MOVE 5 "[Gmail]/All Mail"
+S: * 1 EXPUNGE
+S: a3 OK Done
+C: a4 UID STORE 6 +FLAGS.SILENT (\Seen)
+S: a4 OK Success
+C: a5 SELECT "[Gmail]/All Mail"
+S: * 40 EXISTS
+S: * OK [UIDVALIDITY 12] UIDs valid.
+S: a5 OK [READ-WRITE] selected.
+C: a6 UID MOVE 300 "[Gmail]/Trash"
+S: * 3 EXPUNGE
+S: a6 OK Done
+C: a7 SELECT "Old"
+S: a7 NO [NONEXISTENT] Unknown Mailbox: Old (Failure)
+C: a8 SELECT "Work/Projects"
+S: * 3 EXISTS
+S: * OK [UIDVALIDITY 13] UIDs valid.
+S: a8 OK [READ-WRITE] selected.
+C: a9 UID MOVE 2 "[Gmail]/All Mail"
+S: * 1 EXPUNGE
+S: a9 OK Done

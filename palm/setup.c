@@ -388,9 +388,7 @@ cache_resize(const pm_account *a)
 		return;
 	}
 	if (pm_cache_open(c, name, account_cache_budget(a), account_body_cap(a)) == PM_OK) {
-		if (pm_cache_folder(c, "INBOX") == PM_OK) {
-			pm_cache_set_budget(c, account_cache_budget(a));
-		}
+		pm_cache_set_budget(c, account_cache_budget(a));
 		pm_cache_close(c);
 	}
 	MemPtrFree(c);

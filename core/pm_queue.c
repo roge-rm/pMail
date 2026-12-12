@@ -5,10 +5,13 @@
 #include "pm_plat.h"
 
 /*
- * Record 0: "pMQ1", entry count (2 bytes), then each entry: uid 4,
+ * Record 0: "pMQ2", entry count (2 bytes), then each entry: uid 4,
  * uidvalidity 4, op 1, tries 1, folder (PM_CACHE_NAME, NUL padded).
+ * "pMQ1" had 24 bytes for the folder and still reads.
  */
-#define MAGIC     "pMQ1"
+#define MAGIC     "pMQ2"
+#define MAGIC1    "pMQ1"
+#define NAME1     24
 #define HEAD      6
 #define ENT       (10 + PM_CACHE_NAME)
 #define REC_MAX   (HEAD + PM_QUEUE_MAX * ENT)
@@ -35,7 +38,7 @@ int
 pm_queue_open(pm_queue *q, const char *store)
 {
 	pm_queue_ent *e;
-	unsigned long len;
+	unsigned long len, ent, name;
 	long h;
 	int i, n;
 
@@ -49,26 +52,29 @@ pm_queue_open(pm_queue *q, const char *store)
 		return (int)h;
 	}
 	if (pm_plat_store_get(h, 0, b, sizeof b, &len) != PM_OK || len < HEAD
-		|| len > sizeof b || memcmp(b, MAGIC, 4) != 0)
+		|| len > sizeof b
+		|| (memcmp(b, MAGIC, 4) != 0 && memcmp(b, MAGIC1, 4) != 0))
 	{
 		pm_plat_store_close(h);
 		return PM_OK;
 	}
 	pm_plat_store_close(h);
+	name = memcmp(b, MAGIC, 4) == 0 ? PM_CACHE_NAME : NAME1;
+	ent = 10 + name;
 	n = (b[4] << 8) | b[5];
-	if (n > PM_QUEUE_MAX || len != HEAD + (unsigned long)n * ENT) {
+	if (n > PM_QUEUE_MAX || len != HEAD + (unsigned long)n * ent) {
 		return PM_OK;
 	}
 	for (i = 0; i < n; i ++) {
-		const unsigned char *p = b + HEAD + i * ENT;
+		const unsigned char *p = b + HEAD + (unsigned long)i * ent;
 
 		e = &q->e[q->n];
 		e->uid = get32(p);
 		e->uidvalidity = get32(p + 4);
 		e->op = p[8];
 		e->tries = p[9];
-		memcpy(e->folder, p + 10, PM_CACHE_NAME);
-		e->folder[PM_CACHE_NAME - 1] = 0;
+		memcpy(e->folder, p + 10, name);
+		e->folder[name - 1] = 0;
 		if (e->op >= PM_Q_SEEN && e->op <= PM_Q_ARCHIVE && e->uid != 0) {
 			q->n ++;
 		}
@@ -207,6 +213,29 @@ still_there(pm_imap *im, unsigned long uid)
 	return n > 0 || over > 0;
 }
 
+/*
+ * The folder can't be selected (gone or renamed): each of its entries
+ * counts a refusal, and goes after PM_QUEUE_TRIES.
+ */
+static int
+refuse(pm_queue *q, const char *folder)
+{
+	int i;
+
+	i = 0;
+	while (i < q->n) {
+		if (strcmp(q->e[i].folder, folder) == 0
+			&& ++ q->e[i].tries >= PM_QUEUE_TRIES)
+		{
+			memmove(&q->e[i], &q->e[i + 1], sizeof q->e[0] * (unsigned long)(q->n - i - 1));
+			q->n --;
+		} else {
+			i ++;
+		}
+	}
+	return save(q);
+}
+
 int
 pm_queue_send(pm_queue *q, pm_imap *im, const char *folder,
 	unsigned long uid, int *sent)
@@ -225,7 +254,16 @@ pm_queue_send(pm_queue *q, pm_imap *im, const char *folder,
 			continue;
 		}
 		drop = 1;
-		if (e->uidvalidity == im->uidvalidity) {
+		if (e->op != PM_Q_SEEN) {
+			err = pm_imap_specials(im);
+			if (err != PM_OK) {
+				break;
+			}
+		}
+		/* Nothing to do for archive in All Mail or delete in Trash. */
+		if (e->uidvalidity == im->uidvalidity && (e->op == PM_Q_SEEN
+			|| strcmp(folder, e->op == PM_Q_TRASH ? im->trash : im->allmail) != 0))
+		{
 			if (e->op == PM_Q_SEEN) {
 				err = pm_imap_seen(im, e->uid);
 			} else if (e->op == PM_Q_TRASH) {
@@ -267,4 +305,40 @@ pm_queue_send(pm_queue *q, pm_imap *im, const char *folder,
 		}
 	}
 	return err;
+}
+
+int
+pm_queue_send_others(pm_queue *q, pm_imap *im, const char *skip, int *sent)
+{
+	char folder[PM_CACHE_NAME];
+	int i, j, n, err, dup;
+
+	*sent = 0;
+	i = 0;
+	while (i < q->n) {
+		dup = strcmp(q->e[i].folder, skip) == 0;
+		for (j = 0; j < i && !dup; j ++) {
+			dup = strcmp(q->e[j].folder, q->e[i].folder) == 0;
+		}
+		if (dup) {
+			i ++;
+			continue;
+		}
+		strcpy(folder, q->e[i].folder);
+		err = pm_imap_select(im, folder);
+		if (err == PM_OK) {
+			err = pm_queue_send(q, im, folder, 0, &n);
+			*sent += n;
+		} else if (err == PM_ERR_NOMAILBOX || err == PM_ERR_PARAM) {
+			err = refuse(q, folder);
+		}
+		if (err != PM_OK) {
+			return err;
+		}
+		/* Past what's left of this folder; later ones of it are dups now. */
+		while (i < q->n && strcmp(q->e[i].folder, folder) == 0) {
+			i ++;
+		}
+	}
+	return PM_OK;
 }
