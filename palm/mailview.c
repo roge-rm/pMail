@@ -907,6 +907,17 @@ cache_body(void)
 		StrPrintF(s, "Cache write: %s (%ld)", pm_err_text(err), (long)err);
 		say(s);
 	}
+	/* Making room can drop the oldest headers. */
+	nhdr = pm_cache_count(&ms->cache);
+	if (sel >= nhdr) {
+		sel = nhdr > 0 ? nhdr - 1 : 0;
+	}
+	if (cur >= nhdr) {
+		cur = nhdr > 0 ? nhdr - 1 : 0;
+	}
+	if (ltop > sel) {
+		ltop = sel;
+	}
 }
 
 /* Shows the list again, at the row last on screen. */
@@ -1029,6 +1040,8 @@ open_msg(int i)
 			back_to_list();
 			return;
 		}
+	} else {
+		ms->body.uid = ms->curh.uid;   /* cached under its uid: attachments, empty complete body */
 	}
 	wrap();
 	cache_body();
@@ -1352,6 +1365,9 @@ open_account(UInt16 idx)
 		account_body_cap(&ms->acct));
 	if (perr == PM_OK) {
 		perr = pm_cache_folder(&ms->cache, MAILBOX);
+		if (perr != PM_OK) {
+			pm_cache_close(&ms->cache);
+		}
 	}
 	if (perr != PM_OK) {
 		StrPrintF(s, "Cache: %s (%ld)", pm_err_text(perr), (long)perr);

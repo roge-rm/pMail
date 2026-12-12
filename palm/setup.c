@@ -52,7 +52,7 @@ typedef struct {
 	Boolean first_run;  /* no accounts yet: finishing starts mail */
 	Boolean editing;    /* an existing account, index idx */
 	Boolean changed;
-	UInt16 idx, n, sel, shown;
+	UInt16 idx, n, sel, shown, top;   /* top: first account row drawn */
 	UInt32 cache_used;
 	char head[48];      /* right side of the header row */
 	char msg[100], server[PM_IMAP_TEXT];
@@ -473,7 +473,12 @@ draw_list(void)
 		WinDrawChars("No accounts", 11, LABEL_X, ROW_TOP);
 		return;
 	}
-	for (i = 0; i < st->n && i < 12; i ++) {
+	if (st->sel < st->top) {
+		st->top = st->sel;
+	} else if (st->sel >= st->top + 12) {
+		st->top = st->sel - 11;
+	}
+	for (i = st->top; i < st->n && i < st->top + 12; i ++) {
 		if (account_load(i, &a) != errNone) {
 			StrCopy(s, "(can't be read)");
 		} else {
@@ -481,10 +486,10 @@ draw_list(void)
 				a.via == PM_VIA_DIRECT ? "TLS on the device" : "Pollen");
 		}
 		account_wipe(&a);
-		WinDrawTruncChars(s, (Int16)StrLen(s), LABEL_X, row_y(i), SCR_W - 2 * LABEL_X);
+		WinDrawTruncChars(s, (Int16)StrLen(s), LABEL_X, row_y(i - st->top), SCR_W - 2 * LABEL_X);
 		if (i == st->sel) {
 			r.topLeft.x = 0;
-			r.topLeft.y = row_y(i);
+			r.topLeft.y = row_y(i - st->top);
 			r.extent.x = SCR_W;
 			r.extent.y = ROW_H;
 			WinInvertRectangle(&r, 0);
@@ -1079,6 +1084,7 @@ setup_settings(void)
 	st->shown = shown;
 	st->n = account_count();
 	st->sel = shown < st->n ? shown : 0;
+	st->top = 0;
 	goto_page(P_LIST);
 }
 

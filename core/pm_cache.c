@@ -198,6 +198,44 @@ fresh(pm_cache *c)
 	return commit(c);
 }
 
+/* The meta record as read back: counts and names inside their arrays. */
+static int
+meta_ok(const pm_cache_meta *m)
+{
+	unsigned long i;
+
+	if (memcmp(m->magic, MAGIC, 4) != 0 || m->ver != VERSION
+		|| m->nfolders > PM_CACHE_FOLDERS)
+	{
+		return 0;
+	}
+	for (i = 0; i < m->nfolders; i ++) {
+		if (m->name[i][PM_CACHE_NAME - 1] != 0) {
+			return 0;
+		}
+	}
+	return 1;
+}
+
+/* A directory as read back: counts inside their arrays. */
+static int
+dir_ok(const pm_cache_dir *d)
+{
+	return d->ver == DIR_VERSION && d->nh <= PM_CACHE_HDRS
+		&& d->nb <= PM_CACHE_BODIES;
+}
+
+/* A decoder state as read back: lengths and indexes inside their buffers. */
+static int
+dec_ok(const pm_textdec *d)
+{
+	return d->cs.need >= 0 && d->cs.need <= 4 && d->cs.nsaved >= 0
+		&& d->cs.nsaved <= 4 && d->te.n >= 0 && d->te.n <= 4
+		&& d->te.hex >= 0 && d->te.hex < 16
+		&& d->html.tlen >= 0 && d->html.tlen < (int)sizeof d->html.tag
+		&& d->html.elen >= 0 && d->html.elen < (int)sizeof d->html.ent;
+}
+
 int
 pm_cache_open(pm_cache *c, const char *store, unsigned long budget,
 	unsigned long body_cap)
@@ -217,8 +255,7 @@ pm_cache_open(pm_cache *c, const char *store, unsigned long budget,
 	c->store = h;
 	if (pm_plat_store_count(h) > 0
 		&& pm_plat_store_get(h, 0, &c->meta, sizeof c->meta, &len) == PM_OK
-		&& len == sizeof c->meta && memcmp(c->meta.magic, MAGIC, 4) == 0
-		&& c->meta.ver == VERSION)
+		&& len == sizeof c->meta && meta_ok(&c->meta))
 	{
 		return PM_OK;
 	}
@@ -363,7 +400,7 @@ pm_cache_folder(pm_cache *c, const char *name)
 		if (strcmp(c->meta.name[i], name) == 0) {
 			if (pm_plat_store_get(c->store, c->meta.dir[i], &c->dir,
 				sizeof c->dir, &len) != PM_OK || len != sizeof c->dir
-				|| c->dir.ver != DIR_VERSION)
+				|| !dir_ok(&c->dir))
 			{
 				/* Not readable: the cache is only a copy, start again. */
 				err = fresh(c);
@@ -555,6 +592,8 @@ pm_cache_hdr_flags(pm_cache *c, unsigned long uid, unsigned char flags)
 	return PM_ERR_NOENT;
 }
 
+static int body_find(const pm_cache *c, unsigned long uid);
+
 static int
 hdrs_add(pm_cache *c, const pm_imap_hdr *h, int n)
 {
@@ -569,6 +608,15 @@ hdrs_add(pm_cache *c, const pm_imap_hdr *h, int n)
 		}
 		len = hdr_pack(&h[i], b);
 		if (c->dir.nh >= PM_CACHE_HDRS) {
+			int bi;
+
+			bi = body_find(c, c->dir.hdr[c->dir.nh - 1].uid);
+			if (bi >= 0) {
+				err = drop_body(c, bi);
+				if (err != PM_OK) {
+					return err;
+				}
+			}
 			err = drop_hdr(c, (int)c->dir.nh - 1);
 			if (err != PM_OK) {
 				return err;
@@ -881,7 +929,7 @@ pm_cache_body_get(pm_cache *c, unsigned long uid, pm_imap_msg *m,
 	na = p[3];
 	tlen = get32(p + 20);
 	dlen = ((unsigned long)p[40] << 8) | p[41];
-	if (p[0] != 1 || na > PM_IMAP_PARTS || get32(p + 8) != uid
+	if (p[0] != 1 || na > PM_IMAP_PARTS || dlen > total || get32(p + 8) != uid
 		|| BODY_FIXED + dlen + (unsigned long)na * ATT_BYTES + tlen != total)
 	{
 		return PM_ERR_CORRUPT;
@@ -901,6 +949,9 @@ pm_cache_body_get(pm_cache *c, unsigned long uid, pm_imap_msg *m,
 	get_str(b->section, p + 24, 16);
 	if ((flags & BF_RESUME) && dlen == sizeof b->dec) {
 		memcpy(&b->dec, p + BODY_FIXED, sizeof b->dec);
+		if (!dec_ok(&b->dec)) {
+			return PM_ERR_CORRUPT;
+		}
 	} else {
 		pm_textdec_init(&b->dec, p[4], p[5], p[6]);
 		if (b->more) {

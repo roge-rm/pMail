@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "pm_cache.h"
+#include "pm_plat.h"
 #include "pm_imap.h"
 #include "pm_mime.h"
 
@@ -918,6 +919,76 @@ test_cache_headers(void)
 	pm_cache_close(&c);
 }
 
+/* A directory record with counts past its arrays is cleared, not trusted. */
+static void
+test_cache_corrupt(void)
+{
+	pm_cache c;
+	pm_cache_meta meta;
+	static pm_cache_dir dir;
+	pm_imap_hdr h[3];
+	unsigned long len;
+	long st;
+	int i;
+
+	store_wipe();
+	CHECK(pm_cache_open(&c, "t4", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	for (i = 0; i < 3; i ++) {
+		mk_hdr(&h[i], 30UL - (unsigned long)i, 0);
+	}
+	CHECK(pm_cache_hdr_add(&c, h, 3) == PM_OK);
+	pm_cache_close(&c);
+
+	st = pm_plat_store_open("t4");
+	CHECK(st >= 0);
+	CHECK(pm_plat_store_get(st, 0, &meta, sizeof meta, &len) == PM_OK);
+	CHECK(pm_plat_store_get(st, meta.dir[0], &dir, sizeof dir, &len) == PM_OK);
+	dir.nh = 5000;
+	CHECK(pm_plat_store_put(st, meta.dir[0], &dir, sizeof dir, NULL, 0) == PM_OK);
+	pm_plat_store_close(st);
+
+	CHECK(pm_cache_open(&c, "t4", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	CHECK(pm_cache_count(&c) == 0 && pm_cache_body_count(&c) == 0);
+	pm_cache_close(&c);
+
+	/* The same for the meta record. */
+	st = pm_plat_store_open("t4");
+	CHECK(pm_plat_store_get(st, 0, &meta, sizeof meta, &len) == PM_OK);
+	meta.nfolders = 99;
+	CHECK(pm_plat_store_put(st, 0, &meta, sizeof meta, NULL, 0) == PM_OK);
+	pm_plat_store_close(st);
+	CHECK(pm_cache_open(&c, "t4", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	CHECK(pm_cache_count(&c) == 0);
+	pm_cache_close(&c);
+}
+
+/* Dropping the oldest header at the 200 cap drops its body too. */
+static void
+test_cache_cap_body(void)
+{
+	pm_cache c;
+	pm_imap_hdr h[1];
+	unsigned long u;
+
+	store_wipe();
+	CHECK(pm_cache_open(&c, "t5", 1000000UL, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	for (u = 1; u <= PM_CACHE_HDRS; u ++) {
+		mk_hdr(&h[0], u, 0);
+		CHECK(pm_cache_hdr_add(&c, h, 1) == PM_OK);
+	}
+	CHECK(put_body(&c, 1, 50, 0) == PM_OK && put_body(&c, 2, 50, 0) == PM_OK);
+	mk_hdr(&h[0], 201, 0);
+	CHECK(pm_cache_hdr_add(&c, h, 1) == PM_OK);
+	CHECK(pm_cache_count(&c) == PM_CACHE_HDRS);
+	CHECK(!pm_cache_has_body(&c, 1) && pm_cache_has_body(&c, 2));
+	CHECK(pm_cache_body_count(&c) == 1);
+	pm_cache_close(&c);
+}
+
 static void
 test_cache_bodies(void)
 {
@@ -1179,6 +1250,8 @@ main(void)
 	test_greeting_bye();
 	test_cache_headers();
 	test_cache_bodies();
+	test_cache_corrupt();
+	test_cache_cap_body();
 	test_cache_budget();
 	for (chunk = 0; chunk <= 7; chunk += 7) {
 		test_cache_sync(chunk);

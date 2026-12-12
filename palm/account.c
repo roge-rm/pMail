@@ -212,13 +212,11 @@ account_save(UInt16 index, const pm_account *a)
 			err = dmErrCantFind;
 		}
 	} else {
-		if (index < DmNumRecords(db)) {
-			/* Replace in place: drop the old record, insert the new one there. */
-			DmRemoveRecord(db, index);
-			n = index;
-		} else {
-			n = dmMaxRecordIndex;
-		}
+		Boolean replace;
+
+		/* Replacing: the new record goes in first, then the old one is removed. */
+		replace = index < DmNumRecords(db);
+		n = replace ? index : dmMaxRecordIndex;
 		h = DmNewRecord(db, &n, size);
 		if (h == NULL) {
 			err = DmGetLastErr();
@@ -229,6 +227,11 @@ account_save(UInt16 index, const pm_account *a)
 			err = DmWrite(MemHandleLock(h), 0, rec, size);
 			MemHandleUnlock(h);
 			DmReleaseRecord(db, n, true);
+			if (err != errNone) {
+				DmRemoveRecord(db, n);
+			} else if (replace) {
+				DmRemoveRecord(db, n + 1);
+			}
 		}
 		DmCloseDatabase(db);
 	}
