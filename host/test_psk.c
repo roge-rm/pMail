@@ -894,6 +894,8 @@ test_conn_paired(void)
 	{
 		static pm_psk_ticket tk;
 
+		/* Tickets were saved after now was read; a tick later they'd look future-dated. */
+		now = pm_plat_time();
 		conn_cfg(&cfg, "dana-1", key1, PM_FS_WEEKLY, last);
 		CHECK(pm_pair_take(&cfg.pair, &tk, now) == 1);
 		CHECK(pm_pair_take(&cfg.pair, &tk, now) == 1);

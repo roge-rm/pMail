@@ -1,0 +1,17 @@
+# SPECIAL-USE with \Archive but no \Trash: a plain LIST finds the Trash folder by name.
+S: * OK [CAPABILITY IMAP4rev1 UIDPLUS MOVE LIST-EXTENDED SPECIAL-USE] ready
+C: a1 SELECT "INBOX"
+S: * 5 EXISTS
+S: * OK [UIDVALIDITY 9] UIDs valid.
+S: a1 OK [READ-WRITE] INBOX selected.
+C: a2 LIST (SPECIAL-USE) "" "*"
+S: * LIST (\HasNoChildren \Archive) "/" "Archive"
+S: a2 OK List completed
+C: a3 LIST "" "*"
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * LIST (\HasNoChildren \Archive) "/" "Archive"
+S: * LIST (\HasNoChildren) "/" "TRASH"
+S: a3 OK List completed
+C: a4 UID MOVE 30 "TRASH"
+S: * 5 EXPUNGE
+S: a4 OK Move completed

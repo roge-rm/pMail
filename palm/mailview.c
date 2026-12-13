@@ -13,7 +13,8 @@
  * rest of a cut-off body, N and P the next (older) and previous message,
  * R replies, L replies to all, F forwards (compose.c), Escape or Backspace
  * goes back to the list. On both, E archives and # (or Delete) deletes,
- * as in Gmail; the view then shows the next message. Escape
+ * as in Gmail; the view then shows the next message. A server with no
+ * archive folder has no archive, and one with no Trash deletes for good. Escape
  * while a fetch is running stops it (and drops the connection; the next
  * action reconnects).
  *
@@ -42,6 +43,7 @@
 #include "pm_sess.h"
 
 #define TIMEOUT_MS   30000UL
+#define EXIT_MS      2000UL    /* each LOGOUT read or write when leaving */
 #ifndef PM_NO_DIRECT_TLS
 #define TLS_BUFSIZE  PM_TLS_BUFSIZE   /* mbedTLS's pool */
 #endif
@@ -115,6 +117,7 @@ static UInt32 sync_t0;          /* when it started, after any connecting */
 static Boolean quiet;           /* a failed connect is only logged (a queued change waits) */
 static Boolean cache_ok;        /* the cache is open */
 static Boolean body_restart;    /* the cached text has to be fetched again to go on */
+static Boolean loading;         /* a body fetch is running: the view's last row says so */
 static unsigned long exists;    /* messages in the folder as of the last sync, 0 if none yet */
 static Boolean ready;   /* buffers allocated and the account loaded */
 static int screen;
@@ -572,11 +575,14 @@ folder_flags(void)
 	return i >= 0 ? ms->folders.b[i].flags : 0;
 }
 
-/* Is the open folder All Mail (PM_BOX_ALL) or Trash (PM_BOX_TRASH)? Gmail's names if not listed yet. */
+/* Is the open folder the archive (PM_BOX_ALL) or Trash (PM_BOX_TRASH)? Gmail's names if not listed yet. */
 static Boolean
 folder_is(int which)
 {
-	if (folder_flags() & which) {
+	if (which == PM_BOX_ALL && ms->im.specials) {
+		return StrCompare(ms->folder, ms->im.allmail) == 0;
+	}
+	if (folder_flags() & (which == PM_BOX_ALL ? PM_BOX_ALL | PM_BOX_ARCHIVE : which)) {
 		return true;
 	}
 	return StrCompare(ms->folder, which == PM_BOX_ALL ? "[Gmail]/All Mail"
@@ -684,7 +690,7 @@ sess_open(pm_sess *ss)
 	pm_imap_io io;
 	pm_imap *im;
 	char s[120], a[16], b[16];
-	UInt32 t0;
+	UInt32 t0, net_ms;
 	Err nerr;
 	int err, n;
 
@@ -712,7 +718,9 @@ sess_open(pm_sess *ss)
 	}
 	tls_reset();
 
+	t0 = pm_plat_msec();
 	nerr = pm_palm_net_open();
+	net_ms = pm_plat_msec() - t0;
 	if (nerr != errNone) {
 		StrPrintF(s, "NetLib open failed: 0x%lx", (unsigned long)nerr);
 		say(s);
@@ -751,6 +759,13 @@ sess_open(pm_sess *ss)
 	StrPrintF(s, cfg.via == PM_VIA_DIRECT ? "Connect %s s, handshake %s s"
 		: "Connect %s s, OK %s s later", a, b);
 	say(s);
+	/* Where a connect's time goes, in ms: NetLib open (PPP up), TCP, the PSK handshake, OK. */
+	StrPrintF(s, "Connect ms: NetLib %lu, TCP %lu, handshake %lu (%s), OK %lu",
+		(unsigned long)net_ms, ms->conn.connect_ms, ms->conn.hs_ms,
+		cfg.pair.id[0] == 0 ? "none" : ms->conn.psk_full ? "full"
+		: ms->conn.psk_resumed ? "ticket" : "paired key",
+		ms->conn.ready_ms - ms->conn.hs_ms);
+	applog(s);
 	sess.online = true;
 	was_online = true;
 	pm_sess_used(&sess);
@@ -793,7 +808,7 @@ sess_open(pm_sess *ss)
 			return err;
 		}
 	} else if (!pm_folders_specials(&ms->folders, im)) {
-		applog("Labels kept have no Trash or All Mail");
+		applog("No labels kept, or Gmail's lack Trash or All Mail");
 	}
 	if (pm_queue_count(&ms->queue, NULL) > pm_queue_count(&ms->queue, ms->folder)) {
 		prog_what = "Changes";
@@ -1279,7 +1294,9 @@ view_row(UInt16 i, Coord y)
 		return;
 	}
 	FntSetFont(boldFont);
-	if (ms->msg.text < 0) {
+	if (loading) {
+		StrCopy(s, "Loading...");
+	} else if (ms->msg.text < 0) {
 		StrCopy(s, "No text in this message");
 	} else if (text_full()) {
 		fmt_size(a, shown_bytes());
@@ -1538,10 +1555,12 @@ open_msg(int i)
 	MemSet(&ms->body, sizeof ms->body, 0);
 	screen = SCR_VIEW;
 	say_on_screen = false;
+	loading = true;
 	draw_view();
 
 	t0 = pm_plat_msec();
 	err = sess_run(op_open, NULL, true);
+	loading = false;
 	if (err != PM_OK) {
 		ms->msg.text = -1;
 		textlen = 0;
@@ -1590,6 +1609,8 @@ op_rest(pm_sess *ss, void *arg)
 static void
 load_rest(void)
 {
+	int err;
+
 	if (ms->msg.text < 0 || !ms->body.more) {
 		return;
 	}
@@ -1609,10 +1630,17 @@ load_rest(void)
 	/* Where it starts from, so a run again after a drop starts there too. */
 	ms->body0 = ms->body;
 	rest_from = textlen;
-	if (sess_run(op_rest, NULL, true) != PM_OK) {
+	loading = true;
+	draw_view();
+	err = sess_run(op_rest, NULL, true);
+	loading = false;
+	if (err != PM_OK) {
 		ms->body = ms->body0;
 		textlen = rest_from;
 		text[textlen] = 0;
+		if (screen == SCR_VIEW) {
+			draw_view();
+		}
 		return;
 	}
 	say(body_line);
@@ -1641,6 +1669,29 @@ view_step(int by)
 /* Archive and delete */
 
 /*
+ * Can the server archive? What the session found, else the kept list:
+ * \Archive or All Mail, or not listed yet (the queue gives it up if not).
+ */
+static Boolean
+can_archive(void)
+{
+	int i;
+
+	if (ms->im.specials) {
+		return ms->im.allmail[0] != 0;
+	}
+	if (ms->folders.n <= 1) {
+		return true;
+	}
+	for (i = 0; i < ms->folders.n; i ++) {
+		if (ms->folders.b[i].flags & (PM_BOX_ARCHIVE | PM_BOX_ALL)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
  * Deletes (moves to Trash) or archives message uid: out of the cache and
  * the list at once, through the queue, sent now if connected. False if it
  * couldn't be queued, which the header row says.
@@ -1654,6 +1705,13 @@ remove_msg(int op, unsigned long uid)
 	Boolean sent;
 
 	what = op == PM_Q_TRASH ? "Deleted" : "Archived";
+	if (op == PM_Q_ARCHIVE && !can_archive()) {
+		StrCopy(status, "This server has no archive folder");
+		applog(status);
+		status_err = false;
+		head_refresh();
+		return false;
+	}
 	/* Gmail has nothing to do for these; deleting forever is left out. */
 	if (folder_is(op == PM_Q_TRASH ? PM_BOX_TRASH : PM_BOX_ALL)) {
 		StrCopy(status, op == PM_Q_TRASH ? "Already in Trash" : "Already archived");
@@ -2290,6 +2348,7 @@ open_account(UInt16 idx)
 	int perr;
 
 	acct_idx = idx;
+	ms->im.specials = 0;   /* the last account's Trash and archive */
 	err = account_load(idx, &ms->acct);
 	if (err != errNone) {
 		StrPrintF(s, "Account %lu of %lu can't be read (0x%lx)",
@@ -2527,7 +2586,25 @@ mail_stop(void)
 		return;
 	}
 	if (ms != NULL) {
-		session_close(true);
+		/*
+		 * Leaving: LOGOUT waits at most EXIT_MS, and isn't sent on a
+		 * session idle past the NOOP time, which may be gone.
+		 */
+		if (sess.online) {
+			UInt32 t0;
+			char s[48];
+			Boolean logout;
+
+			t0 = pm_plat_msec();
+			logout = pm_plat_msec() - sess.last < sess.idle_ms;
+			pm_conn_set_timeout(&ms->conn, EXIT_MS);
+			pm_palm_close_ms = 1000;
+			session_close(logout);
+			pm_palm_close_ms = 5000;
+			StrPrintF(s, "Closed %s in %lu ms", logout ? "with LOGOUT" : "without LOGOUT",
+				(unsigned long)(pm_plat_msec() - t0));
+			applog(s);
+		}
 		if (cache_ok) {
 			pm_cache_close(&ms->cache);
 			cache_ok = false;

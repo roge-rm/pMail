@@ -1307,6 +1307,123 @@ test_move(int chunk)
 	CHECK(pm_imap_move(&im, 0, "x") == PM_ERR_PARAM);
 }
 
+/* Servers other than Gmail: \Archive, a Trash by name, and neither (expunge). */
+static void
+test_move_other(int chunk)
+{
+	pm_imap im;
+	pm_imap_box b[8];
+	pm_folders f;
+	int n;
+	char d;
+
+	if (fake_load(&fk, "move-archive.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_select(&im, "INBOX") == PM_OK);
+		CHECK(pm_imap_trash(&im, 40) == PM_OK);
+		CHECK_STR(im.trash, "Trash");
+		CHECK_STR(im.allmail, "Archive");
+		CHECK(pm_imap_archive(&im, 41) == PM_OK);
+		CHECK(im.exists == 8);
+		check_done(&fk, __LINE__);
+	}
+	if (fake_load(&fk, "move-trashname.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_list(&im, b, 8, &n, &d) == PM_OK && n == 5);
+		CHECK_STR(im.trash, "Deleted Items");
+		CHECK_STR(im.allmail, "");
+		CHECK(b[2].flags == 0 && b[3].flags == PM_BOX_TRASH);
+		CHECK(pm_imap_select(&im, "INBOX") == PM_OK);
+		CHECK(pm_imap_archive(&im, 7) == PM_ERR_PARAM);   /* nothing sent */
+		CHECK(pm_imap_trash(&im, 7) == PM_OK);
+		check_done(&fk, __LINE__);
+
+		/* The kept list gives a later session the same, with no archive. */
+		f.n = n;
+		f.delim = d;
+		memcpy(f.b, b, sizeof b[0] * (unsigned long)n);
+		memset(&im, 0, sizeof im);
+		CHECK(pm_folders_specials(&f, &im) == 1 && im.specials);
+		CHECK_STR(im.trash, "Deleted Items");
+		CHECK_STR(im.allmail, "");
+		/* On Gmail a list without both makes it LIST again. */
+		memset(&im, 0, sizeof im);
+		im.caps = PM_CAP_GMAIL;
+		CHECK(pm_folders_specials(&f, &im) == 0 && !im.specials);
+		/* \Archive is taken before All Mail. */
+		f.b[1].flags = PM_BOX_ALL;
+		f.b[4].flags = PM_BOX_ARCHIVE;
+		CHECK(pm_folders_specials(&f, &im) == 1);
+		CHECK_STR(im.allmail, "Sent Items");
+		pm_folders_init(&f);
+		CHECK(pm_folders_specials(&f, &im) == 0);
+	}
+	if (fake_load(&fk, "move-specialuse-name.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_select(&im, "INBOX") == PM_OK);
+		CHECK(pm_imap_trash(&im, 30) == PM_OK);
+		CHECK_STR(im.trash, "TRASH");
+		CHECK_STR(im.allmail, "Archive");
+		check_done(&fk, __LINE__);
+	}
+	if (fake_load(&fk, "list-trash-full.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_list(&im, b, 4, &n, &d) == PM_OK && n == 4);
+		CHECK_STR(b[0].name, "Alpha");
+		CHECK_STR(b[1].name, "Beta");
+		CHECK_STR(b[2].name, "Trash");
+		CHECK_STR(b[3].name, "INBOX");
+		CHECK(b[2].flags == PM_BOX_TRASH && b[0].flags == 0);
+		CHECK_STR(im.trash, "Trash");
+		check_done(&fk, __LINE__);
+		/* A kept list with the name but not the mark still gives Trash. */
+		f.n = n;
+		f.delim = d;
+		memcpy(f.b, b, sizeof b[0] * (unsigned long)n);
+		f.b[2].flags = 0;
+		memset(&im, 0, sizeof im);
+		CHECK(pm_folders_specials(&f, &im) == 1);
+		CHECK_STR(im.trash, "Trash");
+	}
+	if (fake_load(&fk, "list-inbox-trash.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_list(&im, b, 8, &n, &d) == PM_OK && n == 3 && d == '.');
+		CHECK_STR(im.trash, "INBOX.trash");
+		CHECK(b[2].flags == PM_BOX_TRASH);
+		check_done(&fk, __LINE__);
+	}
+	if (fake_load(&fk, "move-expunge.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_select(&im, "INBOX") == PM_OK);
+		CHECK(pm_imap_archive(&im, 20) == PM_ERR_PARAM);
+		CHECK_STR(im.trash, "");
+		CHECK(pm_imap_trash(&im, 20) == PM_OK);
+		CHECK(im.exists == 3);
+		check_done(&fk, __LINE__);
+	}
+	if (fake_load(&fk, "move-expunge-plain.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_select(&im, "INBOX") == PM_OK);
+		CHECK(pm_imap_trash(&im, 21) == PM_OK);
+		CHECK(im.exists == 3);
+		/* Another \Deleted message there: left marked, no EXPUNGE. */
+		CHECK(pm_imap_trash(&im, 22) == PM_OK);
+		CHECK(im.exists == 3);
+		im.specials = 0;
+		CHECK(pm_imap_trash(&im, 23) == PM_ERR_IMAP_NO);
+		CHECK(im.list_refused);
+		CHECK(pm_imap_trash(&im, 23) == PM_ERR_IMAP_NO);   /* nothing sent */
+		check_done(&fk, __LINE__);
+	}
+}
+
 /* Headers 100 to 105 in a fresh cache with UIDVALIDITY 7. */
 static void
 queue_cache(pm_cache *c)
@@ -1419,6 +1536,34 @@ test_queue(int chunk)
 	pm_cache_close(&c);
 }
 
+
+/* The queue on a server with no archive or Trash, and a pMQ1 queue's ops as before. */
+static void
+test_queue_other(int chunk)
+{
+	pm_queue q;
+	pm_cache c;
+	pm_imap im;
+	int sent;
+
+	store_wipe();
+	queue_cache(&c);
+	CHECK(pm_queue_open(&q, "q3") == PM_OK && q.n == 0);
+	CHECK(pm_queue_add(&q, PM_Q_ARCHIVE, "INBOX", 7, 103) == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_TRASH, "INBOX", 7, 104) == PM_OK);
+	CHECK(pm_queue_apply(&q, &c, "INBOX") == PM_OK && pm_cache_count(&c) == 4);
+	if (fake_load(&fk, "queue-noarchive.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_select(&im, "INBOX") == PM_OK);
+		CHECK(pm_queue_send(&q, &im, &c, "INBOX", 0, &sent) == PM_OK);
+		CHECK(sent == 1 && q.n == 0);
+		/* The archive given up: the next sync fetches the folder again. */
+		CHECK(pm_cache_count(&c) == 0 && pm_cache_highuid(&c) == 0);
+		check_done(&fk, __LINE__);
+	}
+	pm_cache_close(&c);
+}
 
 /* The reply fields kept with a body, and a body from before them. */
 static void
@@ -1650,6 +1795,9 @@ test_utf7(void)
 	CHECK_STR(out, "Inbox");
 	pm_folders_show("[Google Mail]/Papierkorb", PM_BOX_TRASH, '/', out, sizeof out);
 	CHECK_STR(out, "Papierkorb");
+	/* Only Gmail's specials lose their first part. */
+	pm_folders_show("INBOX.Trash", PM_BOX_TRASH, '.', out, sizeof out);
+	CHECK_STR(out, "INBOX.Trash");
 }
 
 /* LIST into the folder list, its order, and the list in its store. */
@@ -1713,7 +1861,7 @@ test_list_folders(int chunk)
 		CHECK_STR(b[2].name, "Deleted");
 		CHECK_STR(b[3].name, "INBOX");
 		CHECK(b[2].flags == PM_BOX_TRASH);
-		CHECK_STR(im.allmail, "[Gmail]/All Mail");
+		CHECK_STR(im.allmail, "");
 		CHECK_STR(im.trash, "Deleted");
 		CHECK(pm_imap_list(&im, b, 4, &n, &d) == PM_ERR_IMAP_NO);
 		check_done(&fk, __LINE__);
@@ -2186,7 +2334,9 @@ main(void)
 	for (chunk = 0; chunk <= 7; chunk += 7) {
 		test_cache_sync(chunk);
 		test_move(chunk);
+		test_move_other(chunk);
 		test_queue(chunk);
+		test_queue_other(chunk);
 		test_queue_folders(chunk);
 		test_sess(chunk);
 	}

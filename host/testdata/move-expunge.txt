@@ -1,0 +1,19 @@
+# Neither Trash nor an archive (LIST (SPECIAL-USE), then a plain LIST for a Trash by
+# name): delete is \Deleted and UID EXPUNGE, archive isn't sent.
+S: * OK [CAPABILITY IMAP4rev1 UIDPLUS MOVE LIST-EXTENDED SPECIAL-USE] ready
+C: a1 SELECT "INBOX"
+S: * 4 EXISTS
+S: * OK [UIDVALIDITY 9] UIDs valid.
+S: a1 OK [READ-WRITE] INBOX selected.
+C: a2 LIST (SPECIAL-USE) "" "*"
+S: * LIST (\HasNoChildren \Sent) "/" "Sent"
+S: a2 OK List completed
+C: a3 LIST "" "*"
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * LIST (\HasNoChildren \Sent) "/" "Sent"
+S: a3 OK List completed
+C: a4 UID STORE 20 +FLAGS.SILENT (\Deleted)
+S: a4 OK Store completed
+C: a5 UID EXPUNGE 20
+S: * 4 EXPUNGE
+S: a5 OK Expunge completed

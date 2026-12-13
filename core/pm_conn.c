@@ -399,6 +399,7 @@ open_psk(pm_conn *c, const char *host, unsigned short port)
 		}
 		return fail(c, err);
 	}
+	c->hs_ms = pm_plat_msec() - t0;
 	c->psk_resumed = ps->psk.used_ticket;
 	c->psk_full = full && ps->psk.dhe && !ps->psk.used_ticket;
 	if (c->psk_full) {
@@ -439,6 +440,7 @@ pm_conn_open(pm_conn *c, const char *host, unsigned short port,
 	c->timeout_ms = timeout_ms;
 	c->connect_ms = 0;
 	c->ready_ms = 0;
+	c->hs_ms = 0;
 	if (c->cfg.via == PM_VIA_HELPER) {
 		if (c->cfg.pair.id[0] != 0) {
 			return open_psk(c, host, port);
@@ -583,6 +585,18 @@ pm_conn_flush(pm_conn *c)
 		}
 	}
 	return PM_OK;
+}
+
+void
+pm_conn_set_timeout(pm_conn *c, unsigned long ms)
+{
+	c->timeout_ms = ms;
+	c->wait_ms = ms;
+#ifndef PM_NO_DIRECT_TLS
+	if (c->tls != NULL) {
+		c->tls->timeout_ms = ms;
+	}
+#endif
 }
 
 void

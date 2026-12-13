@@ -261,17 +261,23 @@ pm_queue_send(pm_queue *q, pm_imap *im, pm_cache *c, const char *folder,
 			continue;
 		}
 		drop = 1;
+		err = PM_OK;
 		if (e->op != PM_Q_SEEN) {
 			err = pm_imap_specials(im);
-			if (err != PM_OK) {
+			if (err != PM_OK && err != PM_ERR_IMAP_NO && err != PM_ERR_IMAP_BAD) {
 				break;
 			}
 		}
-		/* Nothing to do for archive in All Mail or delete in Trash. */
-		if (e->uidvalidity == im->uidvalidity && (e->op == PM_Q_SEEN
+		if (err == PM_OK && e->op == PM_Q_ARCHIVE && im->allmail[0] == 0) {
+			/* The server has nowhere to archive to: back in the list. */
+			gave = 1;
+		} else if (e->uidvalidity == im->uidvalidity && (e->op == PM_Q_SEEN
 			|| strcmp(folder, e->op == PM_Q_TRASH ? im->trash : im->allmail) != 0))
 		{
-			if (e->op == PM_Q_SEEN) {
+			/* Above, nothing to do for archive in the archive or delete in Trash. */
+			if (err != PM_OK) {
+				/* A refused LIST counts as a refusal of this one. */
+			} else if (e->op == PM_Q_SEEN) {
 				err = pm_imap_seen(im, e->uid);
 			} else if (e->op == PM_Q_TRASH) {
 				err = pm_imap_trash(im, e->uid);
@@ -299,6 +305,9 @@ pm_queue_send(pm_queue *q, pm_imap *im, pm_cache *c, const char *folder,
 			}
 		} else if (e->uidvalidity != im->uidvalidity) {
 			gave = 1;
+		}
+		if (err == PM_ERR_IMAP_NO || err == PM_ERR_IMAP_BAD) {
+			err = PM_OK;   /* a refused LIST, for an entry dropped anyway */
 		}
 		if (drop) {
 			memmove(e, e + 1, sizeof *e * (unsigned long)(q->n - i - 1));

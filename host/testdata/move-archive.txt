@@ -1,0 +1,20 @@
+# A server with \Archive (and a virtual \All listed first): delete to its Trash, archive to Archive.
+S: * OK [CAPABILITY IMAP4rev1 UIDPLUS MOVE LIST-EXTENDED SPECIAL-USE] ready
+C: a1 SELECT "INBOX"
+S: * 10 EXISTS
+S: * OK [UIDVALIDITY 9] UIDs valid.
+S: a1 OK [READ-WRITE] INBOX selected.
+C: a2 LIST (SPECIAL-USE) "" "*"
+S: * LIST (\HasNoChildren \All) "/" "Virtual/All"
+S: * LIST (\HasNoChildren \Archive) "/" "Archive"
+S: * LIST (\HasNoChildren \Sent) "/" "Sent"
+S: * LIST (\HasNoChildren \Trash) "/" "Trash"
+S: a2 OK List completed
+C: a3 UID MOVE 40 "Trash"
+S: * OK [COPYUID 3 40 1]
+S: * 10 EXPUNGE
+S: a3 OK Move completed
+C: a4 UID MOVE 41 "Archive"
+S: * OK [COPYUID 4 41 1]
+S: * 9 EXPUNGE
+S: a4 OK Move completed

@@ -57,6 +57,7 @@ void pm_imap_io_conn(pm_imap_io *io, pm_conn *c);
 #define PM_BOX_JUNK      0x10
 #define PM_BOX_FLAGGED   0x20
 #define PM_BOX_IMPORTANT 0x40
+#define PM_BOX_ARCHIVE   0x80
 
 typedef struct {
 	char name[PM_IMAP_BOX];
@@ -192,11 +193,13 @@ typedef struct {
 	int stopped;
 	unsigned long over;            /* entries past the room given */
 	pm_imap_hdr oh;                /* the entry being read past it */
-	/* Trash and All Mail, once pm_imap_specials has run */
+	/* Trash and where archive goes, once pm_imap_specials has run; "" for none */
 	int specials;
 	int copied;                    /* a COPY went out and its move isn't done */
 	char trash[PM_IMAP_BOX];
-	char allmail[PM_IMAP_BOX];
+	char allmail[PM_IMAP_BOX];     /* \Archive, else \All (Gmail's All Mail) */
+	unsigned char trash_how, arch_how;   /* how they were found, the better one kept */
+	int list_refused;              /* not Gmail and LIST was refused: not asked again */
 	char delim;                    /* from the last LIST */
 	pm_hdrscan hs;
 	pm_envscan es;
@@ -275,13 +278,21 @@ int pm_imap_body_fetch(pm_imap *im, pm_imap_body *b, unsigned long cap,
 int pm_imap_seen(pm_imap *im, unsigned long uid);
 
 /*
- * Find the Trash and All Mail mailboxes by their SPECIAL-USE attributes
- * (\Trash, \All) with one LIST, into im->trash and im->allmail. LIST
- * (SPECIAL-USE) when the server has LIST-EXTENDED and SPECIAL-USE, else a
- * plain LIST of everything. One not found gets Gmail's name, [Gmail]/Trash
- * or [Gmail]/All Mail. Runs once a session; later calls return at once.
+ * Find Trash and the archive with one LIST, into im->trash and im->allmail.
+ * LIST (SPECIAL-USE) when the server has LIST-EXTENDED and SPECIAL-USE,
+ * else a plain LIST of everything. Trash is the \Trash one, else one named
+ * Trash, Deleted Items or Deleted Messages (any case, at the top or under
+ * INBOX). The archive is the \Archive one, else the \All one. One not found
+ * is "", or on Gmail (X-GM-EXT-1) [Gmail]/Trash or [Gmail]/All Mail, which
+ * Gmail also gets when LIST is refused; elsewhere a refused LIST is
+ * returned, and again at once for the rest of the session. Not on Gmail,
+ * a LIST (SPECIAL-USE) with no \Trash is followed by a plain LIST for one
+ * by name. Runs once a session; later calls return at once.
  */
 int pm_imap_specials(pm_imap *im);
+
+/* Is name Trash, Deleted Items or Deleted Messages (any case), at the top or under INBOX? */
+int pm_imap_trash_name(const char *name, char delim);
 
 /*
  * List every mailbox (LIST "" "*", with RETURN (SPECIAL-USE) when the
@@ -289,8 +300,9 @@ int pm_imap_specials(pm_imap *im);
  * server's order. \Noselect and \NonExistent ones and names of
  * PM_IMAP_BOX bytes or more are left out. When b is full, INBOX and the
  * special ones take the places of the last others. *delim gets the
- * hierarchy delimiter ('/' if the server gave none). Trash and All Mail
- * are set as by pm_imap_specials, so it doesn't need to LIST again.
+ * hierarchy delimiter ('/' if the server gave none). Trash and the archive
+ * are set as by pm_imap_specials, so it doesn't need to LIST again, and a
+ * Trash found by its name gets PM_BOX_TRASH in b.
  */
 int pm_imap_list(pm_imap *im, pm_imap_box *b, int max, int *n, char *delim);
 
@@ -302,7 +314,13 @@ int pm_imap_list(pm_imap *im, pm_imap_box *b, int max, int *n, char *delim);
  */
 int pm_imap_move(pm_imap *im, unsigned long uid, const char *mailbox);
 
-/* Delete (move to Trash) and archive (move to All Mail, out of the Inbox). */
+/*
+ * Delete: move to Trash, or with no Trash, \Deleted and UID EXPUNGE.
+ * Without UIDPLUS, UID SEARCH DELETED and EXPUNGE only if this is the only
+ * \Deleted message, else it's left marked (PM_OK all the same).
+ * Archive: move to the archive, out of the Inbox; PM_ERR_PARAM if the
+ * server has none.
+ */
 int pm_imap_trash(pm_imap *im, unsigned long uid);
 int pm_imap_archive(pm_imap *im, unsigned long uid);
 

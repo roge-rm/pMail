@@ -1,5 +1,5 @@
 # Plain LIST on a server without LIST-EXTENDED, with room for only four: the
-# specials push out the last plain labels, and a refused LIST leaves Gmail's names.
+# specials push out the last plain labels. Not Gmail, so no All Mail, and a refused LIST is an error.
 S: * OK [CAPABILITY IMAP4rev1] ready
 C: a1 LIST "" "*"
 S: * LIST (\HasNoChildren) "." "Alpha"

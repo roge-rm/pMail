@@ -1,14 +1,15 @@
 # pMail
 
-A Gmail client for Palm OS, made first for the AlphaSmart Dana and its 560 x 160 screen and full keyboard. It reads, writes, replies to and forwards mail, archives and deletes, and works through your labels, with more than one account. What you've read stays on the Palm, so you can read it again without connecting.
+A mail client for Palm OS, made first for the AlphaSmart Dana and its 560 x 160 screen and full keyboard. It works with Gmail or any other IMAP and SMTP server. It reads, writes, replies to and forwards mail, archives and deletes, and works through your folders and Gmail labels, with more than one account. What you've read stays on the Palm, so you can read it again without connecting.
 
-Version 0.9.1 is a beta. It has been tested in the Frond emulator against fake mail servers, not yet on a real Dana or against real Gmail.
+Version 0.9.1 is a beta. It has been tested in the Frond emulator against fake mail servers, not yet on a real Dana or against real Gmail or other servers.
 
 ## What you need
 
 - A Palm with Palm OS 4.1 or later. pMail is laid out for the Dana's wide screen; other Palms aren't supported yet.
-- A Gmail account with 2-Step Verification on, and an app password for pMail, made at myaccount.google.com/apppasswords. Your normal Gmail password won't work.
-- A way online, and something to do the TLS for it. The Dana is too slow to set up a TLS connection before Gmail gives up, so pMail hands that to Pollen, an IR to Wi-Fi bridge: the Dana dials Pollen over IR as a modem, and Pollen opens the TLS connection to Gmail. Turn on TLS offload in Pollen's settings first, and pair the Palm with Pollen (Settings > Pair a device) so the IR leg is encrypted too. Without a pairing the IR leg isn't encrypted, so your app password passes through Pollen in the clear. On 68k Palms like the Dana, Pollen is the only way; TLS on the Palm itself is planned for faster Palm OS 5 devices.
+- A mail account with IMAP and SMTP over TLS from the start, usually on ports 993 and 465. Ports 143 and 587 (STARTTLS) won't work.
+- For Gmail, 2-Step Verification on and an app password for pMail, made at myaccount.google.com/apppasswords. Your normal Gmail password won't work.
+- A way online, and something to do the TLS for it. The Dana is too slow to set up a TLS connection before the server gives up, so pMail hands that to Pollen, an IR to Wi-Fi bridge: the Dana dials Pollen over IR as a modem, and Pollen opens the TLS connection to the server. Turn on TLS offload in Pollen's settings first, and pair the Palm with Pollen (Settings > Pair a device) so the IR leg is encrypted too. Without a pairing the IR leg isn't encrypted, so your password passes through Pollen in the clear. On 68k Palms like the Dana, Pollen is the only way; TLS on the Palm itself is planned for faster Palm OS 5 devices.
 
 ## Installing
 
@@ -16,13 +17,13 @@ Install pMail.prc from the release with HotSync, or beam it from another Palm. S
 
 ## Using it
 
-The first time you open pMail it walks you through adding an account: the app password note, your address, the app password, then Pollen's pairing identity and key and the forward secrecy setting. It tries to log in and says what went wrong if it can't. Everything is done with the keyboard.
+The first time you open pMail it walks you through adding an account: the mail service (Gmail or Other), your address and password (an app password for Gmail), the IMAP and SMTP hosts and ports for Other, then Pollen's pairing identity and key and the forward secrecy setting. It tries to log in and says what went wrong if it can't. Everything is done with the keyboard.
 
 On the list:
 - Up and Down move, Fn with Up or Down moves a page, Enter opens a message.
 - R syncs, C writes a new message, D opens your newest draft.
 - E archives, # deletes (moves to Trash).
-- G opens your labels: Inbox, then Gmail's own folders, then yours.
+- G opens your folders or labels: Inbox, then the special ones (Gmail's by their short names), then yours.
 - A or Tab switches account, S opens Settings.
 
 In a message:
@@ -33,7 +34,9 @@ In a message:
 
 In compose, Tab or Enter moves to the next field, Ctrl-S sends and Escape asks whether to keep a draft. If a send fails, pMail keeps a draft and shows why.
 
-Archives, deletes and messages marked read while you're offline wait in a queue and go to Gmail the next time pMail connects.
+Archive moves a message to the server's archive folder (All Mail on Gmail). A server with no archive folder has no archive. Delete moves it to Trash, or deletes it for good on a server with no Trash folder.
+
+Archives, deletes and messages marked read while you're offline wait in a queue and go to the server the next time pMail connects.
 
 Settings has your accounts (add, edit, delete), how much of each message to fetch (2 to 16 KB, M fetches more), the cache size (100 KB, 300 KB or 1 MB) and how much of it is used.
 
@@ -48,7 +51,7 @@ Attachments stay on the server; pMail shows their names and sizes.
 
 ## TLS helper
 
-The Dana is too slow to finish a TLS handshake before Gmail gives up, so pMail hands TLS to a helper: Pollen, the IR bridge, at 192.168.250.1:4443 on its PPP link. pMail opens plain TCP to it and sends `TLS1 host port`, the helper connects to the server over TLS, checks the certificate and answers `OK`, then passes bytes both ways. Without a pairing the leg between the Palm and the helper isn't encrypted, so the password passes through the helper in the clear. With one, pMail connects to port 4444 instead and runs TLS 1.3 with the pre-shared key from the pairing (ChaCha20-Poly1305 only), then the same `TLS1` protocol inside it. Forward secrecy is set per account: Off, Every connection, Daily or Weekly. A full handshake with X25519 is done that often, and the connections between resume from one-use session tickets.
+The Dana is too slow to finish a TLS handshake before the server gives up, so pMail hands TLS to a helper: Pollen, the IR bridge, at 192.168.250.1:4443 on its PPP link. pMail opens plain TCP to it and sends `TLS1 host port`, the helper connects to the server over TLS, checks the certificate and answers `OK`, then passes bytes both ways. Without a pairing the leg between the Palm and the helper isn't encrypted, so the password passes through the helper in the clear. With one, pMail connects to port 4444 instead and runs TLS 1.3 with the pre-shared key from the pairing (ChaCha20-Poly1305 only), then the same `TLS1` protocol inside it. Forward secrecy is set per account: Off, Every connection, Daily or Weekly. A full handshake with X25519 is done that often, and the connections between resume from one-use session tickets.
 
 `tools/tls-helper.py` is a stand-in for Pollen's side, for testing on Linux. It needs only Python 3. `--pair ID:KEY` adds the paired listener on 4444. `host/pskserver` is another stand-in, built from mbedTLS with Pollen's own settings.
 

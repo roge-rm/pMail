@@ -3,9 +3,9 @@
  * own pm_plat store so the screen works offline, with the folder that was
  * open last.
  *
- * Order: INBOX, then the special ones (Starred, Sent Mail, Drafts, All
- * Mail, Spam, Trash, Important), then the others as the server listed
- * them. Names are kept as the server has them (modified UTF-7) and turned
+ * Order: INBOX, then the special ones (Starred, Sent Mail, Drafts,
+ * Archive, All Mail, Spam, Trash, Important), then the others as the
+ * server listed them. Names are kept as the server has them (modified UTF-7) and turned
  * into Latin-1 only to show them.
  *
  * Store: record 0 is "pMF1", the delimiter, a count, then each entry's
@@ -34,9 +34,9 @@ void pm_folders_order(pm_folders *f);
 int pm_folders_find(const pm_folders *f, const char *name);
 
 /*
- * The name to show, Latin-1: "Inbox", a special one's last part
- * ("Sent Mail"), or the whole name ("Work/Projects"). flags and delim
- * as in the list.
+ * The name to show, Latin-1: "Inbox", the last part of one of Gmail's
+ * specials ("Sent Mail"), or the whole name ("Work/Projects"). flags and
+ * delim as in the list.
  */
 void pm_folders_show(const char *name, int flags, char delim, char *out,
 	unsigned long max);
@@ -53,9 +53,11 @@ int pm_folders_save(const pm_folders *f, const char *store);
 int pm_folders_save_cur(const char *cur, const char *store);
 
 /*
- * Give the session Trash and All Mail from a kept list, so a session that
- * didn't LIST needn't LIST for a delete or archive. Returns 1 if the list
- * had both, else 0 and the session finds them itself when it needs them.
+ * Give the session Trash and the archive (\Archive, else All Mail) from a
+ * kept list, so a session that didn't LIST needn't LIST for a delete or
+ * archive; one the list doesn't have is "". Returns 0 if there's no list
+ * yet (just INBOX), or on Gmail if it lacks one, and the session finds
+ * them itself when it needs them.
  */
 int pm_folders_specials(const pm_folders *f, pm_imap *im);
 

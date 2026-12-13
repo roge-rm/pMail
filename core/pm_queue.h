@@ -1,8 +1,9 @@
 /*
  * Changes waiting for the server, one queue per account: delete (move to
- * Trash), archive (move to All Mail, which takes it out of the Inbox or
- * off the label it's in) and \Seen from reading, each in the folder it
- * was made in. Archive in All Mail and delete in Trash do nothing.
+ * Trash, or expunge without one), archive (move to the archive folder,
+ * All Mail on Gmail, which takes it out of the Inbox or off the label
+ * it's in) and \Seen from reading, each in the folder it was made in.
+ * Archive in the archive and delete in Trash do nothing.
  *
  * The queue is one record in its own pm_plat store, read whole when it's
  * opened and written whole after each change, so it outlives the app and
@@ -69,6 +70,8 @@ int pm_queue_apply(const pm_queue *q, pm_cache *c, const char *folder);
  * through. The queue is written after. An entry given up on (refused
  * the last time, or from another UIDVALIDITY) has its message cached
  * again by the next sync, as c's pm_cache_refetch does; c may be NULL.
+ * An archive on a server with no archive folder is given up on too, and
+ * a refused LIST for Trash and the archive counts as a refusal.
  */
 int pm_queue_send(pm_queue *q, pm_imap *im, pm_cache *c, const char *folder,
 	unsigned long uid, int *sent);

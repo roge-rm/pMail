@@ -1,5 +1,5 @@
-# LIST refused: Gmail's names. No UIDPLUS, so no expunge; the message stays marked \Deleted.
-S: * OK [CAPABILITY IMAP4rev1] ready
+# LIST refused on Gmail (X-GM-EXT-1): Gmail's names. No UIDPLUS, so no expunge; the message stays marked \Deleted.
+S: * OK [CAPABILITY IMAP4rev1 X-GM-EXT-1] ready
 C: a1 SELECT "INBOX"
 S: * 3 EXISTS
 S: * OK [UIDVALIDITY 7] UIDs valid.

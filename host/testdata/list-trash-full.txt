@@ -1,0 +1,12 @@
+# Room for four: a Trash by name counts as special and takes Gamma's place, a second
+# one by name ("Deleted Messages") doesn't, and only the first keeps the mark.
+S: * OK [CAPABILITY IMAP4rev1] ready
+C: a1 LIST "" "*"
+S: * LIST (\HasNoChildren) "/" "Alpha"
+S: * LIST (\HasNoChildren) "/" "Beta"
+S: * LIST (\HasNoChildren) "/" "Gamma"
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * LIST (\HasNoChildren) "/" "Trash"
+S: * LIST (\HasNoChildren) "/" "Deleted Messages"
+S: * LIST (\HasNoChildren) "/" "Delta"
+S: a1 OK Success

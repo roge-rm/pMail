@@ -1,0 +1,27 @@
+# No Trash and no UIDPLUS: \Deleted, then EXPUNGE only when UID SEARCH DELETED finds just
+# this one. With another \Deleted there it's left marked. A refused LIST later is an
+# error, and isn't sent again in the session.
+S: * OK [CAPABILITY IMAP4rev1] ready
+C: a1 SELECT "INBOX"
+S: * 4 EXISTS
+S: * OK [UIDVALIDITY 9] UIDs valid.
+S: a1 OK [READ-WRITE] INBOX selected.
+C: a2 LIST "" "*"
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * LIST (\HasNoChildren) "/" "Sent"
+S: a2 OK LIST completed
+C: a3 UID STORE 21 +FLAGS.SILENT (\Deleted)
+S: a3 OK STORE completed
+C: a4 UID SEARCH DELETED
+S: * SEARCH 21
+S: a4 OK SEARCH completed
+C: a5 EXPUNGE
+S: * 3 EXPUNGE
+S: a5 OK EXPUNGE completed
+C: a6 UID STORE 22 +FLAGS.SILENT (\Deleted)
+S: a6 OK STORE completed
+C: a7 UID SEARCH DELETED
+S: * SEARCH 5 22
+S: a7 OK SEARCH completed
+C: a8 LIST "" "*"
+S: a8 NO Not now

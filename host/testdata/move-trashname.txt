@@ -1,0 +1,21 @@
+# No SPECIAL-USE and no attributes: Trash by its name ("Deleted Items", not one
+# under another folder), no archive. COPY, STORE and UID EXPUNGE as there's no MOVE.
+S: * OK [CAPABILITY IMAP4rev1 UIDPLUS] ready
+C: a1 LIST "" "*"
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * LIST (\HasChildren) "/" "Work"
+S: * LIST (\HasNoChildren) "/" "Work/Trash"
+S: * LIST (\HasNoChildren) "/" "Deleted Items"
+S: * LIST (\HasNoChildren) "/" "Sent Items"
+S: a1 OK LIST completed
+C: a2 SELECT "INBOX"
+S: * 3 EXISTS
+S: * OK [UIDVALIDITY 9] UIDs valid.
+S: a2 OK [READ-WRITE] INBOX selected.
+C: a3 UID COPY 7 "Deleted Items"
+S: a3 OK COPY completed
+C: a4 UID STORE 7 +FLAGS.SILENT (\Deleted)
+S: a4 OK STORE completed
+C: a5 UID EXPUNGE 7
+S: * 3 EXPUNGE
+S: a5 OK EXPUNGE completed

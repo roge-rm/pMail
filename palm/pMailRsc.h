@@ -15,6 +15,8 @@
 #define IntroForm 1110
 #define BtnIntroNext 1111
 #define BtnIntroCancel 1112
+#define TrgSvcIntro 1113
+#define LstSvcIntro 1114
 
 #define AccountForm 1120
 #define FldAddr 1121
@@ -37,6 +39,12 @@
 #define BtnCancel 1139
 #define BtnDelete 1140
 #define BtnServers 1141
+#define TrgSvc 1142
+#define LstSvc 1143
+#define FldAImapHost 1144
+#define FldAImapPort 1145
+#define FldASmtpHost 1146
+#define FldASmtpPort 1147
 #define GrpBody 1
 #define GrpCache 2
 

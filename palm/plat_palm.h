@@ -14,6 +14,9 @@ extern void (*pm_palm_status)(const char *msg);
 Err pm_palm_net_open(void);
 void pm_palm_net_close(void);
 
+/* How long pm_plat_close lets NetLibSocketClose wait, 5000 ms usually. */
+extern UInt32 pm_palm_close_ms;
+
 /* Add a tick sample (and v) to the entropy pool, e.g. at each event. */
 void pm_palm_stir(UInt32 v);
 

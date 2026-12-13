@@ -1,0 +1,7 @@
+# Courier style: folders under INBOX with ".", Trash found as INBOX.Trash (any case).
+S: * OK [CAPABILITY IMAP4rev1 UIDPLUS] ready
+C: a1 LIST "" "*"
+S: * LIST (\HasChildren) "." "INBOX"
+S: * LIST (\HasNoChildren) "." "INBOX.Sent"
+S: * LIST (\HasNoChildren) "." "INBOX.trash"
+S: a1 OK LIST completed

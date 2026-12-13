@@ -27,6 +27,7 @@
 #define M_FLAGS   5
 #define M_ENV     6
 #define M_LIST    7
+#define M_SEARCH  8
 
 #define MAX_DEPTH 8
 
@@ -1372,18 +1373,52 @@ fetch_items(pm_imap *im, unsigned long seq)
 
 /* The LIST attributes that name a special mailbox, as PM_BOX_* bits. */
 static const char *const box_attr[] = {
-	"\\Trash", "\\All", "\\Sent", "\\Drafts", "\\Junk", "\\Flagged", "\\Important"
+	"\\Trash", "\\All", "\\Sent", "\\Drafts", "\\Junk", "\\Flagged", "\\Important",
+	"\\Archive"
 };
 
+/* Names a server without \Trash may use for it. */
+static const char *const trash_names[] = { "Trash", "Deleted Items", "Deleted Messages" };
+
+int
+pm_imap_trash_name(const char *name, char delim)
+{
+	char top[6];
+	unsigned i;
+
+	if (delim != 0 && strlen(name) > 6 && name[5] == delim) {
+		memcpy(top, name, 5);
+		top[5] = 0;
+		if (pm_mime_ieq(top, "INBOX")) {
+			name += 6;
+		}
+	}
+	for (i = 0; i < sizeof trash_names / sizeof trash_names[0]; i ++) {
+		if (pm_mime_ieq(name, trash_names[i])) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* Keep name in dst if it was found a better way (how) than what's there. */
+static void
+keep_box(char *dst, unsigned char *have, int how, const char *name)
+{
+	if (how > *have) {
+		strcpy(dst, name);
+		*have = (unsigned char)how;
+	}
+}
+
 /*
- * "* LIST (attributes) delimiter name": the first mailbox with \Trash and
- * the first with \All are kept, and with pm_imap_list each one into im->dst.
+ * "* LIST (attributes) delimiter name": Trash and the archive are kept as
+ * pm_imap_specials says, and with pm_imap_list each one into im->dst.
  */
 static int
 list_line(pm_imap *im)
 {
 	pm_imap_box *b;
-	char *dst;
 	unsigned i;
 	int t, flags, skip, k;
 
@@ -1427,11 +1462,17 @@ list_line(pm_imap *im)
 	if ((t != T_STR && t != T_ATOM) || im->toklen >= PM_IMAP_BOX || skip) {
 		return skip_line(im);
 	}
-	if (flags & (PM_BOX_TRASH | PM_BOX_ALL)) {
-		dst = (flags & PM_BOX_TRASH) ? im->trash : im->allmail;
-		if (dst[0] == 0) {
-			strcpy(dst, im->tok);
+	if (flags & PM_BOX_TRASH) {
+		keep_box(im->trash, &im->trash_how, 2, im->tok);
+	} else if (pm_imap_trash_name(im->tok, im->delim)) {
+		keep_box(im->trash, &im->trash_how, 1, im->tok);
+		/* The one picked counts as special while the list fills; pm_imap_list unmarks it if a \Trash came later. */
+		if (im->trash_how == 1 && strcmp(im->trash, im->tok) == 0) {
+			flags |= PM_BOX_TRASH;
 		}
+	}
+	if (flags & (PM_BOX_ARCHIVE | PM_BOX_ALL)) {
+		keep_box(im->allmail, &im->arch_how, (flags & PM_BOX_ARCHIVE) ? 2 : 1, im->tok);
 	}
 	if (im->dst != NULL) {
 		b = (pm_imap_box *)im->dst;
@@ -1456,6 +1497,28 @@ list_line(pm_imap *im)
 		}
 	}
 	return skip_line(im);
+}
+
+/* "* SEARCH n ...": hi set if im->lo is there, n counts the others. */
+static int
+search_line(pm_imap *im)
+{
+	unsigned long v;
+	int t;
+
+	for (;;) {
+		t = next(im);
+		if (t < 0 || t == T_EOL) {
+			return t < 0 ? t : PM_OK;
+		}
+		if (t == T_ATOM && to_ul(im->tok, &v)) {
+			if (v == im->lo) {
+				im->hi = 1;
+			} else {
+				im->n ++;
+			}
+		}
+	}
 }
 
 /* "* ..." after the star. */
@@ -1504,6 +1567,9 @@ untagged(pm_imap *im)
 	}
 	if (im->mode == M_LIST && pm_mime_ieq(im->tok, "LIST")) {
 		return list_line(im);
+	}
+	if (im->mode == M_SEARCH && pm_mime_ieq(im->tok, "SEARCH")) {
+		return search_line(im);
 	}
 	if (pm_mime_ieq(im->tok, "BYE")) {
 		im->bye = 1;
@@ -2109,6 +2175,31 @@ pm_imap_seen(pm_imap *im, unsigned long uid)
 	return command(im);
 }
 
+/* Before a LIST that finds Trash and the archive. */
+static void
+specials_reset(pm_imap *im)
+{
+	im->trash[0] = 0;
+	im->allmail[0] = 0;
+	im->trash_how = 0;
+	im->arch_how = 0;
+}
+
+/* After it: Gmail's names for what it didn't find, on Gmail only. */
+static void
+specials_done(pm_imap *im)
+{
+	if (im->caps & PM_CAP_GMAIL) {
+		if (im->trash[0] == 0) {
+			strcpy(im->trash, "[Gmail]/Trash");
+		}
+		if (im->allmail[0] == 0) {
+			strcpy(im->allmail, "[Gmail]/All Mail");
+		}
+	}
+	im->specials = 1;
+}
+
 int
 pm_imap_specials(pm_imap *im)
 {
@@ -2117,8 +2208,10 @@ pm_imap_specials(pm_imap *im)
 	if (im->specials) {
 		return PM_OK;
 	}
-	im->trash[0] = 0;
-	im->allmail[0] = 0;
+	if (im->list_refused) {
+		return PM_ERR_IMAP_NO;   /* once a session is enough */
+	}
+	specials_reset(im);
 	cmd_begin(im);
 	if ((im->caps & PM_CAP_SPECIALUSE) && (im->caps & PM_CAP_LISTEXT)) {
 		cmd_add(im, "LIST (SPECIAL-USE) \"\" \"*\"");
@@ -2128,28 +2221,38 @@ pm_imap_specials(pm_imap *im)
 	im->mode = M_LIST;
 	im->dst = NULL;
 	err = command(im);
-	/* A refused LIST still leaves Gmail's names to try. */
-	if (err != PM_OK && err != PM_ERR_IMAP_NO && err != PM_ERR_IMAP_BAD) {
+	/* LIST (SPECIAL-USE) leaves out a plain Trash folder: look for one by name. */
+	if (err == PM_OK && im->trash_how == 0 && !(im->caps & PM_CAP_GMAIL)
+		&& (im->caps & PM_CAP_SPECIALUSE) && (im->caps & PM_CAP_LISTEXT))
+	{
+		cmd_begin(im);
+		cmd_add(im, "LIST \"\" \"*\"");
+		im->mode = M_LIST;
+		err = command(im);
+	}
+	/*
+	 * A refused LIST still leaves Gmail's names to try. Elsewhere it's
+	 * an error, so a delete never expunges for want of a Trash it missed.
+	 */
+	if (err != PM_OK && (!(im->caps & PM_CAP_GMAIL)
+		|| (err != PM_ERR_IMAP_NO && err != PM_ERR_IMAP_BAD)))
+	{
+		if (err == PM_ERR_IMAP_NO || err == PM_ERR_IMAP_BAD) {
+			im->list_refused = 1;
+		}
 		return err;
 	}
-	if (im->trash[0] == 0) {
-		strcpy(im->trash, "[Gmail]/Trash");
-	}
-	if (im->allmail[0] == 0) {
-		strcpy(im->allmail, "[Gmail]/All Mail");
-	}
-	im->specials = 1;
+	specials_done(im);
 	return PM_OK;
 }
 
 int
 pm_imap_list(pm_imap *im, pm_imap_box *b, int max, int *n, char *delim)
 {
-	int err;
+	int err, i;
 
 	*n = 0;
-	im->trash[0] = 0;
-	im->allmail[0] = 0;
+	specials_reset(im);
 	im->delim = '/';
 	cmd_begin(im);
 	cmd_add(im, "LIST \"\" \"*\"");
@@ -2168,13 +2271,15 @@ pm_imap_list(pm_imap *im, pm_imap_box *b, int max, int *n, char *delim)
 	if (err != PM_OK) {
 		return err;
 	}
-	if (im->trash[0] == 0) {
-		strcpy(im->trash, "[Gmail]/Trash");
+	/* Of the folders marked as Trash by name, only the one picked keeps it. */
+	for (i = 0; i < *n; i ++) {
+		if ((b[i].flags & PM_BOX_TRASH) && strcmp(b[i].name, im->trash) != 0
+			&& pm_imap_trash_name(b[i].name, *delim))
+		{
+			b[i].flags &= (unsigned char)~PM_BOX_TRASH;
+		}
 	}
-	if (im->allmail[0] == 0) {
-		strcpy(im->allmail, "[Gmail]/All Mail");
-	}
-	im->specials = 1;
+	specials_done(im);
 	return PM_OK;
 }
 
@@ -2228,7 +2333,40 @@ pm_imap_trash(pm_imap *im, unsigned long uid)
 	int err;
 
 	err = pm_imap_specials(im);
-	return err != PM_OK ? err : pm_imap_move(im, uid, im->trash);
+	if (err != PM_OK || im->trash[0] != 0) {
+		return err != PM_OK ? err : pm_imap_move(im, uid, im->trash);
+	}
+	/* No Trash: deleted for good. */
+	if (uid == 0) {
+		return PM_ERR_PARAM;
+	}
+	cmd_uid(im, "UID STORE ", uid);
+	cmd_add(im, " +FLAGS.SILENT (\\Deleted)");
+	err = command(im);
+	if (err != PM_OK) {
+		return err;
+	}
+	if (im->caps & PM_CAP_UIDPLUS) {
+		cmd_uid(im, "UID EXPUNGE ", uid);
+		return command(im);
+	}
+	/*
+	 * EXPUNGE takes every \Deleted message in the folder, so only when
+	 * this is the only one; else it's left marked, which the cache skips.
+	 */
+	cmd_begin(im);
+	cmd_add(im, "UID SEARCH DELETED");
+	im->mode = M_SEARCH;
+	im->lo = uid;
+	im->hi = 0;
+	im->n = 0;
+	err = command(im);
+	if (err != PM_OK || im->hi == 0 || im->n != 0) {
+		return err;
+	}
+	cmd_begin(im);
+	cmd_add(im, "EXPUNGE");
+	return command(im);
 }
 
 int
@@ -2237,6 +2375,9 @@ pm_imap_archive(pm_imap *im, unsigned long uid)
 	int err;
 
 	err = pm_imap_specials(im);
+	if (err == PM_OK && im->allmail[0] == 0) {
+		return PM_ERR_PARAM;
+	}
 	return err != PM_OK ? err : pm_imap_move(im, uid, im->allmail);
 }
 

@@ -74,6 +74,7 @@ typedef struct {
 	int err;                /* sticky error on the helper path */
 	unsigned long connect_ms;  /* TCP connect (to the helper or the server) */
 	unsigned long ready_ms;    /* then until OK, or the TLS handshake */
+	unsigned long hs_ms;       /* paired path: the PSK handshake, part of ready_ms */
 	unsigned char rbuf[PM_CONN_RBUF];  /* helper path read buffer */
 	unsigned rpos, rlen;
 
@@ -124,6 +125,9 @@ int pm_conn_write(pm_conn *c, const void *buf, unsigned long len);
 int pm_conn_flush(pm_conn *c);
 
 void pm_conn_close(pm_conn *c);
+
+/* Wait at most ms for each read and write from now on, e.g. for a quick LOGOUT. */
+void pm_conn_set_timeout(pm_conn *c, unsigned long ms);
 
 /* Exposed for tests. */
 

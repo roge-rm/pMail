@@ -16,6 +16,9 @@
 #define READ_X    434   /* the cache readout, under the push buttons */
 #define READ_Y    42
 #define HEAD_X    300   /* notes on the title row start here */
+#define SRV_NOTE_Y 59   /* the port note on the servers form, under its fields */
+
+#define GMAIL_IMAP "imap.gmail.com"
 
 #define AS_VIRTUAL_KEY    0x2000
 #define ICODE_DOWN_ARROW  0x0D
@@ -31,8 +34,8 @@ enum { S_NONE, S_CHAR, S_UP, S_DOWN, S_LEFT, S_RIGHT, S_ENTER, S_ESC, S_TAB,
 	S_BTAB, S_BKSP };
 
 /* Items on the account and servers forms, in keyboard order. */
-enum { I_ADDR, I_PASS, I_VIA, I_PID, I_PKEY, I_FS, I_BODY, I_CACHE, I_CLEAR,
-	I_SAVE, I_CANCEL, I_MORE, I_DELETE,
+enum { I_SVC, I_ADDR, I_PASS, I_AIMAP, I_AIPORT, I_ASMTP, I_ASPORT, I_VIA, I_PID,
+	I_PKEY, I_FS, I_BODY, I_CACHE, I_CLEAR, I_SAVE, I_CANCEL, I_MORE, I_DELETE,
 	I_IMAP, I_IPORT, I_SMTP, I_SPORT, I_HELP, I_HPORT, I_DONE, I_COUNT };
 enum { T_FIELD, T_POP, T_PUSH, T_BUTTON };
 
@@ -43,11 +46,16 @@ typedef struct {
 } item_def;
 
 static const item_def items[I_COUNT] = {
+	{ TrgSvc, "Mail service", T_POP },
 	{ FldAddr, "Address", T_FIELD },
-	{ FldPass, "App password", T_FIELD },
+	{ FldPass, "Password", T_FIELD },
+	{ FldAImapHost, "IMAP host", T_FIELD },
+	{ FldAImapPort, "Port", T_FIELD },
+	{ FldASmtpHost, "SMTP host", T_FIELD },
+	{ FldASmtpPort, "Port", T_FIELD },
 	{ TrgVia, "TLS", T_POP },
 	{ FldPid, "Pairing identity", T_FIELD },
-	{ FldPkey, "Pairing key", T_FIELD },
+	{ FldPkey, "Key", T_FIELD },
 	{ TrgFs, "Forward secrecy", T_POP },
 	{ PbBody0, "Body size", T_PUSH },
 	{ PbCache0, "Cache size", T_PUSH },
@@ -65,6 +73,7 @@ static const item_def items[I_COUNT] = {
 	{ BtnSrvDone, NULL, T_BUTTON },
 };
 
+static const char *const svc_names[] = { "Gmail", "Other" };
 static const char *const via_names[] = { "Pollen", "On the device" };
 static const UInt16 body_kb[] = { 2, 4, 8, 16 };
 static const char *const cache_names[] = { "100 KB", "300 KB", "1 MB" };
@@ -79,7 +88,8 @@ typedef struct {
 	pm_account orig;    /* the record as it was, when editing */
 	char iport[8], sport[8], hport[8];
 	char pkey[PKEY_MAX + 1];   /* a new pairing key as typed, "" to keep the old one */
-	UInt8 via_ch, body_ch, cache_ch, fs_ch;
+	UInt8 svc_ch, via_ch, body_ch, cache_ch, fs_ch;   /* svc_ch 0 Gmail, 1 other */
+	UInt8 note_row;     /* the note's row on the account form */
 	UInt8 vis[I_COUNT];
 	UInt8 nvis, focus;
 	UInt8 want;         /* the item to focus when the account form opens */
@@ -263,6 +273,13 @@ set_head(const char *s)
 	draw_head_note();
 }
 
+/* An item's label: Gmail calls its password an app password. */
+static const char *
+item_label(int it)
+{
+	return it == I_PASS && st->svc_ch == 0 ? "App password" : items[it].label;
+}
+
 /* The left edge of an item's label, or its own left edge without one. */
 static Coord
 label_x(FormPtr f, int it, RectangleType *r)
@@ -273,7 +290,7 @@ label_x(FormPtr f, int it, RectangleType *r)
 	if (items[it].label == NULL) {
 		return r->topLeft.x;
 	}
-	StrPrintF(s, "%s:", items[it].label);
+	StrPrintF(s, "%s:", item_label(it));
 	FntSetFont(boldFont);
 	return (Coord)(r->topLeft.x - 4 - FntCharsWidth(s, (Int16)StrLen(s)));
 }
@@ -289,7 +306,7 @@ draw_label(FormPtr f, int it)
 		return;
 	}
 	x = label_x(f, it, &r);
-	StrPrintF(s, "%s:", items[it].label);
+	StrPrintF(s, "%s:", item_label(it));
 	FntSetFont(boldFont);
 	WinDrawChars(s, (Int16)StrLen(s), x, r.topLeft.y);
 }
@@ -440,6 +457,9 @@ map_key(EventPtr e, char *ch)
 static int
 choice_count(int it)
 {
+	if (it == I_SVC) {
+		return 2;
+	}
 #ifdef PM_NO_DIRECT_TLS
 	/* Pollen only on 68k: TLS on the device isn't built. */
 	return it == I_VIA ? 1 : it == I_BODY || it == I_FS ? 4 : 3;
@@ -451,7 +471,7 @@ choice_count(int it)
 static UInt8 *
 choice_val(int it)
 {
-	return it == I_VIA ? &st->via_ch : it == I_BODY ? &st->body_ch
+	return it == I_SVC ? &st->svc_ch : it == I_VIA ? &st->via_ch : it == I_BODY ? &st->body_ch
 		: it == I_FS ? &st->fs_ch : &st->cache_ch;
 }
 
@@ -461,6 +481,18 @@ fmt_kb(char *s, UInt32 bytes)
 	StrPrintF(s, "%lu KB", (unsigned long)((bytes + 1023) / 1024));
 }
 
+/* Is port a STARTTLS one (143, 587), which pMail can't use? */
+static Boolean
+starttls_port(FormPtr f, UInt16 id)
+{
+	char s[8];
+
+	fld_get(f, id, s, 5);
+	return StrCompare(s, "143") == 0 || StrCompare(s, "587") == 0;
+}
+
+#define PORT_NOTE  "pMail needs TLS ports, usually 993 and 465."
+
 /* The one-clause note under the pairing: a warning or what a choice costs. */
 static const char *
 note_text(FormPtr f)
@@ -468,9 +500,14 @@ note_text(FormPtr f)
 	char id[4];
 
 	fld_get(f, FldPid, id, 1);
+	if (starttls_port(f, FldAImapPort) || starttls_port(f, FldASmtpPort)) {
+		return PORT_NOTE;
+	}
 	return st->via_ch != 0 ? "For devices faster than the Dana."
 		: id[0] == 0
-		? "The IR link isn't encrypted and your app password passes through Pollen."
+		? (st->svc_ch == 0
+			? "The IR link isn't encrypted and your app password passes through Pollen."
+			: "The IR link isn't encrypted and your password passes through Pollen.")
 		: st->fs_ch == PM_FS_OFF
 		? "A stolen pairing key could decrypt IR traffic recorded before."
 		: "Each full handshake takes about 8 s.";
@@ -488,11 +525,10 @@ draw_note(FormPtr f)
 	const char *s;
 
 	/* Under Forward secrecy, or under TLS when the pairing rows are hidden. */
-	erase(NOTE_X, (Coord)((st->via_ch == 0 ? row_y(6) : row_y(3)) + 2), NOTE_W, 11);
+	erase(NOTE_X, (Coord)(row_y(st->note_row) + 2), NOTE_W, 11);
 	s = note_text(f);
 	FntSetFont(stdFont);
-	WinDrawTruncChars(s, (Int16)StrLen(s), NOTE_X,
-		(Coord)((st->via_ch == 0 ? row_y(6) : row_y(3)) + 2), NOTE_W);
+	WinDrawTruncChars(s, (Int16)StrLen(s), NOTE_X, (Coord)(row_y(st->note_row) + 2), NOTE_W);
 }
 
 static void
@@ -667,15 +703,33 @@ same_conn(const pm_account *a, const pm_account *b)
 
 /* The account form */
 
-/* Its items: the pairing only for Pollen, the cache and Delete only when editing. */
+/* Is host Gmail's IMAP server (or the default, "")? */
+static Boolean
+is_gmail(const char *host)
+{
+	return host[0] == 0 || StrCaselessCompare(host, GMAIL_IMAP) == 0
+		|| StrCaselessCompare(host, "imap.googlemail.com") == 0;
+}
+
+/*
+ * Its items: the servers only for Other, the pairing only for Pollen, the
+ * cache and Delete only when editing.
+ */
 static void
 acct_items(void)
 {
 	int n;
 
 	n = 0;
+	st->vis[n ++] = I_SVC;
 	st->vis[n ++] = I_ADDR;
 	st->vis[n ++] = I_PASS;
+	if (st->svc_ch == 1) {
+		st->vis[n ++] = I_AIMAP;
+		st->vis[n ++] = I_AIPORT;
+		st->vis[n ++] = I_ASMTP;
+		st->vis[n ++] = I_ASPORT;
+	}
 	st->vis[n ++] = I_VIA;
 	if (st->via_ch == 0) {
 		st->vis[n ++] = I_PID;
@@ -696,14 +750,35 @@ acct_items(void)
 	st->nvis = (UInt8)n;
 }
 
+/* Moves object id to x on row r. */
+static void
+place(FormPtr f, UInt16 id, Coord x, int r)
+{
+	FrmSetObjectPosition(f, FrmGetObjectIndex(f, id), x, row_y(r));
+}
+
 static void
 acct_layout(FormPtr f)
 {
-	Boolean pollen;
+	Boolean pollen, other;
 	UInt16 id;
+	int r;
 
 	acct_items();
 	pollen = st->via_ch == 0;
+	other = st->svc_ch == 1;
+	/* TLS and the pairing go below the servers when they're shown. */
+	r = other ? 5 : 3;
+	place(f, TrgVia, NOTE_X, r);
+	place(f, LstVia, NOTE_X, r);
+	place(f, FldPid, NOTE_X, r + 1);
+	place(f, FldPkey, 244, r + 1);
+	place(f, TrgFs, NOTE_X, r + 2);
+	place(f, LstFs, NOTE_X, r + 2);
+	st->note_row = (UInt8)(pollen ? r + 3 : r + 1);
+	for (id = FldAImapHost; id <= FldASmtpPort; id ++) {
+		show(f, id, other);
+	}
 	show(f, FldPid, pollen);
 	show(f, FldPkey, pollen);
 	show(f, TrgFs, pollen);
@@ -748,6 +823,11 @@ static void
 acct_fill(FormPtr f)
 {
 	FrmSetTitle(f, st->editing ? "Edit account" : "New account");
+	pop_set(f, TrgSvc, LstSvc, svc_names, 2, st->svc_ch);
+	fld_set(f, FldAImapHost, st->a.imap_host);
+	fld_set(f, FldAImapPort, st->iport);
+	fld_set(f, FldASmtpHost, st->a.smtp_host);
+	fld_set(f, FldASmtpPort, st->sport);
 	fld_set(f, FldAddr, st->a.address);
 	pass_show(f);
 	fld_set(f, FldPid, st->a.pair_id);
@@ -766,6 +846,10 @@ static void
 acct_store(FormPtr f)
 {
 	fld_get(f, FldAddr, st->a.address, PM_IMAP_USER_MAX);
+	fld_get(f, FldAImapHost, st->a.imap_host, PM_TLS_HOST_MAX - 1);
+	fld_get(f, FldAImapPort, st->iport, 5);
+	fld_get(f, FldASmtpHost, st->a.smtp_host, PM_TLS_HOST_MAX - 1);
+	fld_get(f, FldASmtpPort, st->sport, 5);
 	fld_get(f, FldPid, st->a.pair_id, PM_PAIR_ID_MAX);
 	if (st->kept_pkey) {
 		st->pkey[0] = 0;
@@ -799,9 +883,9 @@ srv_fill(FormPtr f)
 
 	MemMove(st->vis, ids, sizeof ids);
 	st->nvis = sizeof ids;
-	fld_set(f, FldImapHost, st->a.imap_host[0] != 0 ? st->a.imap_host : ACCOUNT_IMAP_HOST);
+	fld_set(f, FldImapHost, st->a.imap_host);
 	fld_set(f, FldImapPort, st->iport);
-	fld_set(f, FldSmtpHost, st->a.smtp_host[0] != 0 ? st->a.smtp_host : ACCOUNT_SMTP_HOST);
+	fld_set(f, FldSmtpHost, st->a.smtp_host);
 	fld_set(f, FldSmtpPort, st->sport);
 	fld_set(f, FldHelpHost, st->a.helper_host[0] != 0 ? st->a.helper_host : PM_HELPER_HOST);
 	fld_set(f, FldHelpPort, st->hport);
@@ -818,6 +902,17 @@ srv_store(FormPtr f)
 	fld_get(f, FldHelpPort, st->hport, 5);
 }
 
+/* The servers form's note, only for a STARTTLS port. */
+static void
+srv_note(FormPtr f)
+{
+	erase(74, SRV_NOTE_Y, NOTE_W, 11);
+	if (starttls_port(f, FldImapPort) || starttls_port(f, FldSmtpPort)) {
+		FntSetFont(stdFont);
+		WinDrawChars(PORT_NOTE, (Int16)StrLen(PORT_NOTE), 74, SRV_NOTE_Y);
+	}
+}
+
 static void
 srv_draw(FormPtr f)
 {
@@ -828,6 +923,7 @@ srv_draw(FormPtr f)
 	for (i = 0; i < st->nvis; i ++) {
 		draw_label(f, st->vis[i]);
 	}
+	srv_note(f);
 	draw_head_note();
 	draw_mark(f, st->focus, true);
 }
@@ -1001,7 +1097,15 @@ save_entry(FormPtr f)
 		return;
 	}
 	if (st->a.password[0] == 0 && !st->editing) {
-		entry_note(f, "Enter the app password", I_PASS);
+		entry_note(f, st->svc_ch == 0 ? "Enter the app password" : "Enter the password", I_PASS);
+		return;
+	}
+	if (st->svc_ch == 1 && (st->a.imap_host[0] == 0 || is_gmail(st->a.imap_host))) {
+		entry_note(f, "Enter the IMAP host", I_AIMAP);
+		return;
+	}
+	if (st->svc_ch == 1 && st->a.smtp_host[0] == 0) {
+		entry_note(f, "Enter the SMTP host", I_ASMTP);
 		return;
 	}
 	if (st->via_ch == 0) {
@@ -1097,6 +1201,17 @@ open_entry(Boolean editing, UInt16 idx)
 		account_defaults(&st->a);
 		MemSet(&st->orig, sizeof st->orig, 0);
 	}
+	if (!editing) {
+		/* The service picked on the intro page. */
+		st->a.imap_host[0] = 0;
+		st->a.smtp_host[0] = 0;
+		if (st->svc_ch == 0) {
+			StrCopy(st->a.imap_host, GMAIL_IMAP);
+			StrCopy(st->a.smtp_host, ACCOUNT_SMTP_HOST);
+		}
+	} else {
+		st->svc_ch = is_gmail(st->a.imap_host) ? 0 : 1;
+	}
 	st->via_ch = st->a.via == PM_VIA_DIRECT ? 1 : 0;
 	st->fs_ch = st->a.fs <= PM_FS_WEEKLY ? st->a.fs : PM_FS_WEEKLY;
 	st->pkey[0] = 0;
@@ -1141,6 +1256,27 @@ static void
 apply_choice(FormPtr f, int it)
 {
 	switch (it) {
+	case I_SVC:
+		/* Gmail fills in its servers; Other starts them empty. */
+		acct_store(f);
+		if (st->svc_ch == 0) {
+			StrCopy(st->a.imap_host, GMAIL_IMAP);
+			StrCopy(st->a.smtp_host, ACCOUNT_SMTP_HOST);
+			StrCopy(st->iport, "993");
+			StrCopy(st->sport, "465");
+		} else if (is_gmail(st->a.imap_host)) {
+			st->a.imap_host[0] = 0;
+			st->a.smtp_host[0] = 0;
+		}
+		pop_set(f, TrgSvc, LstSvc, svc_names, 2, st->svc_ch);
+		fld_set(f, FldAImapHost, st->a.imap_host);
+		fld_set(f, FldAImapPort, st->iport);
+		fld_set(f, FldASmtpHost, st->a.smtp_host);
+		fld_set(f, FldASmtpPort, st->sport);
+		acct_layout(f);
+		st->focus = (UInt8)index_of(I_SVC);
+		acct_draw(f);
+		break;
 	case I_VIA:
 		/* The pairing rows come and go with Pollen. */
 		pop_set(f, TrgVia, LstVia, via_names, choice_count(I_VIA), st->via_ch);
@@ -1282,7 +1418,8 @@ field_key(FormPtr f, int it, int k, char ch, EventPtr e)
 			ch = (char)(ch + 32);
 		}
 		if ((ch == ' ' && it != I_PKEY)
-			|| ((it == I_IPORT || it == I_SPORT || it == I_HPORT) && (ch < '0' || ch > '9'))
+			|| ((it == I_IPORT || it == I_SPORT || it == I_HPORT || it == I_AIPORT
+				|| it == I_ASPORT) && (ch < '0' || ch > '9'))
 			|| (it == I_PID && !((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
 				|| ch == '-')))
 		{
@@ -1294,8 +1431,10 @@ field_key(FormPtr f, int it, int k, char ch, EventPtr e)
 		return;
 	}
 	to_field(fp, e, c);
-	if (it == I_PID) {
+	if (it == I_PID || it == I_AIPORT || it == I_ASPORT) {
 		draw_note(f);
+	} else if (it == I_IPORT || it == I_SPORT) {
+		srv_note(f);
 	}
 }
 
@@ -1508,6 +1647,7 @@ list_new(void)
 {
 	st->first_run = false;
 	st->editing = false;
+	st->svc_ch = 0;
 	st->idx = st->n;
 	FrmGotoForm(IntroForm);
 }
@@ -1598,10 +1738,26 @@ intro_draw(FormPtr f)
 
 	WinEraseWindow();
 	FrmDrawForm(f);
-	y = draw_wrap("Gmail needs 2-Step Verification turned on, and an app password "
-		"instead of your usual one.", 8, ROW_TOP + 4, 544);
-	draw_wrap("Make the app password at myaccount.google.com/apppasswords, then "
-		"enter it on the next screen.", 8, (Coord)(y + 6), 544);
+	FntSetFont(boldFont);
+	WinDrawChars("Mail service:", 13, 8, ROW_TOP);
+	y = (Coord)(ROW_TOP + ROW_H + 6);
+	if (st->svc_ch == 0) {
+		y = draw_wrap("Gmail needs 2-Step Verification turned on, and an app password "
+			"instead of your usual one.", 8, y, 544);
+		draw_wrap("Make the app password at myaccount.google.com/apppasswords, then "
+			"enter it on the next screen.", 8, (Coord)(y + 6), 544);
+	} else {
+		y = draw_wrap("You need your IMAP and SMTP host names and your password.", 8, y, 544);
+		draw_wrap("pMail only uses TLS from the start, usually ports 993 and 465. "
+			"Ports 143 and 587 (STARTTLS) won't work.", 8, (Coord)(y + 6), 544);
+	}
+}
+
+static void
+intro_svc(FormPtr f)
+{
+	pop_set(f, TrgSvcIntro, LstSvcIntro, svc_names, 2, st->svc_ch);
+	intro_draw(f);
 }
 
 static void
@@ -1624,13 +1780,22 @@ intro_event(FormPtr f, EventPtr e)
 		fill_screen(f);
 		FrmSetTitle(f, st->first_run ? "Welcome to pMail" : "New account");
 		show(f, BtnIntroCancel, !st->first_run);
-		intro_draw(f);
+		intro_svc(f);
 		heap_mark();
 		return true;
 	case frmUpdateEvent:
 		intro_draw(f);
 		return true;
+	case popSelectEvent:
+		if (e->data.popSelect.selection >= 0) {
+			st->svc_ch = (UInt8)e->data.popSelect.selection;
+			intro_svc(f);
+		}
+		return true;
 	case ctlSelectEvent:
+		if (e->data.ctlSelect.controlID == TrgSvcIntro) {
+			return false;   /* the form shows the list */
+		}
 		if (e->data.ctlSelect.controlID == BtnIntroNext) {
 			open_entry(false, st->idx);
 		} else {
@@ -1647,6 +1812,9 @@ intro_event(FormPtr f, EventPtr e)
 			open_entry(false, st->idx);
 		} else if (k == S_ESC) {
 			intro_back();
+		} else if (k == S_LEFT || k == S_RIGHT || (k == S_CHAR && ch == ' ')) {
+			st->svc_ch = (UInt8)(st->svc_ch ^ 1);
+			intro_svc(f);
 		}
 		return true;
 	default:

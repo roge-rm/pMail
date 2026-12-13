@@ -1,0 +1,17 @@
+# The queue on a server without an archive or Trash: the archive is given up
+# unsent, the delete is an expunge.
+S: * OK [CAPABILITY IMAP4rev1 UIDPLUS MOVE LIST-EXTENDED SPECIAL-USE] ready
+C: a1 SELECT "INBOX"
+S: * 6 EXISTS
+S: * OK [UIDVALIDITY 7] UIDs valid.
+S: a1 OK [READ-WRITE] INBOX selected.
+C: a2 LIST (SPECIAL-USE) "" "*"
+S: a2 OK List completed
+C: a3 LIST "" "*"
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: a3 OK List completed
+C: a4 UID STORE 104 +FLAGS.SILENT (\Deleted)
+S: a4 OK Store completed
+C: a5 UID EXPUNGE 104
+S: * 5 EXPUNGE
+S: a5 OK Expunge completed

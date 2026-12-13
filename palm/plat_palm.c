@@ -229,6 +229,8 @@ pm_plat_recv(long sock, void *buf, unsigned long len,
 	return (long)n;
 }
 
+UInt32 pm_palm_close_ms = 5000;
+
 void
 pm_plat_close(long sock)
 {
@@ -236,7 +238,7 @@ pm_plat_close(long sock)
 
 	if (sock >= 0) {
 		NetLibSocketClose(pm_palm_netref, (NetSocketRef)sock,
-			ticks_for(5000), &err);
+			ticks_for(pm_palm_close_ms), &err);
 	}
 }
 

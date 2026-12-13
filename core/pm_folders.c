@@ -12,7 +12,7 @@ static unsigned char rb[REC_MAX];   /* the record, read or being written */
 
 /* Specials in the order they're listed, after INBOX. */
 static const unsigned char order[] = {
-	PM_BOX_FLAGGED, PM_BOX_SENT, PM_BOX_DRAFTS, PM_BOX_ALL, PM_BOX_JUNK,
+	PM_BOX_FLAGGED, PM_BOX_SENT, PM_BOX_DRAFTS, PM_BOX_ARCHIVE, PM_BOX_ALL, PM_BOX_JUNK,
 	PM_BOX_TRASH, PM_BOX_IMPORTANT
 };
 
@@ -22,7 +22,7 @@ is_inbox(const char *s)
 	return pm_mime_ieq(s, "INBOX");
 }
 
-/* 0 for INBOX, 1 to 7 for the specials in order, 8 for the rest. */
+/* 0 for INBOX, 1 to 8 for the specials in order, 9 for the rest. */
 static int
 rank(const pm_imap_box *b)
 {
@@ -170,7 +170,8 @@ pm_folders_show(const char *name, int flags, char delim, char *out,
 		p = "Inbox";
 	} else {
 		p = name;
-		for (q = name; flags != 0 && delim != 0 && *q != 0; q ++) {
+		/* Gmail's specials by their last part: "[Gmail]/Sent Mail" as "Sent Mail". */
+		for (q = name; flags != 0 && name[0] == '[' && delim != 0 && *q != 0; q ++) {
 			if (*q == delim && q[1] != 0) {
 				p = q + 1;
 			}
@@ -286,20 +287,29 @@ pm_folders_specials(const pm_folders *f, pm_imap *im)
 {
 	int i, t, a;
 
+	/* Just INBOX: not listed yet. */
+	if (f->n <= 1) {
+		return 0;
+	}
 	t = a = -1;
 	for (i = 0; i < f->n; i ++) {
-		if ((f->b[i].flags & PM_BOX_TRASH) && t < 0) {
+		if ((f->b[i].flags & PM_BOX_TRASH) && (t < 0 || !(f->b[t].flags & PM_BOX_TRASH))) {
 			t = i;
+		} else if (t < 0 && pm_imap_trash_name(f->b[i].name, f->delim)) {
+			t = i;   /* a list kept before a Trash by name was marked */
 		}
-		if ((f->b[i].flags & PM_BOX_ALL) && a < 0) {
+		if ((f->b[i].flags & PM_BOX_ARCHIVE) && (a < 0 || !(f->b[a].flags & PM_BOX_ARCHIVE))) {
+			a = i;
+		} else if ((f->b[i].flags & PM_BOX_ALL) && a < 0) {
 			a = i;
 		}
 	}
-	if (t < 0 || a < 0) {
+	/* Gmail lists both; without them it LISTs again, as Gmail's names are the fallback. */
+	if ((t < 0 || a < 0) && (im->caps & PM_CAP_GMAIL)) {
 		return 0;
 	}
-	strcpy(im->trash, f->b[t].name);
-	strcpy(im->allmail, f->b[a].name);
+	strcpy(im->trash, t >= 0 ? f->b[t].name : "");
+	strcpy(im->allmail, a >= 0 ? f->b[a].name : "");
 	im->specials = 1;
 	return 1;
 }
