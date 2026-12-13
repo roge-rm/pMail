@@ -91,7 +91,10 @@ void pm_tls_init(pm_tls *t, unsigned char *buf, unsigned long buf_len);
  * Connect and run the handshake. sess may be NULL; if it holds a
  * session for the same host, it's offered for reuse, and it's updated
  * when the server sends a ticket (in TLS 1.3 that's after the
- * handshake, so on the first read).
+ * handshake, so on the first read). A session for another host is
+ * dropped. If the handshake fails with a session offered, the session
+ * is dropped and, unless the network or certificate failed, the
+ * connect is tried once more without it.
  */
 int pm_tls_open(pm_tls *t, pm_rand *r, const char *host,
 	unsigned short port, pm_tls_session *sess, unsigned long timeout_ms);

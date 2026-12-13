@@ -300,7 +300,9 @@ pm_tls_map_error(int tls_err, unsigned long vflags, int net_err,
 	if (tls_err == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
 		return PM_ERR_CLOSED;
 	}
-	if (tls_err == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) {
+	if (tls_err == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED
+		|| tls_err == MBEDTLS_ERR_SSL_BAD_CERTIFICATE)
+	{
 		if (now < PM_BUILD_TIME
 			|| (vflags & MBEDTLS_X509_BADCERT_FUTURE) != 0)
 		{
@@ -459,10 +461,15 @@ verify_cb(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *flags)
 	return 0;
 }
 
-/* Free mbedTLS's state and wipe the pool (it held the session keys). */
+/*
+ * Free mbedTLS's state and wipe the pool (it held the session keys)
+ * and the write queue (it can hold a login line).
+ */
 static void
 release(pm_tls *t)
 {
+	mbedtls_platform_zeroize(t->out, sizeof t->out);
+	t->out_len = 0;
 	if (t->sock >= 0) {
 		pm_plat_close(t->sock);
 		t->sock = -1;
@@ -489,6 +496,7 @@ release(pm_tls *t)
 	t->live = 0;
 }
 
+
 /* Note the error once, then close and free everything. */
 static int
 fail(pm_tls *t, int tls_err)
@@ -508,7 +516,19 @@ fail(pm_tls *t, int tls_err)
 	return t->err;
 }
 
-/* Keep the session from the last handshake or ticket for the next connect. */
+/* Forget a saved session and wipe its keys. */
+static void
+drop_session(pm_tls_session *ps)
+{
+	mbedtls_platform_zeroize(ps->data, sizeof ps->data);
+	ps->len = 0;
+	ps->valid = 0;
+}
+
+/*
+ * Keep the session from the last handshake or ticket for the next
+ * connect. sess->host was set to this connection's host by offer_session.
+ */
 static void
 save_session(pm_tls *t)
 {
@@ -518,6 +538,7 @@ save_session(pm_tls *t)
 	if (t->sess == NULL) {
 		return;
 	}
+	drop_session(t->sess);
 	mbedtls_ssl_session_init(&s);
 	if (mbedtls_ssl_get_session(&t->ssl, &s) == 0
 		&& mbedtls_ssl_session_save(&s, t->sess->data,
@@ -529,7 +550,10 @@ save_session(pm_tls *t)
 	mbedtls_ssl_session_free(&s);
 }
 
-/* Offer the saved session if it's for this host. */
+/*
+ * Offer the saved session if it's for this host. One for another host
+ * is dropped, so the record only ever holds a session for its host.
+ */
 static void
 offer_session(pm_tls *t, const char *host)
 {
@@ -537,7 +561,15 @@ offer_session(pm_tls *t, const char *host)
 	mbedtls_ssl_session s;
 
 	ps = t->sess;
-	if (ps == NULL || !ps->valid || strcmp(ps->host, host) != 0) {
+	if (ps == NULL) {
+		return;
+	}
+	if (strcmp(ps->host, host) != 0) {
+		drop_session(ps);
+		strcpy(ps->host, host);
+		return;
+	}
+	if (!ps->valid) {
 		return;
 	}
 	mbedtls_ssl_session_init(&s);
@@ -546,7 +578,7 @@ offer_session(pm_tls *t, const char *host)
 	{
 		t->offered = 1;
 	} else {
-		ps->valid = 0;
+		drop_session(ps);
 	}
 	mbedtls_ssl_session_free(&s);
 }
@@ -606,18 +638,10 @@ setup(pm_tls *t, pm_rand *r, const char *host)
 	return 0;
 }
 
-int
-pm_tls_open(pm_tls *t, pm_rand *r, const char *host,
-	unsigned short port, pm_tls_session *sess, unsigned long timeout_ms)
+/* Reset the per-connection state. */
+static void
+reset(pm_tls *t)
 {
-	unsigned long t0;
-	long sock;
-	int err, ret;
-
-	if (t->buf == NULL || t->open || strlen(host) >= PM_TLS_HOST_MAX) {
-		return PM_ERR_PARAM;
-	}
-	release(t);
 	t->err = PM_OK;
 	t->net_err = PM_OK;
 	t->tls_err = 0;
@@ -627,11 +651,51 @@ pm_tls_open(pm_tls *t, pm_rand *r, const char *host,
 	t->resumed = 0;
 	t->group = 0;
 	t->tickets = 0;
-	t->out_len = 0;
 	t->heap_peak = 0;
+	memset(&t->sniff, 0, sizeof t->sniff);
+}
+
+/* Set up, connect and handshake. Returns 0 or an mbedTLS error. */
+static int
+attempt(pm_tls *t, pm_rand *r, const char *host, unsigned short port)
+{
+	unsigned long t0;
+	long sock;
+	int ret;
+
+	ret = setup(t, r, host);
+	if (ret != 0) {
+		return ret;
+	}
+	t0 = pm_plat_msec();
+	sock = pm_plat_connect(host, port, t->timeout_ms);
+	if (sock < 0) {
+		t->net_err = (int)sock;
+		return PM_TLS_EIO;
+	}
+	t->sock = sock;
+	t->open = 1;
+	t->connect_ms = pm_plat_msec() - t0;
+
+	t0 = pm_plat_msec();
+	ret = mbedtls_ssl_handshake(&t->ssl);
+	t->handshake_ms = pm_plat_msec() - t0;
+	return ret;
+}
+
+int
+pm_tls_open(pm_tls *t, pm_rand *r, const char *host,
+	unsigned short port, pm_tls_session *sess, unsigned long timeout_ms)
+{
+	int err, ret;
+
+	if (t->buf == NULL || t->open || strlen(host) >= PM_TLS_HOST_MAX) {
+		return PM_ERR_PARAM;
+	}
+	release(t);
+	reset(t);
 	t->timeout_ms = timeout_ms;
 	t->sess = sess;
-	memset(&t->sniff, 0, sizeof t->sniff);
 
 	/* With the clock before the build date no certificate can pass. */
 	if (pm_plat_time() < PM_BUILD_TIME) {
@@ -642,37 +706,32 @@ pm_tls_open(pm_tls *t, pm_rand *r, const char *host,
 		return err;
 	}
 
-	ret = setup(t, r, host);
+	ret = attempt(t, r, host, port);
+	if (ret != 0 && t->offered) {
+		/*
+		 * A handshake that failed with a saved session drops it. Unless
+		 * the network or the certificate was the problem, try once more
+		 * without it.
+		 */
+		drop_session(sess);
+		if (ret != PM_TLS_EIO && ret != MBEDTLS_ERR_X509_CERT_VERIFY_FAILED
+			&& ret != MBEDTLS_ERR_SSL_BAD_CERTIFICATE)
+		{
+			release(t);
+			reset(t);
+			ret = attempt(t, r, host, port);
+		}
+	}
 	if (ret != 0) {
 		return fail(t, ret);
 	}
-
-	t0 = pm_plat_msec();
-	sock = pm_plat_connect(host, port, timeout_ms);
-	if (sock < 0) {
-		t->net_err = (int)sock;
-		return fail(t, PM_TLS_EIO);
-	}
-	t->sock = sock;
-	t->open = 1;
-	t->connect_ms = pm_plat_msec() - t0;
-
-	t0 = pm_plat_msec();
-	ret = mbedtls_ssl_handshake(&t->ssl);
-	if (ret != 0) {
-		return fail(t, ret);
-	}
-	t->handshake_ms = pm_plat_msec() - t0;
 	t->resumed = t->offered && !t->certs_seen;
 
-	if (sess != NULL) {
-		strcpy(sess->host, host);
-		if (mbedtls_ssl_get_version_number(&t->ssl)
-			== MBEDTLS_SSL_VERSION_TLS1_2)
-		{
-			/* TLS 1.2 tickets come in the handshake. */
-			save_session(t);
-		}
+	if (sess != NULL && mbedtls_ssl_get_version_number(&t->ssl)
+		== MBEDTLS_SSL_VERSION_TLS1_2)
+	{
+		/* TLS 1.2 tickets come in the handshake. */
+		save_session(t);
 	}
 	return PM_OK;
 }

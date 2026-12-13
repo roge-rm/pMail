@@ -12,6 +12,8 @@
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <sys/select.h>
+#include <sys/time.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
@@ -21,6 +23,7 @@
 #include "trust_anchors.h"
 #include "mbedtls/memory_buffer_alloc.h"
 #include "mbedtls/platform_util.h"
+#include "mbedtls/ssl.h"
 
 extern unsigned long pm_host_fake_time;
 
@@ -165,6 +168,8 @@ test_error_map(void)
 		MBEDTLS_X509_BADCERT_NOT_TRUSTED, PM_OK, now) == PM_ERR_BADCERT);
 	CHECK(pm_tls_map_error(MBEDTLS_ERR_X509_CERT_VERIFY_FAILED,
 		MBEDTLS_X509_BADCERT_CN_MISMATCH, PM_OK, now) == PM_ERR_BADCERT);
+	CHECK(pm_tls_map_error(MBEDTLS_ERR_SSL_BAD_CERTIFICATE, 0, PM_OK, now)
+		== PM_ERR_BADCERT);
 	CHECK(pm_tls_map_error(MBEDTLS_ERR_X509_CERT_VERIFY_FAILED,
 		MBEDTLS_X509_BADCERT_EXPIRED, PM_OK, now) == PM_ERR_CERTDATE);
 	CHECK(pm_tls_map_error(MBEDTLS_ERR_X509_CERT_VERIFY_FAILED,
@@ -541,6 +546,123 @@ test_helper_unreachable(void)
 	CHECK(pm_conn_open(&c, "imap.gmail.com", 993, 2000) == PM_ERR_H_REACH);
 }
 
+/*
+ * A stand-in TLS server in a child process: for up to two connections,
+ * reads the ClientHello and answers with a fatal handshake_failure
+ * alert. Exits with the number of connections it took.
+ */
+static pid_t
+fake_tls_server(unsigned short *port)
+{
+	static const unsigned char alert[7] = { 21, 3, 3, 0, 2, 2, 40 };
+	struct sockaddr_in a;
+	socklen_t alen;
+	unsigned char req[512];
+	struct timeval tv;
+	fd_set fds;
+	int ls, s, n, count;
+	pid_t pid;
+
+	ls = socket(AF_INET, SOCK_STREAM, 0);
+	memset(&a, 0, sizeof a);
+	a.sin_family = AF_INET;
+	a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	bind(ls, (struct sockaddr *)&a, sizeof a);
+	listen(ls, 2);
+	alen = sizeof a;
+	getsockname(ls, (struct sockaddr *)&a, &alen);
+	*port = ntohs(a.sin_port);
+	pid = fork();
+	if (pid != 0) {
+		close(ls);
+		return pid;
+	}
+	for (count = 0; count < 2; count ++) {
+		FD_ZERO(&fds);
+		FD_SET(ls, &fds);
+		tv.tv_sec = count == 0 ? 5 : 1;
+		tv.tv_usec = 0;
+		if (select(ls + 1, &fds, NULL, NULL, &tv) <= 0) {
+			break;
+		}
+		s = accept(ls, NULL, NULL);
+		n = (int)read(s, req, sizeof req);
+		n = (int)write(s, alert, sizeof alert);
+		(void)n;
+		usleep(50000);
+		close(s);
+	}
+	_exit(count);
+}
+
+/* Runs one pm_tls_open against the stand-in; returns its connections. */
+static int
+session_run(pm_tls_session *ps, int *err)
+{
+	static unsigned char buf[PM_TLS_BUFSIZE];
+	static pm_tls t;
+	static const unsigned char ent[4] = { 5, 6, 7, 8 };
+	pm_rand r;
+	unsigned short port;
+	pid_t pid;
+	int st;
+
+	pm_rand_mix(&r, NULL, 0, ent, 4);
+	pid = fake_tls_server(&port);
+	pm_tls_init(&t, buf, sizeof buf);
+	*err = pm_tls_open(&t, &r, "127.0.0.1", port, ps, 5000);
+	pm_tls_close(&t);
+	CHECK(!t.live && t.out_len == 0);
+	waitpid(pid, &st, 0);
+	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+/* What happens to a saved session when a connect fails. */
+static void
+test_session_drop(void)
+{
+	static pm_tls_session ps;
+	mbedtls_ssl_session s;
+	size_t len;
+	unsigned i;
+	int err, clean;
+
+	/* A session for another host is dropped and the host changed. */
+	memset(&ps, 0, sizeof ps);
+	strcpy(ps.host, "imap.gmail.com");
+	memset(ps.data, 0xA5, 300);
+	ps.len = 300;
+	ps.valid = 1;
+	CHECK(session_run(&ps, &err) == 1);
+	CHECK(err == PM_ERR_TLS);
+	CHECK(!ps.valid && ps.len == 0 && strcmp(ps.host, "127.0.0.1") == 0);
+	clean = 1;
+	for (i = 0; i < sizeof ps.data; i ++) {
+		clean &= ps.data[i] == 0;
+	}
+	CHECK(clean);
+
+	/* One that won't load is dropped and not offered. */
+	memset(ps.data, 0xA5, 300);
+	ps.len = 300;
+	ps.valid = 1;
+	CHECK(session_run(&ps, &err) == 1);
+	CHECK(!ps.valid && ps.len == 0);
+
+	/* One offered to a server that then fails: dropped, tried once more. */
+	mbedtls_ssl_session_init(&s);
+	s.MBEDTLS_PRIVATE(tls_version) = MBEDTLS_SSL_VERSION_TLS1_3;
+	s.MBEDTLS_PRIVATE(endpoint) = MBEDTLS_SSL_IS_CLIENT;
+	s.MBEDTLS_PRIVATE(ciphersuite) = MBEDTLS_TLS1_3_AES_128_GCM_SHA256;
+	CHECK(mbedtls_ssl_session_save(&s, ps.data, sizeof ps.data, &len) == 0);
+	mbedtls_ssl_session_free(&s);
+	ps.len = (unsigned long)len;
+	ps.valid = 1;
+	CHECK(session_run(&ps, &err) == 2);
+	CHECK(err == PM_ERR_TLS);
+	CHECK(!ps.valid && ps.len == 0 && ps.data[0] == 0);
+}
+
 int
 main(void)
 {
@@ -559,6 +681,7 @@ main(void)
 	test_helper_reply();
 	test_helper_session();
 	test_helper_unreachable();
+	test_session_drop();
 	if (failures != 0) {
 		printf("%d failed\n", failures);
 		return 1;
