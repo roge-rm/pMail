@@ -1,4 +1,4 @@
-/* Made by tools/make_trust_anchors.py from third_party/trust/. Don't edit. */
+/* Made from the certificates in third_party/trust/. Don't edit. */
 /* gtsr1.pem, gtsr2.pem, gtsr3.pem, gtsr4.pem, gsr1.pem */
 #include "trust_anchors.h"
 

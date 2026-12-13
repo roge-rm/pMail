@@ -1,4 +1,4 @@
-/* Built-in trust anchors; trust_anchors.c is made by tools/make_trust_anchors.py. */
+/* Built-in trust anchors; trust_anchors.c is made from third_party/trust/. */
 #ifndef PM_TRUST_ANCHORS_H
 #define PM_TRUST_ANCHORS_H
 

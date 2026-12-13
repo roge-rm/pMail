@@ -6,8 +6,8 @@
  *
  * User and password come from PMAIL_USER and PMAIL_PASS in the
  * environment. Defaults to imap.gmail.com 993 with TLS here; --via goes
- * through a TLS helper (Pollen, tools/tls-helper.py or
- * tools/imap-fake.py), --plain talks plain IMAP to HOST PORT. Text is
+ * through a TLS helper (Pollen or tools/tls-helper.py),
+ * --plain talks plain IMAP to HOST PORT. Text is
  * Latin-1 inside and printed as UTF-8.
  */
 #include <stdio.h>

@@ -1,6 +1,6 @@
 # Trust anchors
 
-Root certificates built into pMail, made into core/trust_anchors.c by tools/make_trust_anchors.py.
+Root certificates built into pMail, built into core/trust_anchors.c as DER arrays.
 
 - gtsr1.pem to gtsr4.pem: GTS Root R1 to R4, from https://pki.goog/repository/ (https://pki.goog/repo/certs/gtsrN.pem)
 - gsr1.pem: GlobalSign Root CA (R1), which cross-signs the GTS roots, from https://secure.globalsign.com/cacert/root-r1.crt (DER, converted to PEM)

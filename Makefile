@@ -70,7 +70,9 @@ $(B)/pMail.prc: $(B)/pMail $(B)/bin.stamp palm/pMail.def
 $(B) $(PB) $(PB)/raw $(PB)/obj:
 	mkdir -p $@
 
+# Runs the app in Frond with a local test script, not part of the repo.
 run: $(B)/pMail.prc
+	@test -f tools/frond-run.py || { echo "make run needs tools/frond-run.py"; exit 1; }
 	python3 tools/frond-run.py $<
 
 # Host build of core/ and mbedTLS, for tests on Linux. PM_TLS_MEMSTATS
