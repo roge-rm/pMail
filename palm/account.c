@@ -2,6 +2,14 @@
 #include <PalmOS.h>
 #include "plat_palm.h"
 #include "account.h"
+#include "lock.h"
+
+/* The sealed secrets: password padded to PW_LEN, then the pairing key. */
+#define PW_LEN      (PM_IMAP_USER_MAX + 1)
+#define SEAL_PLAIN  (PW_LEN + PM_PSK_KEY_LEN)
+#define SEAL_LEN    (SEAL_PLAIN + PM_LOCK_OVERHEAD)
+
+static UInt32 address_hash(const char *address);
 
 static DmOpenRef
 open_db(void)
@@ -54,6 +62,34 @@ take_str(const UInt8 *p, UInt32 size, UInt32 *pos, char *out, UInt32 max)
 	return true;
 }
 
+/*
+ * The password and key from a sealed blob, with the lock's key or the
+ * one before a change. ACCOUNT_KEYED, ACCOUNT_OLDKEY or ACCOUNT_UNREAD.
+ */
+static UInt8
+open_secrets(pm_account *a, const UInt8 *in, UInt32 len)
+{
+	UInt8 plain[SEAL_PLAIN];
+	const pm_lock_key *k;
+	unsigned long n;
+	UInt8 how;
+	int i;
+
+	how = ACCOUNT_UNREAD;
+	for (i = 0; i < 2 && how == ACCOUNT_UNREAD; i ++) {
+		k = lock_open_key(i);
+		if (k != NULL && pm_lock_open(k, PM_LOCK_KIND_ACCOUNT, address_hash(a->address),
+			in, len, plain, &n) == PM_OK && n == SEAL_PLAIN && plain[PW_LEN - 1] == 0)
+		{
+			MemMove(a->password, plain, PW_LEN);
+			MemMove(a->pair_key, plain + PW_LEN, PM_PSK_KEY_LEN);
+			how = i == 0 ? ACCOUNT_KEYED : ACCOUNT_OLDKEY;
+		}
+	}
+	MemSet(plain, sizeof plain, 0);
+	return how;
+}
+
 Err
 account_load(UInt16 index, pm_account *a)
 {
@@ -62,7 +98,9 @@ account_load(UInt16 index, pm_account *a)
 	const UInt8 *p;
 	UInt32 size, pos;
 	Err err;
+	Boolean sealed;
 
+	sealed = false;
 	MemSet(a, sizeof *a, 0);
 	a->body_kb = ACCOUNT_BODY_KB;
 	a->cache_kb = ACCOUNT_CACHE_KB;
@@ -111,6 +149,16 @@ account_load(UInt16 index, pm_account *a)
 						a->last_dhe = ((UInt32)p[pos + 2] << 24) | ((UInt32)p[pos + 3] << 16)
 							| ((UInt32)p[pos + 4] << 8) | p[pos + 5];
 						pos += 6;
+						if (p[0] >= 5 && (a->flags & ACCOUNT_SEALED)) {
+							sealed = true;
+							a->stored = ACCOUNT_UNREAD;
+							if (pos + 2 <= size
+								&& pos + 2 + ((p[pos] << 8) | p[pos + 1]) <= size)
+							{
+								a->stored = open_secrets(a, p + pos + 2,
+									(UInt32)((p[pos] << 8) | p[pos + 1]));
+							}
+						}
 					} else {
 						a->pair_id[0] = 0;
 					}
@@ -123,6 +171,12 @@ account_load(UInt16 index, pm_account *a)
 	if (err != errNone) {
 		account_wipe(a);
 		return err;
+	}
+	if (!sealed && !lock_plain_ok()) {
+		/* Plain with a passphrase set and nothing pending: not taken, it's asked for again. */
+		MemSet(a->password, sizeof a->password, 0);
+		MemSet(a->pair_key, sizeof a->pair_key, 0);
+		a->stored = ACCOUNT_UNREAD;
 	}
 	if (a->imap_host[0] == 0) {
 		StrCopy(a->imap_host, ACCOUNT_IMAP_HOST);
@@ -179,7 +233,22 @@ account_conn_cfg(const pm_account *a, pm_conn_cfg *cfg)
 		cfg->pair.fs = a->fs;
 		cfg->pair.last_dhe = a->last_dhe;
 		account_tickets_name(a->address, cfg->pair.store);
+		cfg->pair.seal = lock_key();
+		cfg->pair.rnd = lock_rnd();
 	}
+}
+
+Boolean
+account_ready(const pm_account *a)
+{
+	UInt8 any;
+	int i;
+
+	any = 0;
+	for (i = 0; i < PM_PSK_KEY_LEN; i ++) {
+		any |= a->pair_key[i];
+	}
+	return a->password[0] != 0 && (!account_paired(a) || any != 0);
 }
 
 void
@@ -208,6 +277,20 @@ put16(UInt8 *p, UInt16 v)
 	p[1] = (UInt8)v;
 }
 
+/* Zeros a record before it's removed, so its secrets don't stay in freed storage. */
+static void
+clear_rec(DmOpenRef db, UInt16 i)
+{
+	MemHandle h;
+
+	h = DmGetRecord(db, i);
+	if (h != NULL) {
+		DmSet(MemHandleLock(h), 0, MemHandleSize(h), 0);
+		MemHandleUnlock(h);
+		DmReleaseRecord(db, i, true);
+	}
+}
+
 Err
 account_save(UInt16 index, const pm_account *a)
 {
@@ -216,17 +299,25 @@ account_save(UInt16 index, const pm_account *a)
 	MemHandle h;
 	UInt8 *rec;
 	UInt32 size, pos;
-	UInt16 n;
+	UInt16 n, flags;
 	Err err;
 	const char *str[4];
+	const pm_lock_key *k;
 	int i;
 
+	if (lock_blocked()) {
+		return dmErrReadOnly;
+	}
+	k = lock_key();
 	str[0] = a->address;
-	str[1] = a->password;
+	str[1] = k != NULL ? "" : a->password;
 	str[2] = a->imap_host;
 	str[3] = a->helper_host;
 	size = ACCOUNT_FIXED + 4 + 2 + StrLen(a->smtp_host) + 1
 		+ StrLen(a->pair_id) + 1 + PM_PSK_KEY_LEN + 6;
+	if (k != NULL) {
+		size += 2 + SEAL_LEN;
+	}
 	for (i = 0; i < 4; i ++) {
 		size += StrLen(str[i]) + 1;
 	}
@@ -234,11 +325,15 @@ account_save(UInt16 index, const pm_account *a)
 	if (rec == NULL) {
 		return memErrNotEnoughSpace;
 	}
+	flags = (UInt16)(a->flags & ~ACCOUNT_SEALED);
+	if (k != NULL) {
+		flags |= ACCOUNT_SEALED;
+	}
 	rec[0] = ACCOUNT_VERSION;
 	rec[1] = a->via;
 	put16(rec + 2, a->imap_port);
 	put16(rec + 4, a->helper_port);
-	put16(rec + 6, a->flags);
+	put16(rec + 6, flags);
 	pos = ACCOUNT_FIXED;
 	for (i = 0; i < 4; i ++) {
 		n = (UInt16)(StrLen(str[i]) + 1);
@@ -254,23 +349,47 @@ account_save(UInt16 index, const pm_account *a)
 	pos += StrLen(a->smtp_host) + 1;
 	MemMove(rec + pos, a->pair_id, (Int32)(StrLen(a->pair_id) + 1));
 	pos += StrLen(a->pair_id) + 1;
-	MemMove(rec + pos, a->pair_key, PM_PSK_KEY_LEN);
+	if (k == NULL) {
+		MemMove(rec + pos, a->pair_key, PM_PSK_KEY_LEN);
+	} else {
+		MemSet(rec + pos, PM_PSK_KEY_LEN, 0);
+	}
 	pos += PM_PSK_KEY_LEN;
 	rec[pos] = a->fs;
 	rec[pos + 1] = 0;
 	put16(rec + pos + 2, (UInt16)(a->last_dhe >> 16));
 	put16(rec + pos + 4, (UInt16)a->last_dhe);
+	pos += 6;
 
 	err = errNone;
-	id = DmFindDatabase(0, ACCOUNT_DB_NAME);
-	if (id == 0) {
+	if (k != NULL) {
+		/* Sealed in place: the plain secrets go where the nonce ends. */
+		UInt8 *b;
+
+		put16(rec + pos, SEAL_LEN);
+		b = rec + pos + 2;
+		MemSet(b + 12, SEAL_PLAIN, 0);
+		StrNCopy((char *)b + 12, a->password, PW_LEN - 1);
+		MemMove(b + 12 + PW_LEN, a->pair_key, PM_PSK_KEY_LEN);
+		if (lock_rnd() == NULL || pm_lock_seal(k, PM_LOCK_KIND_ACCOUNT,
+			address_hash(a->address), lock_rnd(), b + 12, SEAL_PLAIN, b) != PM_OK)
+		{
+			err = dmErrMemError;
+		}
+	}
+	id = err == errNone ? DmFindDatabase(0, ACCOUNT_DB_NAME) : 0;
+	if (id == 0 && err == errNone) {
 		err = DmCreateDatabase(0, ACCOUNT_DB_NAME, 'RMRF', ACCOUNT_DB_TYPE, false);
 		if (err == errNone) {
 			id = DmFindDatabase(0, ACCOUNT_DB_NAME);
 		}
 	}
 	db = id != 0 ? DmOpenDatabase(0, id, dmModeReadWrite) : NULL;
-	if (db == NULL) {
+	if (err != errNone) {
+		if (db != NULL) {
+			DmCloseDatabase(db);
+		}
+	} else if (db == NULL) {
 		if (err == errNone) {
 			err = DmGetLastErr();
 		}
@@ -296,6 +415,7 @@ account_save(UInt16 index, const pm_account *a)
 			if (err != errNone) {
 				DmRemoveRecord(db, n);
 			} else if (replace) {
+				clear_rec(db, (UInt16)(n + 1));
 				DmRemoveRecord(db, n + 1);
 			}
 		}
@@ -318,6 +438,7 @@ account_delete(UInt16 index)
 	if (db == NULL) {
 		return dmErrCantFind;
 	}
+	clear_rec(db, index);
 	err = DmRemoveRecord(db, index);
 	DmCloseDatabase(db);
 	return err;
@@ -371,7 +492,9 @@ account_note_dhe(UInt16 index, const char *address, UInt32 t)
 	if (a == NULL) {
 		return;
 	}
-	if (account_load(index, a) == errNone && StrCaselessCompare(a->address, address) == 0) {
+	if (account_load(index, a) == errNone && a->stored != ACCOUNT_UNREAD
+		&& StrCaselessCompare(a->address, address) == 0)
+	{
 		a->last_dhe = t;
 		account_save(index, a);
 	}

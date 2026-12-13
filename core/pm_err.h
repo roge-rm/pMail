@@ -51,6 +51,9 @@
 #define PM_ERR_STORE     -50  /* the device's storage failed or is full */
 #define PM_ERR_NOENT     -51  /* not in the cache */
 #define PM_ERR_CORRUPT   -52  /* cache contents not readable */
+#define PM_ERR_PASSPHRASE -53 /* wrong passphrase for the app lock */
+#define PM_ERR_NOPASS    -54  /* the account has no password or pairing key kept */
+#define PM_ERR_LOCKED    -55  /* sealed in the cache and pMail is locked */
 
 /* SMTP and addresses (server text in pm_smtp.text, the address in pm_smtp.bad) */
 #define PM_ERR_SMTP_NO   -60  /* server refused with a 5xx */

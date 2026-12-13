@@ -80,6 +80,18 @@ void mail_draw(void);
 /* Swaps the active form for form id (MainForm or LabelsForm) at once: the old one is deleted, the new one isn't drawn. */
 void form_swap(UInt16 id);
 
+/* Wipes the account's password and pairing key from memory (the Dana is going to sleep, locked). */
+void mail_forget(void);
+
+/* Locked: the connection closes without a word to the server, the secrets go. */
+void mail_locked(void);
+
+/* Start again: mail's cache is closed and its list emptied, so the caches can be deleted. */
+void mail_drop_cache(void);
+
+/* Unlocked: the password and key are read back. */
+void mail_unlocked(void);
+
 /* Logs out and frees everything, at app exit. */
 void mail_stop(void);
 

@@ -8,6 +8,8 @@
 #include "plat_palm.h"
 #include "applog.h"
 #include "compose.h"
+#include "cryptocheck.h"
+#include "lock.h"
 #include "mailview.h"
 #include "mailview_int.h"
 #include "setup.h"
@@ -126,12 +128,28 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 	stack_paint();
 	pm_palm_status = NULL;
 	pm_palm_debug_load();
+#ifdef PM_CRYPTO_CHECK
+	applog_open();
+	cryptocheck_run();
+#endif
 
-	FrmGotoForm(MainForm);
+	/* With a passphrase set, nothing shows until it's typed. */
+	lock_init();
+	if (!lock_due() || lock_run()) {
+		FrmGotoForm(MainForm);
+	}
 	do {
+		/* After a sleep or the idle time the lock form comes first; false means pMail is being left. */
+		lock_idle_check();
+		if (lock_due()) {
+			lock_run();
+		}
 		/* Start once the form is up, then wait for keys. */
-		EvtGetEvent(&e, started ? mail_wait() : 10);
+		EvtGetEvent(&e, lock_idle_wait(started ? mail_wait() : 10));
 		pm_palm_stir((UInt32)e.eType);
+		if (e.eType == keyDownEvent || e.eType == penDownEvent) {
+			lock_input();
+		}
 		if (e.eType == nilEvent && started) {
 			mail_tick();
 		}
@@ -140,6 +158,7 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 			if (!mail_start(0)) {
 				setup_first_run();
 			}
+			lock_log();
 			continue;
 		}
 		if (SysHandleEvent(&e))
@@ -164,6 +183,7 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 	setup_stop();
 	compose_stop();
 	mail_stop();
+	lock_stop();
 	pm_palm_net_close();
 	return 0;
 }

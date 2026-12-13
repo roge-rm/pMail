@@ -12,11 +12,18 @@
  *  16  each ticket: PSK 32, lifetime 4, age_add 4, received 4, length 2,
  *      then the ticket bytes, in a PM_PAIR_SLOT-byte slot
  * Numbers are big-endian. A ticket is taken out when offered (one use).
+ *
+ * With a lock key (seal) the record is "pMT2" and the same header, then
+ * everything from byte 16 on sealed with pm_lock_seal (kind
+ * PM_LOCK_KIND_TICKETS, id the first 4 check bytes), PM_PAIR_SEALED_REC
+ * bytes in all. A plain record still loads with a key and is sealed on
+ * the next write; a sealed one without the key loads as no tickets.
  */
 #ifndef PM_PAIR_H
 #define PM_PAIR_H
 
 #include "pm_psk.h"
+#include "pm_lock.h"
 
 #define PM_PAIR_ID_MAX   16     /* a-z, 0-9 and '-' */
 #define PM_PAIR_TICKETS  2      /* kept at once, the newest */
@@ -24,6 +31,7 @@
 #define PM_PAIR_AGE_MAX  604800UL   /* 7 days, the TLS 1.3 cap */
 #define PM_PAIR_SLOT     (46 + PM_PSK_TICKET_MAX)
 #define PM_PAIR_REC      (16 + PM_PAIR_TICKETS * PM_PAIR_SLOT)
+#define PM_PAIR_SEALED_REC (PM_PAIR_REC + PM_LOCK_OVERHEAD)
 
 /* Forward secrecy: how often a full handshake (psk_dhe_ke with the paired key) is done. */
 #define PM_FS_OFF     0   /* psk_ke with the paired key, no tickets */
@@ -37,6 +45,8 @@ typedef struct {
 	int fs;                        /* PM_FS_* */
 	unsigned long last_dhe;        /* pm_plat_time of the last full handshake, 0 never */
 	char store[PM_PAIR_STORE_MAX]; /* ticket store name, "" for none */
+	const pm_lock_key *seal;       /* NULL to keep tickets plain */
+	pm_rand *rnd;                  /* for sealing, with seal */
 } pm_pair;
 
 /* 1 if id is a pairing identity: 1 to 16 of a-z, 0-9 and '-'. */
@@ -58,6 +68,13 @@ int pm_pair_keep(const pm_pair *p, const pm_psk_ticket *tk, int n,
 
 /* Usable tickets in the store, for tests and the log. */
 int pm_pair_count(const pm_pair *p, unsigned long now);
+
+/*
+ * Rewrite the store of from (read with from's seal, or plain) with to's
+ * seal, or plain if to has none. Tickets that can't be read are dropped.
+ * PM_OK or an error.
+ */
+int pm_pair_reseal(const pm_pair *from, const pm_pair *to, unsigned long now);
 
 /* Wipe every ticket in the named store. */
 void pm_pair_wipe(const char *store);

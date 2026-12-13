@@ -32,6 +32,9 @@ void pm_sha256_update(pm_sha256 *c, const void *data, unsigned long len);
 void pm_sha256_final(pm_sha256 *c, unsigned char out[32]);
 void pm_sha256_hash(const void *data, unsigned long len, unsigned char out[32]);
 
+/* One compression of a 64-byte block into the 8-word state (for PBKDF2). */
+void pm_sha256_block(pm_u32 st[8], const unsigned char block[64]);
+
 /* HMAC-SHA256 */
 typedef struct pm_hmac {
 	pm_sha256 sha;
@@ -72,9 +75,14 @@ void pm_chacha20_xor(const unsigned char key[32], pm_u32 counter,
 	unsigned char *out, unsigned long len);
 
 /* Poly1305 (RFC 8439), in pieces. */
+/*
+ * s holds 5 r1 .. 5 r9 then r0 .. r9, 13-bit limbs of r, so column i of
+ * the product reads s[9 + i] down to s[i]. h is ten 13-bit limbs (a limb
+ * may be a bit over after a block).
+ */
 typedef struct pm_poly1305 {
-	pm_u32 r[10];
-	pm_u32 h[10];
+	unsigned short s[19];
+	unsigned short h[10];
 	pm_u32 pad[8];
 	unsigned char buf[16];
 	unsigned int used;

@@ -50,6 +50,9 @@ pm_err_text(int err)
 	case PM_ERR_STORE:    return "Storage full, make the cache smaller in Settings";
 	case PM_ERR_NOENT:    return "Not in the cache";
 	case PM_ERR_CORRUPT:  return "Cache unreadable, clear it in Settings";
+	case PM_ERR_PASSPHRASE: return "Wrong passphrase";
+	case PM_ERR_NOPASS:   return "No password kept, enter it in Settings";
+	case PM_ERR_LOCKED:   return "pMail is locked";
 	case PM_ERR_SMTP_NO:  return "The mail server refused to send it";
 	case PM_ERR_SMTP_TEMP: return "The mail server can't take it now, try again later";
 	case PM_ERR_RCPT:     return "The mail server refused an address";

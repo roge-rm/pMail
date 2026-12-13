@@ -22,6 +22,12 @@
  *      UInt8   forward secrecy, PM_FS_* (Weekly by default)
  *      UInt8   0
  *      UInt32  time of the last full handshake, seconds since 1970, 0 never
+ *   then, version 5 and later, with ACCOUNT_SEALED in the flags (a
+ *   passphrase is set; the password above is "" and the key zeros):
+ *      UInt16  length of what follows
+ *      the password padded with NULs to PM_IMAP_USER_MAX + 1 bytes and the
+ *      16-byte key, sealed with pm_lock_seal (kind PM_LOCK_KIND_ACCOUNT,
+ *      id the address hash, so a record can't be passed off as another's)
  * Anything past what a version knows is skipped, so later versions can add
  * more at the end. A version 1 record has the defaults, 4 and 300, and
  * version 1 and 2 records smtp.gmail.com:465. An empty IMAP, SMTP or
@@ -45,7 +51,8 @@
 
 #define ACCOUNT_DB_NAME  "pMail Accounts"
 #define ACCOUNT_DB_TYPE  'acct'
-#define ACCOUNT_VERSION  4
+#define ACCOUNT_VERSION  5
+#define ACCOUNT_SEALED   0x0001   /* flags: the secrets are sealed */
 #define ACCOUNT_FIXED    8   /* bytes before the strings */
 
 #define ACCOUNT_IMAP_HOST  "imap.gmail.com"
@@ -77,9 +84,19 @@ typedef struct {
 	UInt8 pair_key[PM_PSK_KEY_LEN];
 	UInt8 fs;                           /* PM_FS_* */
 	UInt32 last_dhe;
+	UInt8 stored;                       /* ACCOUNT_PLAIN etc., how the secrets were read */
 } pm_account;
 
+/* How account_load found the secrets. */
+#define ACCOUNT_PLAIN   0   /* in the clear */
+#define ACCOUNT_KEYED   1   /* sealed with the lock's key */
+#define ACCOUNT_OLDKEY  2   /* sealed with the key before a change, not finished */
+#define ACCOUNT_UNREAD  3   /* sealed and locked, or damaged: no password or key */
+
 #define account_paired(a)  ((a)->via == PM_VIA_HELPER && (a)->pair_id[0] != 0)
+
+/* True if the account has a password, and a pairing key when it's paired. */
+Boolean account_ready(const pm_account *a);
 
 /* Number of accounts, 0 if there's no database. */
 UInt16 account_count(void);
@@ -97,7 +114,9 @@ void account_defaults(pm_account *a);
 
 /*
  * Write account index (an existing one, or account_count() to add at the
- * end), making the database if there is none.
+ * end), making the database if there is none. The secrets are sealed
+ * when lock_key() gives a key. dmErrReadOnly while locked. The old record
+ * is cleared once the new one is in.
  */
 Err account_save(UInt16 index, const pm_account *a);
 

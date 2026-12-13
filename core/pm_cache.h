@@ -16,15 +16,28 @@
  * Store layout, record by record:
  *   0     meta: magic, byte count used, free list head, folder table
  *         (name, directory record, when last opened, records held)
- *   other a folder's directory (UID and record number of each header and
- *         body), a header, a body, or a free record holding the number of
- *         the next free one
+ *   other a folder's directory (UID, record number and flags of each
+ *         header, UID and record number of each body), a header, a body,
+ *         or a free record holding the number of the next free one
  * Directory and meta records are the structs below as they sit in memory,
  * so a store only reads back on the platform and build that wrote it; one
  * that doesn't match is cleared. Header and body records are byte by byte.
  * Nothing in a record points anywhere. Writes go record first, then the
  * directory, then meta, so a power loss leaves at worst a record no
  * directory lists (it stays until the cache is cleared).
+ *
+ * With pm_lock_stores' seal key set, meta, header and body records are
+ * written sealed (pm_lock_rec_seal; the kind and record number as the
+ * associated data); directories hold only UIDs, record numbers and flags
+ * and stay plain, so a sync's flags pass opens no header. The flags in the
+ * directory are the ones that count; a header record keeps those it came
+ * with. Either kind of record reads back, so a store can be half
+ * converted, unless pm_lock_stores.strict is set: then a plain meta record
+ * clears the store, a plain header empties its folder (the next sync
+ * fetches it again) and a plain body is dropped. A sealed meta record
+ * without the key makes open give PM_ERR_LOCKED and leaves the store as
+ * it is. A directory from before the flags were kept (version 1) is
+ * brought up to date when it's read, its flags taken from the headers.
  */
 #ifndef PM_CACHE_H
 #define PM_CACHE_H
@@ -40,9 +53,11 @@
 #define PM_CACHE_BODY_MAX  30000UL    /* most text a body can keep */
 #define PM_CACHE_BODY_BUF  32000UL    /* buffer that always holds a body record */
 #define PM_CACHE_OVERHEAD  8          /* what a record costs beyond its bytes */
+#define PM_CACHE_CONV_BUF  (PM_CACHE_BODY_BUF + 32)   /* scratch for pm_cache_convert */
 
 typedef struct {
 	unsigned long uid, rec;
+	unsigned char flags;                   /* PM_IMAP_SEEN etc. */
 } pm_cache_hent;
 
 typedef struct {
@@ -188,5 +203,16 @@ int pm_cache_body_put(pm_cache *c, const pm_imap_msg *m, const pm_imap_body *b,
 int pm_cache_body_get(pm_cache *c, unsigned long uid, pm_imap_msg *m,
 	pm_imap_body *b, char *buf, unsigned long max, unsigned long *len,
 	int *restart);
+
+/*
+ * Rewrite every meta, header and body record sealed or plain as
+ * pm_lock_stores says (sealed with an older key counts as not), leaving
+ * those already right. buf is scratch of max bytes, at least
+ * PM_CACHE_CONV_BUF. A record that can't be opened, or a body too big to
+ * seal, is dropped. Calls pm_prog(PM_PROG_COUNT) as it goes. No folder is
+ * current afterwards. PM_ERR_LOCKED if the key is gone midway; run it
+ * again to finish.
+ */
+int pm_cache_convert(pm_cache *c, unsigned char *buf, unsigned long max);
 
 #endif

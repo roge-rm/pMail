@@ -47,6 +47,11 @@
 #define BtnListDone 1102
 #define BtnListNew 1103
 #define BtnListEdit 1104
+#define BtnListPass 1105
+#define BtnListRemove 1106
+#define ChkListCache 1107
+#define TrgListIdle 1108
+#define LstListIdle 1109
 
 #define IntroForm 1110
 #define BtnIntroNext 1111
@@ -101,3 +106,18 @@
 #define FldDelText 1181
 #define BtnDelYes 1182
 #define BtnDelNo 1183
+
+/* The app lock (lock.c) */
+#define LockForm 1400
+#define FldPass1 1401
+#define FldPass2 1402
+#define FldPass3 1403
+#define BtnLockOk 1404
+#define BtnLockAgain 1405
+#define PassForm 1410
+#define BtnPassOk 1414
+#define BtnPassCancel 1415
+#define ConfirmForm 1420
+#define FldConfText 1421
+#define BtnConfYes 1422
+#define BtnConfNo 1423

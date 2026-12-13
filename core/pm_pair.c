@@ -80,6 +80,13 @@ slot_ok(const unsigned char *s, unsigned long now)
 	return age < life && age < PM_PAIR_AGE_MAX;
 }
 
+/* The id a sealed record is bound to: the first 4 bytes of its check value. */
+static pm_u32
+seal_id(const unsigned char *fp)
+{
+	return (pm_u32)get32(fp);
+}
+
 /*
  * Open the store and read its record into rec, keeping only usable
  * tickets for this pairing, packed from slot 0. Returns how many, with
@@ -88,9 +95,10 @@ slot_ok(const unsigned char *s, unsigned long now)
 static int
 load(const pm_pair *p, unsigned char *rec, unsigned long now, long *h)
 {
+	unsigned char raw[PM_PAIR_SEALED_REC];
 	unsigned char fp[8];
-	unsigned long len;
-	int i, n, count;
+	unsigned long len, out;
+	int i, n, count, ok;
 
 	*h = -1;
 	if (p->store[0] == 0 || p->id[0] == 0) {
@@ -101,17 +109,29 @@ load(const pm_pair *p, unsigned char *rec, unsigned long now, long *h)
 		return (int)*h;
 	}
 	memset(rec, 0, PM_PAIR_REC);
-	if (pm_plat_store_get(*h, 0, rec, PM_PAIR_REC, &len) != PM_OK
-		|| len != PM_PAIR_REC)
-	{
+	ok = 0;
+	if (pm_plat_store_get(*h, 0, raw, sizeof raw, &len) == PM_OK) {
+		if (len == PM_PAIR_REC && memcmp(raw, "pMT1", 4) == 0) {
+			memcpy(rec, raw, PM_PAIR_REC);
+			ok = 1;
+		} else if (len == PM_PAIR_SEALED_REC && memcmp(raw, "pMT2", 4) == 0
+			&& p->seal != NULL && pm_lock_key_ok(p->seal)
+			&& pm_lock_open(p->seal, PM_LOCK_KIND_TICKETS, seal_id(raw + 4),
+				raw + 16, PM_PAIR_SEALED_REC - 16, rec + 16, &out) == PM_OK)
+		{
+			memcpy(rec, "pMT1", 4);
+			memcpy(rec + 4, raw + 4, 12);
+			ok = 1;
+		}
+		pm_wipe(raw, sizeof raw);
+	}
+	if (!ok) {
 		memset(rec, 0, PM_PAIR_REC);
 		return 0;
 	}
 	fingerprint(p, fp);
 	count = rec[12];
-	if (memcmp(rec, "pMT1", 4) != 0 || memcmp(rec + 4, fp, 8) != 0
-		|| count > PM_PAIR_TICKETS)
-	{
+	if (memcmp(rec + 4, fp, 8) != 0 || count > PM_PAIR_TICKETS) {
 		pm_wipe(rec, PM_PAIR_REC);
 		return 0;
 	}
@@ -130,7 +150,10 @@ load(const pm_pair *p, unsigned char *rec, unsigned long now, long *h)
 	return n;
 }
 
-/* Write rec with n tickets, wipe it and close the store. */
+/*
+ * Write rec with n tickets, sealed if p has a seal, wipe it and close the
+ * store. rec has room for PM_PAIR_SEALED_REC bytes.
+ */
 static int
 save(const pm_pair *p, unsigned char *rec, int n, long h)
 {
@@ -140,8 +163,21 @@ save(const pm_pair *p, unsigned char *rec, int n, long h)
 	fingerprint(p, rec + 4);
 	rec[12] = (unsigned char)n;
 	rec[13] = rec[14] = rec[15] = 0;
-	err = pm_plat_store_put(h, 0, rec, PM_PAIR_REC, NULL, 0);
-	pm_wipe(rec, PM_PAIR_REC);
+	if (p->seal == NULL) {
+		err = pm_plat_store_put(h, 0, rec, PM_PAIR_REC, NULL, 0);
+	} else if (!pm_lock_key_ok(p->seal) || p->rnd == NULL) {
+		/* Locked since: nothing is written in the clear. */
+		err = PM_ERR_PARAM;
+	} else {
+		rec[3] = '2';
+		memmove(rec + 16 + 12, rec + 16, PM_PAIR_REC - 16);
+		err = pm_lock_seal(p->seal, PM_LOCK_KIND_TICKETS, seal_id(rec + 4), p->rnd,
+			rec + 16 + 12, PM_PAIR_REC - 16, rec + 16);
+		if (err == PM_OK) {
+			err = pm_plat_store_put(h, 0, rec, PM_PAIR_SEALED_REC, NULL, 0);
+		}
+	}
+	pm_wipe(rec, PM_PAIR_SEALED_REC);
 	pm_plat_store_close(h);
 	return err;
 }
@@ -149,7 +185,7 @@ save(const pm_pair *p, unsigned char *rec, int n, long h)
 int
 pm_pair_take(const pm_pair *p, pm_psk_ticket *tk, unsigned long now)
 {
-	unsigned char rec[PM_PAIR_REC];
+	unsigned char rec[PM_PAIR_SEALED_REC];
 	const unsigned char *s;
 	long h;
 	int n, i, best;
@@ -191,7 +227,7 @@ pm_pair_take(const pm_pair *p, pm_psk_ticket *tk, unsigned long now)
 int
 pm_pair_keep(const pm_pair *p, const pm_psk_ticket *tk, int n, unsigned long now)
 {
-	unsigned char rec[PM_PAIR_REC];
+	unsigned char rec[PM_PAIR_SEALED_REC];
 	unsigned char *s;
 	long h;
 	int have, i;
@@ -234,7 +270,7 @@ pm_pair_keep(const pm_pair *p, const pm_psk_ticket *tk, int n, unsigned long now
 int
 pm_pair_count(const pm_pair *p, unsigned long now)
 {
-	unsigned char rec[PM_PAIR_REC];
+	unsigned char rec[PM_PAIR_SEALED_REC];
 	long h;
 	int n;
 
@@ -246,10 +282,27 @@ pm_pair_count(const pm_pair *p, unsigned long now)
 	return n < 0 ? 0 : n;
 }
 
+int
+pm_pair_reseal(const pm_pair *from, const pm_pair *to, unsigned long now)
+{
+	unsigned char rec[PM_PAIR_SEALED_REC];
+	long h;
+	int n;
+
+	n = load(from, rec, now, &h);
+	if (n < 0) {
+		if (h >= 0) {
+			pm_plat_store_close(h);
+		}
+		return n;
+	}
+	return save(to, rec, n, h);
+}
+
 void
 pm_pair_wipe(const char *store)
 {
-	unsigned char zero[PM_PAIR_REC];
+	unsigned char zero[PM_PAIR_SEALED_REC];
 	unsigned long len;
 	long h, i, count;
 

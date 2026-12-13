@@ -17,7 +17,7 @@ CFLAGS = -O2 -mnoshort -Wall -Wno-unknown-pragmas -nostdinc -Ipalm/libc -I$(GCCI
          -I$(PALMOS)/Core/UI -I$(PALMOS)/Core/Hardware -I$(PALMOS)/Libraries \
          -I$(PALMOS)/Libraries/PalmOSGlue -I$(PALMOS)/Dynamic -I$(PALMOS)/Extensions \
          -I$(PALMOS)/Extensions/ExpansionMgr \
-         -Icore -DPM_BUILD_TIME=$(BUILD_TIME)UL -DPM_NO_DIRECT_TLS $(PALM_DEFS)
+         -Icore -DPM_BUILD_TIME=$(BUILD_TIME)UL -DPM_NO_DIRECT_TLS -DPM_ASM_68K $(PALM_DEFS)
 
 B  = build
 PB = $(B)/palm
@@ -26,6 +26,7 @@ all: $(B)/pMail.prc
 
 $(B)/art/.done: tools/make_icons.py art/*.txt
 	python3 tools/make_icons.py
+	mkdir -p $(dir $@)
 	touch $@
 
 # Palm build: each C file to assembly, tools/palmseg.py spreads the files
@@ -33,11 +34,16 @@ $(B)/art/.done: tools/make_icons.py art/*.txt
 # with the section script from m68k-palmos-multigen.
 PALM_C  = $(wildcard palm/*.c) \
           $(filter-out core/pm_tls.c core/trust_anchors.c,$(wildcard core/*.c))
-PALM_S  = $(addprefix $(PB)/raw/,$(notdir $(PALM_C:.c=.s)))
-PALM_O  = $(addprefix $(PB)/obj/,$(notdir $(PALM_C:.c=.o)))
+# Hand-written 68k code (PM_ASM_68K), made by tools/gen_crypto68k.py.
+PALM_A  = $(wildcard palm/*.s)
+PALM_S  = $(addprefix $(PB)/raw/,$(notdir $(PALM_C:.c=.s) $(PALM_A)))
+PALM_O  = $(addprefix $(PB)/obj/,$(notdir $(PALM_C:.c=.o) $(PALM_A:.s=.o)))
 PALM_H  = $(wildcard palm/*.h palm/libc/*.h core/*.h)
 
 vpath %.c palm core
+
+$(PB)/raw/%.s: palm/%.s | $(PB)/raw
+	cp $< $@
 
 $(PB)/raw/%.s: %.c $(PALM_H) | $(PB)/raw
 	$(CC) $(CFLAGS) -S $< -o $@
@@ -50,7 +56,7 @@ $(PB)/obj/%.o: $(PB)/seg.stamp | $(PB)/obj
 	$(CC) -c $(PB)/seg/$*.s -o $@
 
 $(PB)/pMail-sections.s $(PB)/pMail-sections.ld: palm/pMail.def | $(PB)
-	cd $(PB) && m68k-palmos-multigen ../../palm/pMail.def
+	cd $(PB) && m68k-palmos-multigen $(CURDIR)/palm/pMail.def
 
 $(PB)/pMail-sections.o: $(PB)/pMail-sections.s
 	$(CC) -c $< -o $@
@@ -95,9 +101,10 @@ LIBMB    = $(HB)/libmbedtls.a
 
 host: $(HB)/tlsprobe $(HB)/imapcat $(HB)/pskserver host-c89
 
-host-test: $(HB)/test_core $(HB)/test_crypto $(HB)/test_psk $(HB)/pskserver $(HB)/test_imap $(HB)/test_smtp
+host-test: $(HB)/test_core $(HB)/test_crypto $(HB)/test_lock $(HB)/test_psk $(HB)/pskserver $(HB)/test_imap $(HB)/test_smtp
 	$(HB)/test_core
 	$(HB)/test_crypto
+	$(HB)/test_lock
 	$(HB)/test_psk $(HB)/pskserver $(HB)/pskserver.log
 	$(HB)/test_imap
 	$(HB)/test_smtp
@@ -137,6 +144,9 @@ $(HB)/test_smtp: $(HB)/host/test_smtp.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(LI
 	$(HOST_CC) -o $@ $^
 
 $(HB)/test_crypto: $(HB)/host/test_crypto.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(LIBMB)
+	$(HOST_CC) -o $@ $^
+
+$(HB)/test_lock: $(HB)/host/test_lock.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(LIBMB)
 	$(HOST_CC) -o $@ $^
 
 $(HB)/test_psk: $(HB)/host/test_psk.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(LIBMB)

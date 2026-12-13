@@ -321,6 +321,9 @@ pm_plat_store_count(long h)
 	return stores[h].count;
 }
 
+/* Records read, for the tests. */
+unsigned long pm_posix_store_gets;
+
 int
 pm_plat_store_get(long h, unsigned long idx, void *buf, unsigned long max,
 	unsigned long *len)
@@ -336,6 +339,7 @@ pm_plat_store_get(long h, unsigned long idx, void *buf, unsigned long max,
 	if ((long)idx >= stores[h].count) {
 		return PM_ERR_NOENT;
 	}
+	pm_posix_store_gets ++;
 	rec_path(h, idx, path);
 	f = fopen(path, "rb");
 	if (f == NULL) {
@@ -424,13 +428,48 @@ pm_plat_store_put(long h, unsigned long idx, const void *a, unsigned long alen,
 	if (f == NULL) {
 		return PM_ERR_STORE;
 	}
-	ok = (alen == 0 || fwrite(a, 1, alen, f) == alen)
-		&& (blen == 0 || fwrite(b, 1, blen, f) == blen);
+	ok = alen == 0 || fwrite(a, 1, alen, f) == alen;
+	if (b != NULL) {
+		ok = ok && (blen == 0 || fwrite(b, 1, blen, f) == blen);
+	} else {
+		unsigned long i;
+
+		for (i = 0; ok && i < blen; i ++) {
+			ok = fputc(0, f) != EOF;
+		}
+	}
 	if (fclose(f) != 0 || !ok) {
 		return PM_ERR_STORE;
 	}
 	if ((long)idx == stores[h].count) {
 		stores[h].count ++;
+	}
+	return PM_OK;
+}
+
+int
+pm_plat_store_write(long h, unsigned long idx, unsigned long off,
+	const void *data, unsigned long len)
+{
+	char path[STORE_PATH];
+	struct stat st;
+	FILE *f;
+	int ok;
+
+	if (h < 0 || h >= MAX_STORES || !stores[h].used || (long)idx >= stores[h].count) {
+		return PM_ERR_PARAM;
+	}
+	rec_path(h, idx, path);
+	if (stat(path, &st) != 0 || off + len > (unsigned long)st.st_size) {
+		return PM_ERR_PARAM;
+	}
+	f = fopen(path, "r+b");
+	if (f == NULL) {
+		return PM_ERR_STORE;
+	}
+	ok = fseek(f, (long)off, SEEK_SET) == 0 && (len == 0 || fwrite(data, 1, len, f) == len);
+	if (fclose(f) != 0 || !ok) {
+		return PM_ERR_STORE;
 	}
 	return PM_OK;
 }

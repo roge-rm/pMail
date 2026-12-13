@@ -7,6 +7,7 @@
 #include "applog.h"
 #include "mailview.h"
 #include "progress.h"
+#include "lock.h"
 #include "pm_cache.h"
 #include "pm_err.h"
 
@@ -98,6 +99,7 @@ typedef struct {
 	Boolean editing;    /* an existing account, index idx */
 	Boolean changed;
 	Boolean kept_pass, kept_pkey;   /* the field shows KEPT */
+	Boolean relist;     /* locked while editing: back to the list once unlocked */
 	UInt16 idx, n, sel, shown;
 	UInt32 cache_used;
 	char head[48];      /* a note on the title row */
@@ -822,7 +824,8 @@ pass_show(FormPtr f)
 	UInt16 n;
 
 	n = (UInt16)StrLen(st->a.password);
-	st->kept_pass = n == 0 && st->editing;
+	/* After Start again on the lock form an account has no password to keep. */
+	st->kept_pass = n == 0 && st->editing && st->orig.password[0] != 0;
 	if (st->kept_pass) {
 		StrCopy(s, KEPT);
 	} else {
@@ -844,8 +847,8 @@ acct_fill(FormPtr f)
 	fld_set(f, FldAddr, st->a.address);
 	pass_show(f);
 	fld_set(f, FldPid, st->a.pair_id);
-	st->kept_pkey = st->pkey[0] == 0 && st->editing && st->orig.pair_id[0] != 0
-		&& StrCompare(st->a.pair_id, st->orig.pair_id) == 0;
+	st->kept_pkey = st->pkey[0] == 0 && st->editing && account_ready(&st->orig)
+		&& st->orig.pair_id[0] != 0 && StrCompare(st->a.pair_id, st->orig.pair_id) == 0;
 	fld_set(f, FldPkey, st->kept_pkey ? KEPT : st->pkey);
 	pop_set(f, TrgVia, LstVia, via_names, choice_count(I_VIA), st->via_ch);
 	pop_set(f, TrgFs, LstFs, fs_names, 4, st->fs_ch);
@@ -1101,7 +1104,7 @@ save_entry(FormPtr f)
 		entry_note(f, "Enter the address", I_ADDR);
 		return;
 	}
-	if (st->a.password[0] == 0 && !st->editing) {
+	if (st->a.password[0] == 0 && !(st->editing && st->orig.password[0] != 0)) {
 		entry_note(f, st->svc_ch == 0 ? "Enter the app password" : "Enter the password", I_PASS);
 		return;
 	}
@@ -1121,7 +1124,7 @@ save_entry(FormPtr f)
 			return;
 		}
 		if (st->a.pair_id[0] != 0 && st->pkey[0] == 0
-			&& !(st->editing && st->orig.pair_id[0] != 0))
+			&& !(st->editing && st->orig.pair_id[0] != 0 && account_ready(&st->orig)))
 		{
 			entry_note(f, "Enter the pairing key Pollen shows", I_PKEY);
 			return;
@@ -1609,11 +1612,34 @@ list_item(Int16 i, RectangleType *b, Char **text)
 		(Coord)(b->extent.x - 4));
 }
 
+static const char *const idle_names[] = { "Off", "5 min", "15 min", "30 min" };
+static const UInt8 idle_mins[] = { 0, 5, 15, 30 };
+
 static void
 list_draw(FormPtr f)
 {
+	RectangleType r;
+	int i;
+
+	CtlSetLabel((ControlType *)obj(f, BtnListPass), lock_on() ? "Change" : "Set");
+	show(f, BtnListRemove, lock_on());
+	show(f, ChkListCache, lock_on());
+	show(f, TrgListIdle, lock_on());
+	CtlSetValue((ControlType *)obj(f, ChkListCache), lock_cache_on());
+	for (i = 3; i > 0 && idle_mins[i] != lock_idle(); i --) {
+	}
+	pop_set(f, TrgListIdle, LstListIdle, idle_names, 4, i);
 	WinEraseWindow();
 	FrmDrawForm(f);
+	obj_bounds(f, BtnListPass, &r);
+	FntSetFont(boldFont);
+	WinDrawChars("Passphrase:", 11, (Coord)(r.topLeft.x - 5 - FntCharsWidth("Passphrase:", 11)),
+		r.topLeft.y);
+	if (lock_on()) {
+		obj_bounds(f, TrgListIdle, &r);
+		WinDrawChars("Lock after:", 11,
+			(Coord)(r.topLeft.x - 3 - FntCharsWidth("Lock after:", 11)), r.topLeft.y);
+	}
 	if (st->n == 0) {
 		FntSetFont(stdFont);
 		WinDrawChars("No accounts", 11, 6, ROW_TOP + 2);
@@ -1665,6 +1691,51 @@ list_delete(void)
 	}
 }
 
+/* Lock after: the pop-up list from the keyboard. */
+static void
+list_idle(FormPtr f)
+{
+	ListPtr lp;
+	Int16 sel;
+
+	lp = (ListPtr)obj(f, LstListIdle);
+	sel = LstPopupList(lp);
+	if (sel >= 0 && sel < 4) {
+		lock_idle_set(idle_mins[sel]);
+	}
+	list_draw(f);
+}
+
+/* Encrypt the cache on or off: the caches are converted in the progress dialog. */
+static void
+list_cache(FormPtr f, Boolean on)
+{
+	Boolean ok;
+
+	if (!lock_on()) {
+		return;
+	}
+	ok = lock_cache_set(on);
+	if (st != NULL && FrmGetActiveForm() == f) {
+		list_draw(f);
+		/* Not all converted: storage full, say; it carries on when Settings opens again. */
+		set_head(ok ? "" : "Cache not all converted, storage may be full");
+	}
+}
+
+/* Passphrase: Set or Change, or Remove, in lock.c's form over the list. */
+static void
+list_pass(FormPtr f, Boolean remove)
+{
+	if (remove && !lock_on()) {
+		return;
+	}
+	lock_settings(remove);
+	if (st != NULL && FrmGetActiveForm() == f) {
+		list_draw(f);
+	}
+}
+
 static Boolean
 list_event(FormPtr f, EventPtr e)
 {
@@ -1702,8 +1773,18 @@ list_event(FormPtr f, EventPtr e)
 		case BtnListDone: leave(st->shown); break;
 		case BtnListNew: list_new(); break;
 		case BtnListEdit: list_edit(); break;
+		case BtnListPass: list_pass(f, false); break;
+		case BtnListRemove: list_pass(f, true); break;
+		case ChkListCache: list_cache(f, !lock_cache_on()); break;
+		case TrgListIdle: return false;   /* the form shows the list */
 		default: return false;
 		}
+		return true;
+	case popSelectEvent:
+		if (e->data.popSelect.selection >= 0 && e->data.popSelect.selection < 4) {
+			lock_idle_set(idle_mins[e->data.popSelect.selection]);
+		}
+		list_draw(f);
 		return true;
 	case keyDownEvent:
 		ch = 0;
@@ -1723,6 +1804,14 @@ list_event(FormPtr f, EventPtr e)
 			list_new();
 		} else if (k == S_CHAR && (ch == 'd' || ch == 'D')) {
 			list_delete();
+		} else if (k == S_CHAR && (ch == 'p' || ch == 'P')) {
+			list_pass(f, false);
+		} else if (k == S_CHAR && (ch == 'r' || ch == 'R')) {
+			list_pass(f, true);
+		} else if (k == S_CHAR && (ch == 'c' || ch == 'C')) {
+			list_cache(f, !lock_cache_on());
+		} else if (k == S_CHAR && (ch == 'l' || ch == 'L') && lock_on()) {
+			list_idle(f);
 		}
 		return true;
 	default:
@@ -1905,6 +1994,8 @@ setup_settings(void)
 	st->shown = shown;
 	st->n = account_count();
 	st->sel = shown < st->n ? shown : 0;
+	/* A conversion of the caches cut short carries on while mail is stopped. */
+	lock_cache_finish();
 	FrmGotoForm(ListForm);
 }
 
@@ -1918,6 +2009,7 @@ setup_resume(void)
 	}
 	resume = false;
 	mail_start(resume_first);
+	lock_log();
 	StrPrintF(s, "Setup heap: %lu free before its forms, %lu least with one open",
 		(unsigned long)heap_before, (unsigned long)heap_least);
 	applog(s);
@@ -1925,6 +2017,42 @@ setup_resume(void)
 		(unsigned long)heap_form[0], (unsigned long)heap_form[1],
 		(unsigned long)heap_form[2], (unsigned long)heap_form[3]);
 	applog(s);
+}
+
+void
+setup_forget(void)
+{
+	FormPtr f;
+
+	if (st == NULL) {
+		return;
+	}
+	MemSet(st->a.password, sizeof st->a.password, 0);
+	MemSet(st->a.pair_key, sizeof st->a.pair_key, 0);
+	MemSet(st->orig.password, sizeof st->orig.password, 0);
+	MemSet(st->orig.pair_key, sizeof st->orig.pair_key, 0);
+	MemSet(st->pkey, sizeof st->pkey, 0);
+	f = FrmGetActiveForm();
+	if (f != NULL && (FrmGetFormId(f) == AccountForm || FrmGetFormId(f) == ServersForm)) {
+		if (FrmGetFormId(f) == AccountForm) {
+			fld_wipe(f, FldPkey);
+		}
+		st->relist = true;
+	}
+}
+
+Boolean
+setup_unlocked(void)
+{
+	if (st == NULL || !st->relist) {
+		return false;
+	}
+	/* What was being edited is dropped, its password went with the lock. */
+	st->relist = false;
+	st->head[0] = 0;
+	st->n = account_count();
+	FrmGotoForm(st->first_run ? IntroForm : ListForm);
+	return true;
 }
 
 Boolean

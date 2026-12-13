@@ -658,6 +658,9 @@ do_send(FormPtr f)
 	if (err == PM_OK) {
 		err = pm_smtp_addr_check(t[F_CC], &cc, bad);
 	}
+	if (err == PM_OK && !account_ready(a)) {
+		err = PM_ERR_NOPASS;
+	}
 	if (err == PM_OK && n + cc == 0) {
 		err = PM_ERR_NORCPT;
 	}

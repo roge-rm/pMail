@@ -74,11 +74,17 @@ int pm_plat_store_get(long h, unsigned long idx, void *buf, unsigned long max,
 	unsigned long *len);
 
 /*
- * Write record idx as a followed by b (either may be empty). idx == count
- * adds a record, a smaller idx replaces one (it may change size).
+ * Write record idx as a followed by b (either may be empty; b NULL with
+ * blen > 0 leaves blen zero bytes to fill with pm_plat_store_write).
+ * idx == count adds a record, a smaller idx replaces one (it may change
+ * size).
  */
 int pm_plat_store_put(long h, unsigned long idx, const void *a,
 	unsigned long alen, const void *b, unsigned long blen);
+
+/* Write len bytes into record idx from byte off; the record keeps its size. */
+int pm_plat_store_write(long h, unsigned long idx, unsigned long off,
+	const void *data, unsigned long len);
 
 /* Remove the records from index n up. */
 int pm_plat_store_cut(long h, unsigned long n);

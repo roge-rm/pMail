@@ -31,6 +31,11 @@ pm_ct_equal(const void *a, const void *b, unsigned long n)
 	return d == 0;
 }
 
+#ifdef PM_ASM_68K
+/* palm/pm_crypto68k.s: the same as sha_block below. */
+void pm_sha256_68k(pm_u32 st[8], const unsigned char block[64]);
+#define sha_block pm_sha256_68k
+#else
 static const pm_u32 K[64] = {
 	0x428a2f98UL, 0x71374491UL, 0xb5c0fbcfUL, 0xe9b5dba5UL,
 	0x3956c25bUL, 0x59f111f1UL, 0x923f82a4UL, 0xab1c5ed5UL,
@@ -82,6 +87,14 @@ sha_block(pm_u32 *st, const unsigned char *p)
 	st[0] += a; st[1] += b; st[2] += c; st[3] += d;
 	st[4] += e; st[5] += f; st[6] += g; st[7] += h;
 	pm_wipe(w, sizeof w);
+}
+
+#endif
+
+void
+pm_sha256_block(pm_u32 st[8], const unsigned char block[64])
+{
+	sha_block(st, block);
 }
 
 void

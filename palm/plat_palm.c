@@ -935,10 +935,34 @@ pm_plat_store_put(long h, unsigned long idx, const void *a, unsigned long alen,
 		err = DmWrite(p, 0, a, alen);
 	}
 	if (err == errNone && blen > 0) {
-		err = DmWrite(p, alen, b, blen);
+		err = b != NULL ? DmWrite(p, alen, b, blen) : DmSet(p, alen, blen, 0);
 	}
 	MemHandleUnlock(mh);
 	DmReleaseRecord(stores[h], at, true);
+	return err == errNone ? PM_OK : PM_ERR_STORE;
+}
+
+int
+pm_plat_store_write(long h, unsigned long idx, unsigned long off,
+	const void *data, unsigned long len)
+{
+	MemHandle mh;
+	Err err;
+
+	if (h < 0 || h >= MAX_STORES || stores[h] == NULL || idx >= DmNumRecords(stores[h])) {
+		return PM_ERR_PARAM;
+	}
+	mh = DmGetRecord(stores[h], (UInt16)idx);
+	if (mh == NULL) {
+		return PM_ERR_STORE;
+	}
+	if (off + len > MemHandleSize(mh)) {
+		DmReleaseRecord(stores[h], (UInt16)idx, false);
+		return PM_ERR_PARAM;
+	}
+	err = DmWrite(MemHandleLock(mh), off, data, len);
+	MemHandleUnlock(mh);
+	DmReleaseRecord(stores[h], (UInt16)idx, true);
 	return err == errNone ? PM_OK : PM_ERR_STORE;
 }
 
@@ -965,6 +989,7 @@ pm_plat_store_cut(long h, unsigned long n)
 long pm_plat_fail_after = -1;
 UInt32 pm_palm_idle_ms;
 UInt8 pm_palm_debug_flags;
+UInt8 pm_palm_debug_lock_secs;
 
 int
 pm_plat_alloc_fails(void)
@@ -1034,6 +1059,7 @@ pm_palm_debug_load(void)
 				pm_plat_fail_after = (long)(((UInt32)p[8] << 24) | ((UInt32)p[9] << 16)
 					| ((UInt32)p[10] << 8) | p[11]);
 				pm_palm_debug_flags = MemHandleSize(h) >= 13 ? p[12] : 0;
+				pm_palm_debug_lock_secs = MemHandleSize(h) >= 14 ? p[13] : 0;
 				got = true;
 			}
 			MemHandleUnlock(h);

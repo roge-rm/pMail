@@ -26,6 +26,12 @@ Boolean setup_form_event(EventPtr e);
 /* Called when the main form opens: starts mail again after setup has finished. */
 void setup_resume(void);
 
+/* Locked: wipes the passwords and keys setup holds; an edit is dropped. */
+void setup_forget(void);
+
+/* Unlocked: true if setup went back to its list (a form change is on its way). */
+Boolean setup_unlocked(void);
+
 /* Frees everything, at app exit. */
 void setup_stop(void);
 

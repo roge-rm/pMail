@@ -29,6 +29,7 @@
  * log screen. The password is never shown or logged.
  */
 #include <PalmOS.h>
+#include "lock.h"
 #include "mailview.h"
 #include "mailview_int.h"
 #include "pMailRsc.h"
@@ -713,6 +714,11 @@ sess_open(pm_sess *ss)
 		applog("Link down, connecting again");
 	} else if (was_online) {
 		applog("Connecting again");
+	}
+	if (!account_ready(&ms->acct)) {
+		/* Start again on the lock form leaves accounts with no password. */
+		fail("Login", PM_ERR_NOPASS);
+		return PM_ERR_NOPASS;
 	}
 	account_conn_cfg(&ms->acct, &cfg);
 	if (cfg.via == PM_VIA_DIRECT && tls == NULL) {
@@ -2546,6 +2552,16 @@ open_account(UInt16 idx)
 	account_cache_name(ms->acct.address, name);
 	perr = pm_cache_open(&ms->cache, name, account_cache_budget(&ms->acct),
 		account_body_cap(&ms->acct));
+	if (perr == PM_ERR_LOCKED && !lock_on()) {
+		/* Sealed with no lock left to open it: it starts again empty. */
+		LocalID id = DmFindDatabase(0, name);
+
+		if (id != 0) {
+			DmDeleteDatabase(0, id);
+		}
+		perr = pm_cache_open(&ms->cache, name, account_cache_budget(&ms->acct),
+			account_body_cap(&ms->acct));
+	}
 	if (perr == PM_OK) {
 		perr = pm_cache_folder(&ms->cache, ms->folder);
 		if (perr != PM_OK && StrCompare(ms->folder, "INBOX") != 0) {
@@ -2675,6 +2691,59 @@ Boolean
 mail_active(void)
 {
 	return active;
+}
+
+void
+mail_forget(void)
+{
+	if (ms != NULL) {
+		MemSet(ms->acct.password, sizeof ms->acct.password, 0);
+		MemSet(ms->acct.pair_key, sizeof ms->acct.pair_key, 0);
+	}
+}
+
+void
+mail_locked(void)
+{
+	if (ms != NULL) {
+		session_close(false);
+		mail_forget();
+	}
+}
+
+void
+mail_drop_cache(void)
+{
+	if (ms != NULL && cache_ok) {
+		pm_cache_close(&ms->cache);
+		cache_ok = false;
+	}
+	nhdr = 0;
+	sel = 0;
+	ltop = 0;
+}
+
+void
+mail_unlocked(void)
+{
+	pm_account *a;
+
+	if (ms == NULL) {
+		return;
+	}
+	a = (pm_account *)pm_palm_new(sizeof *a);
+	if (a == NULL) {
+		return;
+	}
+	if (account_load(acct_idx, a) == errNone
+		&& StrCaselessCompare(a->address, ms->acct.address) == 0)
+	{
+		MemMove(ms->acct.password, a->password, sizeof a->password);
+		MemMove(ms->acct.pair_key, a->pair_key, sizeof a->pair_key);
+		ms->acct.stored = a->stored;
+	}
+	account_wipe(a);
+	MemPtrFree(a);
 }
 
 UInt16

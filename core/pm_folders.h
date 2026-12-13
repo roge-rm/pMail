@@ -10,6 +10,8 @@
  *
  * Store: record 0 is "pMF1", the delimiter, a count, then each entry's
  * flags byte and NUL-terminated name. Record 1 is the open folder's name.
+ * Both are sealed (pm_lock_rec_seal) when pm_lock_stores has a seal key,
+ * and either kind reads back.
  */
 #ifndef PM_FOLDERS_H
 #define PM_FOLDERS_H

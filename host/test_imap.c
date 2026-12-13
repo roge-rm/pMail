@@ -5,6 +5,7 @@
  * served in small pieces and then whole. Body tests that need the server
  * to answer what was asked use a server written in C here.
  */
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1214,6 +1215,81 @@ cache_session(pm_imap *im, const char *transcript, int chunk)
 	CHECK(pm_imap_select(im, "INBOX") == PM_OK);
 }
 
+extern unsigned long pm_posix_store_gets;
+
+/* A directory from before the flags were kept (version 1) is brought up to date. */
+static void
+test_cache_dir_v1(void)
+{
+	typedef struct {
+		unsigned long uid, rec;
+	} hent1;
+	static unsigned char raw[sizeof(pm_cache_dir)];
+	pm_cache c;
+	pm_imap_hdr h[3], g;
+	unsigned long dirrec, used, used2, budget, len, off;
+	long st;
+	int i;
+
+	store_wipe();
+	CHECK(pm_cache_open(&c, "t9", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	for (i = 0; i < 3; i ++) {
+		memset(&h[i], 0, sizeof h[i]);
+		h[i].uid = 30UL - (unsigned long)i;
+		strcpy(h[i].subject, "Old dir");
+		h[i].flags = i == 1 ? PM_IMAP_SEEN | PM_IMAP_ANSWERED : 0;
+	}
+	CHECK(pm_cache_hdr_add(&c, h, 3) == PM_OK);
+	CHECK(put_body(&c, 29, 40, 0) == PM_OK);
+	dirrec = c.meta.dir[c.cur];
+	/* The directory written as version 1 would have had it. */
+	memset(raw, 0, sizeof raw);
+	off = offsetof(pm_cache_dir, hdr);
+	memcpy(raw, &c.dir, off);
+	((pm_cache_dir *)raw)->ver = 1;
+	for (i = 0; i < PM_CACHE_HDRS; i ++) {
+		hent1 e;
+
+		e.uid = c.dir.hdr[i].uid;
+		e.rec = c.dir.hdr[i].rec;
+		memcpy(raw + off + (unsigned long)i * sizeof e, &e, sizeof e);
+	}
+	off += PM_CACHE_HDRS * sizeof(hent1);
+	memcpy(raw + off, c.dir.body, sizeof c.dir.body);
+	off += sizeof c.dir.body;
+	pm_cache_usage(&c, &used, &budget);
+	pm_cache_close(&c);
+	st = pm_plat_store_open("t9");
+	CHECK(pm_plat_store_put(st, dirrec, raw, off, NULL, 0) == PM_OK);
+	pm_plat_store_close(st);
+
+	CHECK(pm_cache_open(&c, "t9", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	CHECK(pm_cache_count(&c) == 3 && pm_cache_has_body(&c, 29));
+	CHECK(pm_cache_hdr(&c, 0, &g) == PM_OK && g.uid == 30 && g.flags == 0);
+	CHECK(pm_cache_hdr(&c, 1, &g) == PM_OK && g.uid == 29
+		&& g.flags == (PM_IMAP_SEEN | PM_IMAP_ANSWERED));
+	CHECK(pm_cache_hdr(&c, 2, &g) == PM_OK && g.uid == 28 && g.flags == 0);
+	/* Counted with the directory's new size (the old count was with the new size too). */
+	pm_cache_usage(&c, &used2, &budget);
+	CHECK(used2 == used + sizeof(pm_cache_dir) - off);
+	pm_cache_close(&c);
+	st = pm_plat_store_open("t9");
+	CHECK(pm_plat_store_get(st, dirrec, raw, sizeof raw, &len) == PM_OK
+		&& len == sizeof(pm_cache_dir) && ((pm_cache_dir *)raw)->ver == 2);
+	pm_plat_store_close(st);
+	/* Flags set afterwards stay in the directory. */
+	CHECK(pm_cache_open(&c, "t9", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	CHECK(pm_cache_hdr_flags(&c, 28, PM_IMAP_FLAGGED) == PM_OK);
+	pm_cache_close(&c);
+	CHECK(pm_cache_open(&c, "t9", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	CHECK(pm_cache_hdr(&c, 2, &g) == PM_OK && g.uid == 28 && g.flags == PM_IMAP_FLAGGED);
+	pm_cache_close(&c);
+}
+
 /* Syncs against four replayed sessions, each opening the cache afresh. */
 static void
 test_cache_sync(int chunk)
@@ -1265,8 +1341,11 @@ test_cache_sync(int chunk)
 	CHECK(pm_cache_open(&c, "t4", PM_CACHE_BUDGET, 4096) == PM_OK);
 	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
 	cache_session(&im, "sync-3.txt", chunk);
+	pm_posix_store_gets = 0;
 	CHECK(pm_cache_sync(&c, &im, tmp, 40, &nnew) == PM_OK);
 	check_done(&fk, __LINE__);
+	/* The flags are in the directory: no header record is read. */
+	CHECK(pm_posix_store_gets == 0);
 	CHECK(nnew == 0 && pm_cache_count(&c) == 4);
 	CHECK(pm_cache_hdr(&c, 2, &g) == PM_OK && g.uid == 102 && g.flags == PM_IMAP_SEEN);
 	CHECK(pm_cache_hdr(&c, 1, &g) == PM_OK && g.uid == 104 && g.flags == 0);
@@ -2437,6 +2516,7 @@ main(void)
 	test_cache_budget();
 	test_cache_env();
 	test_cache_folders();
+	test_cache_dir_v1();
 	test_reply();
 	for (chunk = 0; chunk <= 7; chunk += 7) {
 		test_cache_sync(chunk);

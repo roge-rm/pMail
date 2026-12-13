@@ -1,12 +1,15 @@
 /* The mail cache, see pm_cache.h. */
+#include <stddef.h>
 #include <string.h>
 
 #include "pm_cache.h"
+#include "pm_lock.h"
 #include "pm_plat.h"
+#include "pm_prog.h"
 
 #define MAGIC        "pMC1"
 #define VERSION      2UL
-#define DIR_VERSION  1UL
+#define DIR_VERSION  2UL      /* 1 had no flags in the header entries; brought up to date */
 #define HDR_REC_MAX  192
 #define ATT_BYTES    74       /* type 12, subtype 16, name 40, size 4, enc, cs */
 #define BF_MORE      1
@@ -18,6 +21,19 @@
 #define BODY_HEAD    (BODY_FIXED + sizeof(pm_textdec) + PM_IMAP_PARTS * ATT_BYTES + ENV_BYTES)
 #define BODY_VERSION 2        /* 1 had no reply fields; still read */
 #define SQUEEZE_MARGIN 2048UL /* dropped past what's needed when the store is full */
+#define SH           PM_LOCK_REC_HEAD      /* room left before plain bytes for the seal */
+#define HDR_BUF      (SH + HDR_REC_MAX + 16)
+#define META_BUF     (SH + sizeof(pm_cache_meta) + 16)
+#define PIECE        256      /* text sealed and written at a time */
+#define ERR_PLAIN    (-1000)  /* rec_get: a plain record refused under pm_lock_stores.strict */
+
+/* A version 1 directory's header entry. */
+typedef struct {
+	unsigned long uid, rec;
+} hent1;
+
+#define DIR1_LEN     (offsetof(pm_cache_dir, hdr) + PM_CACHE_HDRS * sizeof(hent1) \
+	+ PM_CACHE_BODIES * sizeof(pm_cache_bent))
 
 static void
 put32(unsigned char *p, unsigned long v)
@@ -136,14 +152,26 @@ rec_free(pm_cache *c, unsigned long rec)
 	return PM_OK;
 }
 
+/* Sealed or plain as pm_lock_stores says; the folder names are in it. */
 static int
 write_meta(pm_cache *c)
 {
+	unsigned char b[META_BUF];
 	int err;
 
-	err = pm_plat_store_put(c->store, 0, &c->meta, sizeof c->meta, NULL, 0);
 	c->dirty_meta = 0;
-	return err == PM_OK ? PM_OK : PM_ERR_STORE;
+	if (pm_lock_stores.seal == NULL) {
+		err = pm_plat_store_put(c->store, 0, &c->meta, sizeof c->meta, NULL, 0);
+		return err == PM_OK ? PM_OK : PM_ERR_STORE;
+	}
+	memcpy(b + SH, &c->meta, sizeof c->meta);
+	err = pm_lock_rec_seal(&pm_lock_stores, PM_LOCK_KIND_META, 0, b, sizeof c->meta);
+	if (err == PM_OK) {
+		err = pm_plat_store_put(c->store, 0, b, sizeof b, NULL, 0);
+		err = err == PM_OK ? PM_OK : PM_ERR_STORE;
+	}
+	pm_wipe(b, sizeof b);
+	return err;
 }
 
 static int
@@ -197,11 +225,14 @@ fresh(pm_cache *c)
 	memset(&c->dir, 0, sizeof c->dir);
 	c->cur = -1;
 	c->dirty_dir = 0;
-	err = pm_plat_store_put(c->store, 0, &c->meta, sizeof c->meta, NULL, 0);
+	err = write_meta(c);
 	if (err != PM_OK) {
-		return PM_ERR_STORE;
+		return err;
 	}
 	c->meta.used = sizeof c->meta + PM_CACHE_OVERHEAD;
+	if (pm_lock_stores.seal != NULL) {
+		c->meta.used += PM_LOCK_REC_OVERHEAD;
+	}
 	c->dirty_meta = 1;
 	return commit(c);
 }
@@ -248,6 +279,7 @@ int
 pm_cache_open(pm_cache *c, const char *store, unsigned long budget,
 	unsigned long body_cap)
 {
+	unsigned char b[META_BUF];
 	unsigned long len;
 	long h;
 	int err;
@@ -262,10 +294,26 @@ pm_cache_open(pm_cache *c, const char *store, unsigned long budget,
 	}
 	c->store = h;
 	if (pm_plat_store_count(h) > 0
-		&& pm_plat_store_get(h, 0, &c->meta, sizeof c->meta, &len) == PM_OK
-		&& len == sizeof c->meta && meta_ok(&c->meta))
+		&& pm_plat_store_get(h, 0, b, sizeof b, &len) == PM_OK)
 	{
-		return PM_OK;
+		if (len == sizeof b && pm_lock_rec_sealed(b, len)) {
+			/* Sealed: without the key it stays as it is. */
+			err = pm_lock_rec_open(&pm_lock_stores, PM_LOCK_KIND_META, 0, b, len, NULL);
+			if (err == PM_ERR_LOCKED) {
+				pm_plat_store_close(h);
+				return err;
+			}
+			if (err == PM_OK) {
+				memcpy(&c->meta, b + SH, sizeof c->meta);
+				len = sizeof c->meta;
+			}
+			pm_wipe(b, sizeof b);
+		} else if (len == sizeof c->meta && !pm_lock_stores.strict) {
+			memcpy(&c->meta, b, sizeof c->meta);
+		}
+		if (len == sizeof c->meta && meta_ok(&c->meta)) {
+			return PM_OK;
+		}
 	}
 	err = fresh(c);
 	if (err != PM_OK) {
@@ -337,15 +385,66 @@ oldest_body(const pm_cache *c)
 	return (int)best;
 }
 
-/* Read folder k's directory into c->dir. */
+static int hdr_read(pm_cache *c, int i, pm_imap_hdr *h);
+
+/*
+ * A version 1 directory read into c->dir as it was stored: the entries
+ * are spread out in place to take their flags, read from each header
+ * (0 for one that can't be read). k becomes the current folder for it.
+ */
+static void
+dir_upgrade(pm_cache *c, int k)
+{
+	static pm_imap_hdr h;
+	unsigned char *p;
+	hent1 e;
+	int i;
+
+	p = (unsigned char *)&c->dir;
+	memmove(c->dir.body, p + offsetof(pm_cache_dir, hdr) + PM_CACHE_HDRS * sizeof(hent1),
+		PM_CACHE_BODIES * sizeof(pm_cache_bent));
+	for (i = PM_CACHE_HDRS - 1; i >= 0; i --) {
+		memcpy(&e, p + offsetof(pm_cache_dir, hdr) + (unsigned long)i * sizeof(hent1),
+			sizeof e);
+		memset(&c->dir.hdr[i], 0, sizeof c->dir.hdr[i]);
+		c->dir.hdr[i].uid = e.uid;
+		c->dir.hdr[i].rec = e.rec;
+	}
+	c->dir.ver = DIR_VERSION;
+	c->cur = k;
+	c->meta.used += sizeof c->dir - DIR1_LEN;
+	c->dirty_meta = 1;
+	for (i = 0; (unsigned long)i < c->dir.nh; i ++) {
+		if (hdr_read(c, i, &h) == PM_OK) {
+			c->dir.hdr[i].flags = h.flags;
+		}
+	}
+	pm_wipe(&h, sizeof h);
+	c->dirty_dir = 1;
+}
+
+/*
+ * Read folder k's directory into c->dir. One from before the flags were
+ * kept is brought up to date, k current while it is (the caller makes k
+ * current or puts the current one back after).
+ */
 static int
 dir_read(pm_cache *c, int k)
 {
 	unsigned long len;
 
 	if (pm_plat_store_get(c->store, c->meta.dir[k], &c->dir, sizeof c->dir,
-		&len) != PM_OK || len != sizeof c->dir || !dir_ok(&c->dir))
+		&len) != PM_OK)
 	{
+		return PM_ERR_CORRUPT;
+	}
+	if (len == DIR1_LEN && c->dir.ver == 1 && c->dir.nh <= PM_CACHE_HDRS
+		&& c->dir.nb <= PM_CACHE_BODIES)
+	{
+		dir_upgrade(c, k);
+		return PM_OK;
+	}
+	if (len != sizeof c->dir || !dir_ok(&c->dir)) {
 		return PM_ERR_CORRUPT;
 	}
 	return PM_OK;
@@ -523,6 +622,126 @@ rec_new(pm_cache *c, unsigned long *rec, const void *a, unsigned long alen,
 			return err;
 		}
 	}
+}
+
+/*
+ * A new record of the len plain bytes at b + SH (b has room for the seal
+ * around them) and then tlen bytes of text (none if NULL), sealed with
+ * kind and its record number if the stores are sealed. Sealed, the
+ * record is made empty first and written a piece at a time, so the text
+ * isn't copied whole. The bytes at b are changed.
+ */
+static int
+rec_add(pm_cache *c, unsigned long *rec, unsigned char kind, unsigned char *b,
+	unsigned long len, const char *text, unsigned long tlen)
+{
+	pm_lock_stream st;
+	unsigned char piece[PIECE];
+	unsigned long off, n;
+	int err;
+
+	if (pm_lock_stores.seal == NULL) {
+		return rec_new(c, rec, b + SH, len, text, tlen);
+	}
+	if (!pm_lock_key_ok(pm_lock_stores.seal)) {
+		return PM_ERR_LOCKED;
+	}
+	err = rec_new(c, rec, NULL, 0, NULL, PM_LOCK_REC_OVERHEAD + len + tlen);
+	if (err != PM_OK) {
+		return err;
+	}
+	err = pm_lock_stream_start(&st, &pm_lock_stores, kind, (pm_u32)*rec, b);
+	if (err != PM_OK) {
+		rec_free(c, *rec);
+		return err;
+	}
+	pm_lock_stream_data(&st, b + SH, len);
+	err = pm_plat_store_write(c->store, *rec, 0, b, SH + len);
+	off = SH + len;
+	while (err == PM_OK && tlen > 0) {
+		n = tlen < PIECE ? tlen : PIECE;
+		memcpy(piece, text, n);
+		pm_lock_stream_data(&st, piece, n);
+		err = pm_plat_store_write(c->store, *rec, off, piece, n);
+		off += n;
+		text += n;
+		tlen -= n;
+	}
+	pm_lock_stream_end(&st, piece);
+	if (err == PM_OK) {
+		err = pm_plat_store_write(c->store, *rec, off, piece, 16);
+	}
+	pm_wipe(piece, sizeof piece);
+	if (err != PM_OK) {
+		rec_free(c, *rec);
+		return PM_ERR_STORE;
+	}
+	return PM_OK;
+}
+
+/* Rewrite record rec with the len plain bytes at b + SH, sealed if the stores are. */
+static int
+rec_rewrite(pm_cache *c, unsigned long rec, unsigned char kind, unsigned char *b,
+	unsigned long len)
+{
+	int err;
+
+	if (pm_lock_stores.seal == NULL) {
+		return rec_put(c, rec, b + SH, len, NULL, 0);
+	}
+	err = pm_lock_rec_seal(&pm_lock_stores, kind, (pm_u32)rec, b, len);
+	if (err != PM_OK) {
+		return err;
+	}
+	return rec_put(c, rec, b, len + PM_LOCK_REC_OVERHEAD, NULL, 0);
+}
+
+/*
+ * Is the record at b sealed? A plain header starts with its UID, a plain
+ * body with its version (1 or 2).
+ */
+static int
+rec_is_sealed(unsigned char kind, const unsigned char *b, unsigned long len,
+	unsigned long uid)
+{
+	return pm_lock_rec_sealed(b, len) && (kind != PM_LOCK_KIND_HDR || get32(b) != uid);
+}
+
+/*
+ * Read record rec into b (max bytes) and open it if it's sealed: *p and
+ * *len are the plain bytes, *which the key that opened it (-1 if plain).
+ * ERR_PLAIN for a plain one under pm_lock_stores.strict.
+ */
+static int
+rec_get(pm_cache *c, unsigned long rec, unsigned char kind, unsigned long uid,
+	unsigned char *b, unsigned long max, unsigned char **p, unsigned long *len,
+	int *which)
+{
+	int err;
+
+	*which = -1;
+	*p = b;
+	err = pm_plat_store_get(c->store, rec, b, max, len);
+	if (err != PM_OK) {
+		return err;
+	}
+	if (*len > max) {
+		return PM_ERR_CORRUPT;
+	}
+	if (!rec_is_sealed(kind, b, *len, uid)) {
+		if (pm_lock_stores.strict) {
+			pm_wipe(b, *len);
+			return ERR_PLAIN;
+		}
+		return PM_OK;
+	}
+	err = pm_lock_rec_open(&pm_lock_stores, kind, (pm_u32)rec, b, *len, which);
+	if (err != PM_OK) {
+		return err;
+	}
+	*p = b + SH;
+	*len -= PM_LOCK_REC_OVERHEAD;
+	return PM_OK;
 }
 
 int
@@ -755,55 +974,60 @@ hdr_unpack(const unsigned char *p, unsigned long len, pm_imap_hdr *h)
 static int
 hdr_read(pm_cache *c, int i, pm_imap_hdr *h)
 {
-	unsigned char b[HDR_REC_MAX];
+	unsigned char b[HDR_BUF], *p;
 	unsigned long len;
-	int err;
+	int err, which;
 
-	err = pm_plat_store_get(c->store, c->dir.hdr[i].rec, b, sizeof b, &len);
-	if (err != PM_OK) {
-		return err;
+	err = rec_get(c, c->dir.hdr[i].rec, PM_LOCK_KIND_HDR, c->dir.hdr[i].uid, b,
+		sizeof b, &p, &len, &which);
+	if (err == PM_OK) {
+		err = hdr_unpack(p, len, h);
 	}
-	if (len > sizeof b) {
-		return PM_ERR_CORRUPT;
-	}
-	err = hdr_unpack(b, len, h);
 	if (err == PM_OK && h->uid != c->dir.hdr[i].uid) {
 		err = PM_ERR_CORRUPT;
 	}
+	pm_wipe(b, sizeof b);
 	return err;
 }
 
 int
 pm_cache_hdr(pm_cache *c, int i, pm_imap_hdr *h)
 {
+	int err;
+
 	if (c->cur < 0 || i < 0 || (unsigned long)i >= c->dir.nh) {
 		return PM_ERR_NOENT;
 	}
-	return hdr_read(c, i, h);
+	err = hdr_read(c, i, h);
+	if (err == ERR_PLAIN) {
+		/* Plain where it should be sealed: the folder is fetched again. */
+		memset(h, 0, sizeof *h);
+		wipe_dir(c);
+		c->dir.highuid = 0;
+		c->dirty_dir = 1;
+		commit(c);
+		return PM_ERR_NOENT;
+	}
+	if (err == PM_OK) {
+		h->flags = c->dir.hdr[i].flags;
+	}
+	return err;
 }
 
 int
 pm_cache_hdr_flags(pm_cache *c, unsigned long uid, unsigned char flags)
 {
-	unsigned char b[HDR_REC_MAX];
-	pm_imap_hdr h;
-	unsigned long i, len;
-	int err;
+	int i;
 
-	for (i = 0; c->cur >= 0 && i < c->dir.nh; i ++) {
-		if (c->dir.hdr[i].uid != uid) {
-			continue;
-		}
-		err = hdr_read(c, (int)i, &h);
-		if (err != PM_OK || h.flags == flags) {
-			return err;
-		}
-		h.flags = flags;
-		len = hdr_pack(&h, b);
-		err = rec_put(c, c->dir.hdr[i].rec, b, len, NULL, 0);
-		return err != PM_OK ? err : commit(c);
+	i = pm_cache_hdr_find(c, uid);
+	if (i < 0) {
+		return PM_ERR_NOENT;
 	}
-	return PM_ERR_NOENT;
+	if (c->dir.hdr[i].flags != flags) {
+		c->dir.hdr[i].flags = flags;
+		c->dirty_dir = 1;
+	}
+	return commit(c);
 }
 
 static int body_find(const pm_cache *c, unsigned long uid);
@@ -887,7 +1111,7 @@ pm_cache_refetch(pm_cache *c, const char *name)
 static int
 hdrs_add(pm_cache *c, const pm_imap_hdr *h, int n)
 {
-	unsigned char b[HDR_REC_MAX];
+	unsigned char b[HDR_BUF];
 	unsigned long len, rec;
 	int i, err;
 
@@ -902,7 +1126,10 @@ hdrs_add(pm_cache *c, const pm_imap_hdr *h, int n)
 			c->dirty_dir = 1;
 			continue;
 		}
-		len = hdr_pack(&h[i], b);
+		len = hdr_pack(&h[i], b + SH);
+		if (pm_lock_stores.seal != NULL) {
+			len += PM_LOCK_REC_OVERHEAD;   /* for make_room */
+		}
 		if (c->dir.nh >= PM_CACHE_HDRS) {
 			int bi;
 
@@ -922,7 +1149,11 @@ hdrs_add(pm_cache *c, const pm_imap_hdr *h, int n)
 		if (err != PM_OK) {
 			return err;
 		}
-		err = rec_new(c, &rec, b, len, NULL, 0);
+		if (pm_lock_stores.seal != NULL) {
+			len -= PM_LOCK_REC_OVERHEAD;
+		}
+		err = rec_add(c, &rec, PM_LOCK_KIND_HDR, b, len, NULL, 0);
+		pm_wipe(b, sizeof b);
 		if (err != PM_OK) {
 			return err;
 		}
@@ -930,6 +1161,7 @@ hdrs_add(pm_cache *c, const pm_imap_hdr *h, int n)
 			sizeof c->dir.hdr[0] * c->dir.nh);
 		c->dir.hdr[0].uid = h[i].uid;
 		c->dir.hdr[0].rec = rec;
+		c->dir.hdr[0].flags = h[i].flags;
 		c->dir.nh ++;
 		c->dir.highuid = h[i].uid;
 		c->dirty_dir = 1;
@@ -973,7 +1205,6 @@ pm_cache_sync(pm_cache *c, pm_imap *im, pm_imap_hdr *tmp, int tmpmax,
 	int *nnew)
 {
 	pm_imap_flag *fl;
-	pm_imap_hdr h;
 	unsigned long over, lo, hi, fmax;
 	int n, nf, i, j, err, found, initial;
 
@@ -1047,15 +1278,9 @@ pm_cache_sync(pm_cache *c, pm_imap *im, pm_imap_hdr *tmp, int tmpmax,
 				}
 				continue;
 			}
-			if (hdr_read(c, i, &h) == PM_OK && h.flags != fl[found].flags) {
-				unsigned char b[HDR_REC_MAX];
-				unsigned long len;
-
-				h.flags = fl[found].flags;
-				len = hdr_pack(&h, b);
-				if (rec_put(c, c->dir.hdr[i].rec, b, len, NULL, 0) != PM_OK) {
-					break;
-				}
+			if (c->dir.hdr[i].flags != fl[found].flags) {
+				c->dir.hdr[i].flags = fl[found].flags;
+				c->dirty_dir = 1;
 			}
 		}
 	}
@@ -1147,7 +1372,7 @@ int
 pm_cache_body_put(pm_cache *c, const pm_imap_msg *m, const pm_imap_body *b,
 	const char *text, unsigned long len)
 {
-	unsigned char head[BODY_HEAD], *p;
+	unsigned char hb[SH + BODY_HEAD], *head, *p;
 	unsigned long rec, total, flags, elen, cap;
 	int i, err, na;
 
@@ -1166,8 +1391,9 @@ pm_cache_body_put(pm_cache *c, const pm_imap_msg *m, const pm_imap_body *b,
 			elen += strlen(env_str((pm_imap_env *)&m->env, i)) + 1;
 		}
 	}
-	/* The whole record, decoder state and all, has to fit the reader's buffer. */
-	cap = PM_CACHE_BODY_BUF - 1 - BODY_FIXED - sizeof b->dec
+	/* The whole record, decoder state, seal and all, has to fit the reader's buffer. */
+	head = hb + SH;
+	cap = PM_CACHE_BODY_BUF - 1 - PM_LOCK_REC_OVERHEAD - BODY_FIXED - sizeof b->dec
 		- (unsigned long)na * ATT_BYTES - elen;
 	if (cap > c->body_cap) {
 		cap = c->body_cap;
@@ -1230,10 +1456,13 @@ pm_cache_body_put(pm_cache *c, const pm_imap_msg *m, const pm_imap_body *b,
 			p += n;
 		}
 	}
-	if ((unsigned long)(p - head) > sizeof head) {
+	if ((unsigned long)(p - head) > BODY_HEAD) {
 		return PM_ERR_PARAM;
 	}
 	total = (unsigned long)(p - head) + len;
+	if (pm_lock_stores.seal != NULL) {
+		total += PM_LOCK_REC_OVERHEAD;
+	}
 
 	i = body_find(c, b->uid);
 	if (i >= 0) {
@@ -1250,8 +1479,9 @@ pm_cache_body_put(pm_cache *c, const pm_imap_msg *m, const pm_imap_body *b,
 	}
 	err = make_room(c, total + PM_CACHE_OVERHEAD);
 	if (err == PM_OK) {
-		err = rec_new(c, &rec, head, (unsigned long)(p - head), text, len);
+		err = rec_add(c, &rec, PM_LOCK_KIND_BODY, hb, (unsigned long)(p - head), text, len);
 	}
+	pm_wipe(hb, sizeof hb);
 	if (err != PM_OK) {
 		commit(c);
 		return err;
@@ -1269,9 +1499,9 @@ pm_cache_body_get(pm_cache *c, unsigned long uid, pm_imap_msg *m,
 	pm_imap_body *b, char *buf, unsigned long max, unsigned long *len,
 	int *restart)
 {
-	const unsigned char *p;
+	unsigned char *p;
 	unsigned long total, tlen, dlen, elen, flags;
-	int i, k, na, err;
+	int i, k, na, err, which;
 
 	*len = 0;
 	*restart = 0;
@@ -1279,14 +1509,20 @@ pm_cache_body_get(pm_cache *c, unsigned long uid, pm_imap_msg *m,
 	if (i < 0) {
 		return PM_ERR_NOENT;
 	}
-	err = pm_plat_store_get(c->store, c->dir.body[i].rec, buf, max, &total);
+	err = rec_get(c, c->dir.body[i].rec, PM_LOCK_KIND_BODY, uid, (unsigned char *)buf,
+		max - 1, &p, &total, &which);
+	if (err == ERR_PLAIN) {
+		/* Plain where it should be sealed: dropped, so it's fetched again. */
+		drop_body(c, i);
+		commit(c);
+		return PM_ERR_NOENT;
+	}
 	if (err != PM_OK) {
 		return err;
 	}
-	if (total > max - 1 || total < BODY_FIXED) {
+	if (total < BODY_FIXED) {
 		return PM_ERR_CORRUPT;
 	}
-	p = (const unsigned char *)buf;
 	flags = p[1];
 	na = p[3];
 	tlen = get32(p + 20);
@@ -1349,4 +1585,118 @@ pm_cache_body_get(pm_cache *c, unsigned long uid, pm_imap_msg *m,
 	c->dir.body[i].seq = ++ c->dir.seq;
 	c->dirty_dir = 1;
 	return commit(c);
+}
+
+/* Sealing and unsealing */
+
+/*
+ * Rewrites record rec as pm_lock_stores says. 1 if it was rewritten, 0 if
+ * it already was as wanted, PM_ERR_CORRUPT if it can't be read and
+ * PM_ERR_PARAM for a body too big to seal (the caller drops those).
+ */
+static int
+conv_rec(pm_cache *c, unsigned long rec, unsigned char kind, unsigned long uid,
+	unsigned char *buf, unsigned long max)
+{
+	unsigned char *p;
+	unsigned long len;
+	int err, which;
+
+	err = rec_get(c, rec, kind, uid, buf, max, &p, &len, &which);
+	if (err == ERR_PLAIN) {
+		return PM_ERR_CORRUPT;
+	}
+	if (err != PM_OK) {
+		return err;
+	}
+	if (which >= 0) {
+		if (pm_lock_stores.seal != NULL
+			&& pm_lock_stores.open[which] == pm_lock_stores.seal)
+		{
+			return 0;
+		}
+	} else {
+		if (pm_lock_stores.seal == NULL) {
+			return 0;
+		}
+		if (len + PM_LOCK_REC_OVERHEAD > max) {
+			return PM_ERR_PARAM;
+		}
+		memmove(buf + SH, buf, len);
+	}
+	if (pm_lock_stores.seal != NULL && kind == PM_LOCK_KIND_BODY
+		&& len + PM_LOCK_REC_OVERHEAD > PM_CACHE_BODY_BUF - 1)
+	{
+		return PM_ERR_PARAM;
+	}
+	err = rec_rewrite(c, rec, kind, buf, len);
+	return err == PM_OK ? 1 : err;
+}
+
+int
+pm_cache_convert(pm_cache *c, unsigned char *buf, unsigned long max)
+{
+	unsigned long total, done, i, uid;
+	int k, r, err;
+
+	err = commit(c);
+	if (err != PM_OK) {
+		return err;
+	}
+	total = 0;
+	for (k = 0; k < (int)c->meta.nfolders; k ++) {
+		total += c->meta.nrec[k];
+	}
+	done = 0;
+	c->cur = -1;
+	for (k = 0; k < (int)c->meta.nfolders && err == PM_OK; k ++) {
+		if (dir_read(c, k) != PM_OK) {
+			continue;
+		}
+		c->cur = k;
+		for (i = 0; i < c->dir.nh && err == PM_OK; ) {
+			uid = c->dir.hdr[i].uid;
+			r = conv_rec(c, c->dir.hdr[i].rec, PM_LOCK_KIND_HDR, uid, buf, max);
+			if (r == PM_ERR_CORRUPT || r == PM_ERR_PARAM) {
+				r = body_find(c, uid);
+				err = r >= 0 ? drop_body(c, r) : PM_OK;
+				if (err == PM_OK) {
+					err = drop_hdr(c, (int)i);
+				}
+				continue;
+			}
+			if (r < 0) {
+				err = r;
+				break;
+			}
+			i ++;
+			pm_prog(PM_PROG_COUNT, ++ done, total);
+		}
+		for (i = 0; i < c->dir.nb && err == PM_OK; ) {
+			r = conv_rec(c, c->dir.body[i].rec, PM_LOCK_KIND_BODY, c->dir.body[i].uid,
+				buf, max);
+			if (r == PM_ERR_CORRUPT || r == PM_ERR_PARAM) {
+				err = drop_body(c, (int)i);
+				continue;
+			}
+			if (r < 0) {
+				err = r;
+				break;
+			}
+			i ++;
+			pm_prog(PM_PROG_COUNT, ++ done, total);
+		}
+		r = commit(c);
+		if (err == PM_OK) {
+			err = r;
+		}
+		c->cur = -1;
+	}
+	pm_wipe(buf, max);
+	memset(&c->dir, 0, sizeof c->dir);
+	c->cur = -1;
+	if (err == PM_OK) {
+		err = write_meta(c);
+	}
+	return err;
 }
