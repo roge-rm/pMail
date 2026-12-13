@@ -6,6 +6,7 @@
 void
 pm_conn_cfg_default(pm_conn_cfg *cfg)
 {
+	memset(cfg, 0, sizeof *cfg);
 	cfg->via = PM_VIA_HELPER;
 	strcpy(cfg->helper_host, PM_HELPER_HOST);
 	cfg->helper_port = PM_HELPER_PORT;
@@ -20,6 +21,12 @@ pm_conn_init(pm_conn *c, const pm_conn_cfg *cfg, pm_tls *tls,
 	c->tls = tls;
 	c->rnd = rnd;
 	c->sock = -1;
+}
+
+void
+pm_conn_set_psk(pm_conn *c, pm_conn_psk *ps)
+{
+	c->ps = ps;
 }
 
 long
@@ -129,7 +136,12 @@ fill_wait(pm_conn *c, unsigned long wait_ms)
 {
 	long n;
 
-	n = pm_plat_recv(c->sock, c->rbuf, sizeof c->rbuf, wait_ms);
+	if (c->psk_on) {
+		c->wait_ms = wait_ms;
+		n = pm_psk_read(&c->ps->psk, c->rbuf, sizeof c->rbuf);
+	} else {
+		n = pm_plat_recv(c->sock, c->rbuf, sizeof c->rbuf, wait_ms);
+	}
 	if (n < 0) {
 		return (int)n;
 	}
@@ -138,12 +150,41 @@ fill_wait(pm_conn *c, unsigned long wait_ms)
 	return PM_OK;
 }
 
+/* Paired path: new tickets from the server into the store, if they're kept. */
+static void
+keep_tickets(pm_conn *c)
+{
+	pm_psk *t;
+
+	t = &c->ps->psk;
+	if (t->ntickets > 0) {
+		if (c->cfg.pair.fs == PM_FS_DAILY || c->cfg.pair.fs == PM_FS_WEEKLY) {
+			pm_pair_keep(&c->cfg.pair, t->tickets, t->ntickets, pm_plat_time());
+		}
+		pm_wipe(t->tickets, sizeof t->tickets);
+		t->ntickets = 0;
+	}
+}
+
+/* Paired path: keep the tickets, send close_notify if it's sound, wipe the secrets. */
+static void
+psk_drop(pm_conn *c)
+{
+	if (c->psk_on) {
+		keep_tickets(c);
+		c->wait_ms = c->timeout_ms;
+		pm_psk_close(&c->ps->psk);
+		c->psk_on = 0;
+	}
+}
+
 static int
 fail(pm_conn *c, int err)
 {
 	if (c->err == PM_OK) {
 		c->err = err;
 	}
+	psk_drop(c);
 	if (c->sock >= 0) {
 		pm_plat_close(c->sock);
 		c->sock = -1;
@@ -168,6 +209,27 @@ send_all(pm_conn *c, const void *buf, unsigned long len)
 		len -= (unsigned long)n;
 	}
 	return PM_OK;
+}
+
+/* pm_psk's io on the helper socket. */
+static long
+psk_recv(void *ctx, void *buf, unsigned long len)
+{
+	pm_conn *c;
+	long n;
+
+	c = (pm_conn *)ctx;
+	n = pm_plat_recv(c->sock, buf, len, c->wait_ms);
+	if (n > 0) {
+		c->got += (unsigned long)n;
+	}
+	return n;
+}
+
+static int
+psk_send(void *ctx, const void *buf, unsigned long len)
+{
+	return send_all((pm_conn *)ctx, buf, len);
 }
 
 /* Reads the helper's reply line into line (CR LF dropped). */
@@ -244,6 +306,127 @@ open_helper(pm_conn *c, const char *host, unsigned short port)
 	return PM_OK;
 }
 
+/*
+ * Paired path: TCP to Pollen's PSK port, the TLS 1.3 PSK handshake,
+ * then the TLS1 request inside it. A full handshake (both modes, an
+ * X25519 share, no ticket) when forward secrecy is on and it's due or
+ * there's no ticket; otherwise the newest ticket first in psk_ke. With
+ * forward secrecy off, psk_ke with the paired key and no tickets.
+ */
+static int
+open_psk(pm_conn *c, const char *host, unsigned short port)
+{
+	char line[PM_HELPER_LINE_MAX + 1];
+	const pm_pair *p;
+	pm_conn_psk *ps;
+	pm_psk_io io;
+	unsigned long t0, now;
+	long sock, n;
+	int err, full;
+
+	ps = c->ps;
+	p = &c->cfg.pair;
+	if (ps == NULL || c->rnd == NULL) {
+		return PM_ERR_PARAM;
+	}
+	if (!c->rnd->ready) {
+		return PM_ERR_RANDOM;
+	}
+	n = pm_helper_request(line, sizeof line, host, port);
+	if (n < 0) {
+		return (int)n;
+	}
+	c->err = PM_OK;
+	c->rpos = c->rlen = 0;
+	c->got = 0;
+	c->psk_full = c->psk_resumed = c->psk_offered = 0;
+	io.recv = psk_recv;
+	io.send = psk_send;
+	io.ctx = c;
+	pm_psk_init(&ps->psk, &io, c->rnd);
+	err = pm_psk_set_key(&ps->psk, p->id, p->key);
+	if (err != PM_OK) {
+		return err;
+	}
+	pm_rand_refresh(c->rnd);
+
+	now = pm_plat_time();
+	full = 0;
+	pm_wipe(&ps->offer, sizeof ps->offer);
+	if (p->fs == PM_FS_OFF) {
+		pm_psk_set_mode(&ps->psk, PM_PSK_KE);
+	} else if (!pm_pair_due(p, now) && pm_pair_take(p, &ps->offer, now)) {
+		/* The paired identity goes second, in psk_ke too. */
+		pm_psk_set_mode(&ps->psk, PM_PSK_KE);
+		pm_psk_set_ticket(&ps->psk, &ps->offer);
+		c->psk_offered = 1;
+	} else {
+		/* mbedTLS resumes a psk_ke ticket in psk_ke even with DHE offered, so none goes. */
+		pm_psk_set_mode(&ps->psk, PM_PSK_KE | PM_PSK_DHE);
+		full = 1;
+	}
+
+	t0 = pm_plat_msec();
+	sock = pm_plat_connect(c->cfg.helper_host, c->cfg.helper_port,
+		c->timeout_ms);
+	if (sock < 0) {
+		pm_wipe(&ps->offer, sizeof ps->offer);
+		c->err = sock == PM_ERR_NOMEM ? PM_ERR_NOMEM : PM_ERR_H_REACH;
+		return c->err;
+	}
+	c->sock = sock;
+	c->psk_on = 1;
+	c->connect_ms = pm_plat_msec() - t0;
+
+	t0 = pm_plat_msec();
+	/* Pollen drops a handshake not done 30 s after the connect. */
+	c->wait_ms = PM_PSK_HS_MS;
+	err = pm_psk_handshake(&ps->psk);
+	pm_wipe(&ps->offer, sizeof ps->offer);   /* one use */
+	if (err != PM_OK) {
+		if (err == PM_ERR_PAIR && ps->psk.alert >= 0) {
+			/* A fatal alert from Pollen in the handshake: it refused the key. */
+			pm_pair_wipe(p->store);
+			return fail(c, PM_ERR_PAIR);
+		}
+		if (err == PM_ERR_PAIR) {
+			err = PM_ERR_TLS;
+		} else if ((err == PM_ERR_CLOSED || err == PM_ERR_RESET) && c->got == 0) {
+			/* Pollen closes at once, with no alert, when its sessions are all in use. */
+			err = PM_ERR_H_BUSY;
+		} else {
+			err = pm_helper_map_net(err, 0);
+		}
+		return fail(c, err);
+	}
+	c->psk_resumed = ps->psk.used_ticket;
+	c->psk_full = full && ps->psk.dhe && !ps->psk.used_ticket;
+	if (c->psk_full) {
+		/* Tickets from before this handshake would outlive its forward secrecy. */
+		pm_pair_wipe(p->store);
+	}
+
+	c->wait_ms = c->timeout_ms;
+	err = pm_psk_write(&ps->psk, line, (unsigned long)n);
+	if (err == PM_OK) {
+		err = pm_psk_flush(&ps->psk);
+	}
+	if (err != PM_OK) {
+		return fail(c, pm_helper_map_net(err, 0));
+	}
+	err = read_reply(c, line, sizeof line);
+	keep_tickets(c);
+	if (err == PM_OK) {
+		err = pm_helper_parse_reply(line);
+	}
+	if (err != PM_OK) {
+		return fail(c, err);
+	}
+	c->ready_ms = pm_plat_msec() - t0;
+	c->open = 1;
+	return PM_OK;
+}
+
 int
 pm_conn_open(pm_conn *c, const char *host, unsigned short port,
 	unsigned long timeout_ms)
@@ -257,6 +440,9 @@ pm_conn_open(pm_conn *c, const char *host, unsigned short port,
 	c->connect_ms = 0;
 	c->ready_ms = 0;
 	if (c->cfg.via == PM_VIA_HELPER) {
+		if (c->cfg.pair.id[0] != 0) {
+			return open_psk(c, host, port);
+		}
 		return open_helper(c, host, port);
 	}
 #ifdef PM_NO_DIRECT_TLS
@@ -298,7 +484,12 @@ pm_conn_read(pm_conn *c, void *buf, unsigned long len)
 	}
 	if (c->rpos >= c->rlen) {
 		if (len >= sizeof c->rbuf) {
-			r = pm_plat_recv(c->sock, buf, len, c->timeout_ms);
+			if (c->psk_on) {
+				c->wait_ms = c->timeout_ms;
+				r = pm_psk_read(&c->ps->psk, buf, len);
+			} else {
+				r = pm_plat_recv(c->sock, buf, len, c->timeout_ms);
+			}
 			if (r < 0) {
 				return fail(c, pm_helper_map_net((int)r, 1));
 			}
@@ -357,7 +548,12 @@ pm_conn_write(pm_conn *c, const void *buf, unsigned long len)
 	if (!c->open) {
 		return c->err != PM_OK ? c->err : PM_ERR_PARAM;
 	}
-	err = send_all(c, buf, len);
+	if (c->psk_on) {
+		c->wait_ms = c->timeout_ms;
+		err = pm_psk_write(&c->ps->psk, buf, len);
+	} else {
+		err = send_all(c, buf, len);
+	}
 	if (err != PM_OK) {
 		return fail(c, pm_helper_map_net(err, 1));
 	}
@@ -377,6 +573,15 @@ pm_conn_flush(pm_conn *c)
 	if (!c->open) {
 		return c->err != PM_OK ? c->err : PM_ERR_PARAM;
 	}
+	if (c->psk_on) {
+		int err;
+
+		c->wait_ms = c->timeout_ms;
+		err = pm_psk_flush(&c->ps->psk);
+		if (err != PM_OK) {
+			return fail(c, pm_helper_map_net(err, 1));
+		}
+	}
 	return PM_OK;
 }
 
@@ -389,9 +594,15 @@ pm_conn_close(pm_conn *c)
 			pm_tls_close(c->tls);
 		}
 #endif
-	} else if (c->sock >= 0) {
-		pm_plat_close(c->sock);
-		c->sock = -1;
+	} else {
+		psk_drop(c);
+		if (c->sock >= 0) {
+			pm_plat_close(c->sock);
+			c->sock = -1;
+		}
+	}
+	if (c->ps != NULL) {
+		pm_wipe(c->ps, sizeof *c->ps);
 	}
 	c->open = 0;
 }

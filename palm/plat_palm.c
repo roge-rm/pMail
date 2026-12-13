@@ -394,7 +394,7 @@ pm_plat_seed_save(const unsigned char *buf, unsigned long len)
  * Records are written with DmWrite, as the storage heap needs.
  */
 #define STORE_DB_TYPE  'cach'
-#define MAX_STORES     2
+#define MAX_STORES     4   /* cache, queue, labels, tickets */
 
 static DmOpenRef stores[MAX_STORES];
 

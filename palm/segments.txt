@@ -13,3 +13,5 @@ compose: compose
 ui:   mailview applog account
 
 setup: setup
+
+crypto: pm_sha256 pm_chacha pm_x25519 pm_b32 pm_rand pm_psk

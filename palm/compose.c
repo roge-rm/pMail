@@ -649,6 +649,7 @@ do_send(FormPtr f)
 	pm_smtp_msg m;
 	pm_imap_io io;
 	send_state *st;
+	pm_conn_psk *ps;
 	pm_tls *tls;
 	pm_rand *rnd;
 	char s[100], bad[PM_SMTP_ADDR], x[16], y[16];
@@ -703,11 +704,22 @@ do_send(FormPtr f)
 			err = PM_ERR_CONNECT;
 		}
 	}
+	ps = NULL;
 	if (err == PM_OK) {
 		account_conn_cfg(a, &cfg);
-		pm_conn_init(&st->conn, &cfg, tls, rnd);
-		err = pm_conn_open(&st->conn, a->smtp_host, a->smtp_port, TIMEOUT_MS);
+		if (cfg.pair.id[0] != 0) {
+			ps = mail_psk_new(&err);
+		}
 	}
+	if (err == PM_OK) {
+		pm_conn_init(&st->conn, &cfg, tls, rnd);
+		pm_conn_set_psk(&st->conn, ps);
+		err = pm_conn_open(&st->conn, a->smtp_host, a->smtp_port, TIMEOUT_MS);
+		if (err == PM_OK && st->conn.psk_full) {
+			mail_note_dhe();
+		}
+	}
+	MemSet(&cfg, sizeof cfg, 0);   /* the key */
 	if (err == PM_OK) {
 		fmt_ms(x, st->conn.connect_ms);
 		fmt_ms(y, st->conn.ready_ms);
@@ -764,6 +776,7 @@ do_send(FormPtr f)
 		}
 	}
 	pm_conn_close(&st->conn);
+	mail_psk_free(&ps);
 	MemSet(st, sizeof *st, 0);   /* the password was in the AUTH line */
 	MemPtrFree(st);
 	pm_palm_status = old_status;

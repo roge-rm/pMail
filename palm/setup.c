@@ -32,8 +32,8 @@ enum { S_NONE, S_CHAR, S_UP, S_DOWN, S_LEFT, S_RIGHT, S_ENTER, S_ESC, S_TAB,
 	S_BTAB, S_BKSP };
 
 /* Fields. Text, choices, buttons, and lines that only show something. */
-enum { F_ADDR, F_PASS, F_VIA, F_NOTE, F_BODY, F_CACHE, F_USE, F_CLEAR, F_MORE,
-	F_SAVE, G_IMAP, G_IPORT, G_HELP, G_HPORT, G_DONE };
+enum { F_ADDR, F_PASS, F_VIA, F_PID, F_PKEY, F_FS, F_NOTE, F_BODY, F_CACHE,
+	F_CLEAR, F_MORE, F_SAVE, G_IMAP, G_IPORT, G_HELP, G_HPORT, G_DONE };
 enum { T_TEXT, T_CHOICE, T_BUTTON, T_INFO };
 
 static const char *const via_names[] = { "Pollen", "On the device" };
@@ -41,13 +41,17 @@ static const char *const body_names[] = { "2 KB", "4 KB", "8 KB", "16 KB" };
 static const UInt16 body_kb[] = { 2, 4, 8, 16 };
 static const char *const cache_names[] = { "100 KB", "300 KB", "1 MB" };
 static const UInt16 cache_kb[] = { 100, 300, 1024 };
+static const char *const fs_names[] = { "Off", "Every connection", "Daily", "Weekly" };
+
+#define PKEY_MAX  40   /* the key as typed, with spaces or dashes */
 
 typedef struct {
 	pm_account a;       /* what's being edited; the password is blank to keep the old one */
 	pm_account orig;    /* the record as it was, when editing */
 	char iport[8], hport[8];
-	UInt8 via_ch, body_ch, cache_ch;
-	UInt8 vis[12];
+	char pkey[PKEY_MAX + 1];   /* a new pairing key as typed, "" to keep the old one */
+	UInt8 via_ch, body_ch, cache_ch, fs_ch;
+	UInt8 vis[16];
 	UInt8 nvis, focus;
 	UInt8 page;
 	Boolean first_run;  /* no accounts yet: finishing starts mail */
@@ -129,11 +133,12 @@ static int
 kind(int id)
 {
 	switch (id) {
-	case F_ADDR: case F_PASS: case G_IMAP: case G_IPORT: case G_HELP: case G_HPORT:
+	case F_ADDR: case F_PASS: case F_PID: case F_PKEY:
+	case G_IMAP: case G_IPORT: case G_HELP: case G_HPORT:
 		return T_TEXT;
-	case F_VIA: case F_BODY: case F_CACHE:
+	case F_VIA: case F_FS: case F_BODY: case F_CACHE:
 		return T_CHOICE;
-	case F_NOTE: case F_USE:
+	case F_NOTE:
 		return T_INFO;
 	default:
 		return T_BUTTON;
@@ -147,6 +152,9 @@ label(int id)
 	case F_ADDR: return "Address";
 	case F_PASS: return "App password";
 	case F_VIA: return "TLS";
+	case F_PID: return "Pairing identity";
+	case F_PKEY: return "Pairing key";
+	case F_FS: return "Forward secrecy";
 	case F_BODY: return "Body size";
 	case F_CACHE: return "Cache size";
 	case G_IMAP: return "IMAP host";
@@ -168,6 +176,12 @@ buffer(int id, int *max)
 	case F_PASS:
 		*max = PM_IMAP_USER_MAX;
 		return st->a.password;
+	case F_PID:
+		*max = PM_PAIR_ID_MAX;
+		return st->a.pair_id;
+	case F_PKEY:
+		*max = PKEY_MAX;
+		return st->pkey;
 	case G_IMAP:
 		*max = PM_TLS_HOST_MAX - 1;
 		return st->a.imap_host;
@@ -189,6 +203,7 @@ placeholder(int id)
 {
 	switch (id) {
 	case F_PASS: return st->editing ? "(unchanged)" : "";
+	case F_PKEY: return st->editing && st->orig.pair_id[0] != 0 ? "(unchanged)" : "";
 	case G_IMAP: return ACCOUNT_IMAP_HOST;
 	case G_IPORT: return "993";
 	case G_HELP: return PM_HELPER_HOST;
@@ -202,6 +217,7 @@ choice_text(int id)
 {
 	switch (id) {
 	case F_VIA: return via_names[st->via_ch];
+	case F_FS: return fs_names[st->fs_ch];
 	case F_BODY: return body_names[st->body_ch];
 	default: return cache_names[st->cache_ch];
 	}
@@ -212,16 +228,17 @@ choice_count(int id)
 {
 #ifdef PM_NO_DIRECT_TLS
 	/* Pollen only on 68k: TLS on the device isn't built. */
-	return id == F_VIA ? 1 : id == F_BODY ? 4 : 3;
+	return id == F_VIA ? 1 : id == F_BODY || id == F_FS ? 4 : 3;
 #else
-	return id == F_VIA ? 2 : id == F_BODY ? 4 : 3;
+	return id == F_VIA ? 2 : id == F_BODY || id == F_FS ? 4 : 3;
 #endif
 }
 
 static UInt8 *
 choice_val(int id)
 {
-	return id == F_VIA ? &st->via_ch : id == F_BODY ? &st->body_ch : &st->cache_ch;
+	return id == F_VIA ? &st->via_ch : id == F_BODY ? &st->body_ch
+		: id == F_FS ? &st->fs_ch : &st->cache_ch;
 }
 
 static void
@@ -236,12 +253,15 @@ info_text(int id, char *s)
 	char u[16];
 
 	if (id == F_NOTE) {
-		StrCopy(s, st->via_ch == 0
+		StrCopy(s, st->via_ch != 0 ? "For devices faster than the Dana."
+			: st->a.pair_id[0] == 0
 			? "The IR link isn't encrypted and your app password passes through Pollen."
-			: "For devices faster than the Dana.");
+			: st->fs_ch == PM_FS_OFF
+			? "A stolen pairing key could decrypt IR traffic recorded before."
+			: "Each full handshake takes about 8 s.");
 	} else {
 		fmt_kb(u, st->cache_used);
-		StrPrintF(s, "%s of %s", u, cache_names[st->cache_ch]);
+		StrPrintF(s, "%s of %s in the cache", u, cache_names[st->cache_ch]);
 	}
 }
 
@@ -281,16 +301,18 @@ draw_field(int i)
 	switch (kind(id)) {
 	case T_INFO:
 		info_text(id, s);
-		if (id == F_USE) {
-			WinDrawChars("In the cache", 12, LABEL_X, y);
-		}
-		WinDrawTruncChars(s, (Int16)StrLen(s), id == F_NOTE ? LABEL_X : VALUE_X, y,
-			id == F_NOTE ? SCR_W - LABEL_X : VALUE_W);
+		WinDrawTruncChars(s, (Int16)StrLen(s), LABEL_X, y, SCR_W - LABEL_X);
 		return;
 	case T_BUTTON:
 		FntSetFont(f ? boldFont : stdFont);
 		StrPrintF(s, "[ %s ]", button_text(id));
 		WinDrawChars(s, (Int16)StrLen(s), LABEL_X, y);
+		if (id == F_CLEAR) {
+			/* The cache use beside its button. */
+			info_text(id, s);
+			FntSetFont(stdFont);
+			WinDrawTruncChars(s, (Int16)StrLen(s), VALUE_X, y, VALUE_W);
+		}
 		break;
 	case T_CHOICE:
 		FntSetFont(f ? boldFont : stdFont);
@@ -489,8 +511,9 @@ draw_list(void)
 		if (account_load(i, &a) != errNone) {
 			StrCopy(s, "(can't be read)");
 		} else {
-			StrPrintF(s, "%s, %s", a.address,
-				a.via == PM_VIA_DIRECT ? "TLS on the device" : "Pollen");
+			StrPrintF(s, "%s, %s%s", a.address,
+				a.via == PM_VIA_DIRECT ? "TLS on the device" : "Pollen",
+				account_paired(&a) ? ", paired" : "");
 		}
 		account_wipe(&a);
 		WinDrawTruncChars(s, (Int16)StrLen(s), LABEL_X, row_y(i - st->top), SCR_W - 2 * LABEL_X);
@@ -552,18 +575,31 @@ goto_page(int page)
 	draw_page();
 }
 
+/* The entry page's rows: the pairing only for Pollen, the cache only when editing. */
 static void
 entry_fields(void)
 {
-	static const UInt8 add[] = { F_ADDR, F_PASS, F_VIA, F_NOTE, F_MORE, F_SAVE };
-	static const UInt8 edit[] = { F_ADDR, F_PASS, F_VIA, F_NOTE, F_BODY, F_CACHE,
-		F_USE, F_CLEAR, F_MORE, F_SAVE };
+	UInt8 ids[16];
+	int n;
 
-	if (st->editing) {
-		set_vis(edit, sizeof edit);
-	} else {
-		set_vis(add, sizeof add);
+	n = 0;
+	ids[n ++] = F_ADDR;
+	ids[n ++] = F_PASS;
+	ids[n ++] = F_VIA;
+	if (st->via_ch == 0) {
+		ids[n ++] = F_PID;
+		ids[n ++] = F_PKEY;
+		ids[n ++] = F_FS;
 	}
+	ids[n ++] = F_NOTE;
+	if (st->editing) {
+		ids[n ++] = F_BODY;
+		ids[n ++] = F_CACHE;
+		ids[n ++] = F_CLEAR;
+	}
+	ids[n ++] = F_MORE;
+	ids[n ++] = F_SAVE;
+	set_vis(ids, n);
 }
 
 static void
@@ -629,6 +665,8 @@ open_entry(Boolean editing, UInt16 idx)
 		MemSet(&st->orig, sizeof st->orig, 0);
 	}
 	st->via_ch = st->a.via == PM_VIA_DIRECT ? 1 : 0;
+	st->fs_ch = st->a.fs <= PM_FS_WEEKLY ? st->a.fs : PM_FS_WEEKLY;
+	st->pkey[0] = 0;
 	st->body_ch = 1;
 	st->cache_ch = 1;
 	for (i = 0; i < 4; i ++) {
@@ -700,6 +738,26 @@ gather(pm_account *a)
 		a->imap_port = ACCOUNT_IMAP_PORT;
 	}
 	a->helper_port = port_val(st->hport);
+	a->fs = st->fs_ch;
+	if (a->pair_id[0] == 0) {
+		MemSet(a->pair_key, sizeof a->pair_key, 0);
+	} else if (st->pkey[0] != 0) {
+		pm_b32_key(st->pkey, StrLen(st->pkey), a->pair_key);
+	}
+	if (StrCompare(a->pair_id, st->orig.pair_id) != 0
+		|| MemCmp(a->pair_key, st->orig.pair_key, sizeof a->pair_key) != 0)
+	{
+		/* A new pairing starts with a full handshake. */
+		a->last_dhe = 0;
+	}
+}
+
+/* The pairing differs from the record's (tickets for the old one go). */
+static Boolean
+pair_changed(const pm_account *a)
+{
+	return StrCompare(a->pair_id, st->orig.pair_id) != 0
+		|| MemCmp(a->pair_key, st->orig.pair_key, sizeof a->pair_key) != 0;
 }
 
 static Boolean
@@ -710,7 +768,9 @@ same_conn(const pm_account *a, const pm_account *b)
 		&& a->via == b->via && a->imap_port == b->imap_port
 		&& a->helper_port == b->helper_port
 		&& StrCompare(a->imap_host, b->imap_host) == 0
-		&& StrCompare(a->helper_host, b->helper_host) == 0;
+		&& StrCompare(a->helper_host, b->helper_host) == 0
+		&& (a->via == PM_VIA_DIRECT || (StrCompare(a->pair_id, b->pair_id) == 0
+		&& MemCmp(a->pair_key, b->pair_key, sizeof a->pair_key) == 0));
 }
 
 /* Saves the entry page; tries the login first if the connection changed. */
@@ -733,7 +793,41 @@ save_entry(void)
 		draw_entry();
 		return;
 	}
+	if (st->via_ch == 0) {
+		unsigned char k[PM_PSK_KEY_LEN];
+
+		if (st->a.pair_id[0] == 0 && st->pkey[0] != 0) {
+			set_head("Enter the pairing identity Pollen shows");
+			st->focus = (UInt8)index_of(F_PID);
+			draw_entry();
+			return;
+		}
+		if (st->a.pair_id[0] != 0 && st->pkey[0] == 0
+			&& !(st->editing && st->orig.pair_id[0] != 0))
+		{
+			set_head("Enter the pairing key Pollen shows");
+			st->focus = (UInt8)index_of(F_PKEY);
+			draw_entry();
+			return;
+		}
+		if (st->pkey[0] != 0 && pm_b32_key(st->pkey, StrLen(st->pkey), k) != PM_OK) {
+			set_head("Pairing key isn't right, check it on Pollen");
+			st->focus = (UInt8)index_of(F_PKEY);
+			draw_entry();
+			return;
+		}
+		MemSet(k, sizeof k, 0);
+	}
 	gather(&a);
+	/* Tickets of the old pairing go before the login test stores new ones. */
+	if (st->editing && pair_changed(&a)
+		&& StrCaselessCompare(a.address, st->orig.address) == 0)
+	{
+		char name[32];
+
+		account_tickets_name(a.address, name);
+		pm_pair_wipe(name);
+	}
 	if (!st->editing || !same_conn(&a, &st->orig)) {
 		t = a;
 		st->page = P_TEST;
@@ -744,6 +838,7 @@ save_entry(void)
 		WinDrawTruncChars(st->msg, (Int16)StrLen(st->msg), LABEL_X, row_y(0),
 			SCR_W - 2 * LABEL_X);
 		err = mail_test_login(&t, test_note, st->server, sizeof st->server);
+		a.last_dhe = t.last_dhe;
 		account_wipe(&t);
 		if (err != PM_OK) {
 			StrPrintF(st->msg, "%s", pm_err_text(err));
@@ -947,11 +1042,18 @@ form_key(int k, char ch)
 		} else {
 			return;
 		}
-		draw_field(st->focus);
 		if (id == F_VIA) {
+			/* The pairing rows come and go with Pollen. */
+			entry_fields();
+			st->focus = (UInt8)index_of(F_VIA);
+			draw_page();
+			return;
+		}
+		draw_field(st->focus);
+		if (id == F_FS) {
 			draw_field(index_of(F_NOTE));
 		} else if (id == F_CACHE) {
-			draw_field(index_of(F_USE));
+			draw_field(index_of(F_CLEAR));
 		}
 		return;
 	}
@@ -960,17 +1062,27 @@ form_key(int k, char ch)
 	}
 	b = buffer(id, &max);
 	len = (int)StrLen(b);
+	if (id == F_PID && ch >= 'A' && ch <= 'Z') {
+		ch = (char)(ch + 32);
+	}
 	if (k == S_BKSP) {
 		if (len > 0) {
 			b[len - 1] = 0;
 			draw_field(st->focus);
 		}
-	} else if (k == S_CHAR && len < max && ch != ' '
-		&& ((id != G_IPORT && id != G_HPORT) || (ch >= '0' && ch <= '9')))
+	} else if (k == S_CHAR && len < max && (ch != ' ' || id == F_PKEY)
+		&& ((id != G_IPORT && id != G_HPORT) || (ch >= '0' && ch <= '9'))
+		&& (id != F_PID || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+			|| ch == '-'))
 	{
 		b[len] = ch;
 		b[len + 1] = 0;
 		draw_field(st->focus);
+	} else {
+		return;
+	}
+	if (id == F_PID) {
+		draw_field(index_of(F_NOTE));
 	}
 }
 

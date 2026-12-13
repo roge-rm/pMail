@@ -18,6 +18,7 @@
 #define PM_ERR_RANDOM   -11   /* no random seed and no entropy */
 #define PM_ERR_NOMEM    -12
 #define PM_ERR_RESET    -13   /* the other end reset the connection */
+#define PM_ERR_PAIR     -14   /* Pollen refused the paired key in the PSK handshake */
 
 /* From the TLS helper (Pollen): its ERR codes and other failures. */
 #define PM_ERR_H_OFF     -20  /* ERR OFF: TLS offload turned off */

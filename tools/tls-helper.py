@@ -2,6 +2,7 @@
 """A Linux stand-in for Pollen's TLS helper, for testing pMail.
 
 Usage: tls-helper.py [--listen ADDR] [--port N] [--refuse CODE] [--reset]
+                     [--pair ID:KEY ...] [--psk-port N]
 
 The client opens plain TCP and sends "TLS1 host port\\r\\n" (300 bytes at
 most, within 10 s). The helper connects to host:port over TLS, checking the
@@ -13,8 +14,16 @@ ways. A clean close is FIN, an error RST. Up to 3 sessions, closed after
 --port 0 picks a free port and prints it ("listening on ADDR:PORT").
 --refuse CODE answers every request with ERR CODE, --reset sends OK and
 then resets the connection, so pMail's error messages can be tried.
+
+With --pair it also listens on --psk-port (default 4444) for Pollen's
+secure IR link: TLS 1.3 with a pre-shared key, the identity and the
+26-character base32 pairing key from --pair (more than one can be given),
+psk_ke and psk_dhe_ke, ChaCha20-Poly1305 as pMail offers it, and session
+tickets. Inside it the same TLS1 protocol. This is OpenSSL, not Pollen's
+mbedTLS, so ticket details differ (it sends tickets after the handshake
+and 2 even on a resumption); host/pskserver is the closer stand-in.
 """
-import argparse, asyncio, errno, socket, ssl, struct, sys, time
+import argparse, asyncio, base64, errno, socket, ssl, struct, sys, time
 
 CODES = ('OFF', 'BUSY', 'BADREQ', 'DNS', 'CONNECT', 'TIMEOUT', 'CLOCK', 'CERT', 'TLS', 'NOWIFI')
 LINE_MAX = 300
@@ -226,6 +235,41 @@ class Helper:
             self.sessions -= 1
 
 
+# OpenSSL's SSL_OP_ALLOW_NO_DHE_KEX, which Python doesn't name: allows psk_ke.
+OP_ALLOW_NO_DHE_KEX = 0x400
+
+
+def pairing_key(text):
+    """26 base32 characters to the 16-byte PSK; case, spaces and '-' ignored."""
+    t = text.upper().replace(' ', '').replace('-', '')
+    if len(t) != 26:
+        raise ValueError('a pairing key is 26 characters')
+    alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+    if t[-1] not in alphabet or alphabet.index(t[-1]) & 3:
+        raise ValueError('pairing key has bits past 128')
+    key = base64.b32decode(t + '======')
+    if len(key) != 16:
+        raise ValueError('pairing key has bits past 128')
+    return key
+
+
+def psk_context(pairs):
+    """Server context for the PSK listener: TLS 1.3 only, keys by identity."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.options |= OP_ALLOW_NO_DHE_KEX
+    ctx.num_tickets = 2
+
+    def lookup(identity):
+        key = pairs.get(identity)
+        if key is None:
+            log(f'unknown device {identity!r}')
+            return b''
+        return key
+    ctx.set_psk_server_callback(lookup)
+    return ctx
+
+
 async def main():
     ap = argparse.ArgumentParser(description='Stand-in for Pollen\'s TLS helper.')
     ap.add_argument('--listen', default='127.0.0.1', help='address to listen on (default 127.0.0.1)')
@@ -234,14 +278,31 @@ async def main():
     ap.add_argument('--reset', action='store_true', help='reset each connection right after OK')
     ap.add_argument('--max-sessions', type=int, default=3)
     ap.add_argument('--idle', type=float, default=1800, help='idle timeout in seconds (default 1800)')
+    ap.add_argument('--pair', action='append', default=[], metavar='ID:KEY',
+                    help='a paired device for the PSK listener')
+    ap.add_argument('--psk-port', type=int, default=4444,
+                    help='PSK listener port, 0 for any free one (default 4444)')
     args = ap.parse_args()
+    pairs = {}
+    for p in args.pair:
+        ident, _, key = p.partition(':')
+        try:
+            pairs[ident] = pairing_key(key)
+        except ValueError as e:
+            ap.error(f'--pair {ident}: {e}')
     helper = Helper(args)
     server = await asyncio.start_server(helper.session, args.listen, args.port,
                                         limit=LINE_MAX)
     addr = server.sockets[0].getsockname()
     log(f'listening on {addr[0]}:{addr[1]}')
-    async with server:
-        await server.serve_forever()
+    servers = [server]
+    if pairs:
+        psk = await asyncio.start_server(helper.session, args.listen, args.psk_port,
+                                         limit=LINE_MAX, ssl=psk_context(pairs))
+        addr = psk.sockets[0].getsockname()
+        log(f'PSK listening on {addr[0]}:{addr[1]} for {", ".join(sorted(pairs))}')
+        servers.append(psk)
+    await asyncio.gather(*(s.serve_forever() for s in servers))
 
 
 if __name__ == '__main__':

@@ -1,22 +1,20 @@
 /*
  * Random numbers for TLS: platform entropy mixed with a saved seed
- * through mbedTLS's CTR-DRBG (AES-256). The seed is replaced after each
- * use so the same output never comes out twice, even with weak entropy.
- * CTR-DRBG keeps its state in the struct and allocates nothing.
+ * into a ChaCha20 key. Each call takes its output and the next key from
+ * one keystream and drops the old key, so earlier output can't be
+ * worked out from the state. The seed is replaced after each use so the
+ * same output never comes out twice, even with weak entropy.
  */
 #ifndef PM_RAND_H
 #define PM_RAND_H
 
 #include <stddef.h>
-#include "mbedtls/ctr_drbg.h"
 
 #define PM_SEED_LEN     32
 #define PM_ENTROPY_LEN  64
 
 typedef struct pm_rand {
-	mbedtls_ctr_drbg_context drbg;
-	unsigned char pending[32];  /* hashed seed and entropy for seeding */
-	int has_pending;
+	unsigned char key[32];
 	int ready;
 } pm_rand;
 
@@ -24,7 +22,7 @@ typedef struct pm_rand {
 int pm_rand_init(pm_rand *r);
 
 /*
- * Mix a seed and entropy into a fresh DRBG. pm_rand_init uses this;
+ * Mix a seed and entropy into a fresh key. pm_rand_init uses this;
  * tests call it directly. Returns PM_ERR_RANDOM if both are empty.
  */
 int pm_rand_mix(pm_rand *r, const unsigned char *seed, unsigned long seed_len,
@@ -33,9 +31,10 @@ int pm_rand_mix(pm_rand *r, const unsigned char *seed, unsigned long seed_len,
 /* Add fresh platform entropy to the state. */
 void pm_rand_stir(pm_rand *r);
 
+/* Fills len bytes; all zero if the state was never seeded. */
 void pm_rand_bytes(pm_rand *r, void *out, unsigned long len);
 
-/* Write a new seed from the DRBG and save it. */
+/* Write a new seed from the generator and save it. */
 int pm_rand_save_seed(pm_rand *r);
 
 /* Before a TLS connect: stir, then save a new seed. */

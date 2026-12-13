@@ -100,6 +100,7 @@ static char *text;              /* decoded body, Latin-1, LF line ends */
 static UInt16 *lines;           /* start of each wrapped line in text */
 static pm_tls *tls;             /* direct path only */
 static pm_rand *rnd;
+static pm_conn_psk *cps;        /* the IMAP connection's paired link, while it's open */
 #ifndef PM_NO_DIRECT_TLS
 static unsigned char *tlsbuf;
 #endif
@@ -241,6 +242,84 @@ progress(void *ctx, unsigned long bytes)
 
 static void tls_free(void);
 
+/* The random generator for the direct and paired paths. PM_OK, or what failed. */
+static int
+rnd_alloc(void)
+{
+	int err;
+
+	if (rnd != NULL) {
+		return PM_OK;
+	}
+	rnd = (pm_rand *)pm_palm_new(sizeof *rnd);
+	if (rnd == NULL) {
+		return PM_ERR_NOMEM;
+	}
+	err = pm_rand_init(rnd);
+	if (err != PM_OK) {
+		MemSet(rnd, sizeof *rnd, 0);
+		MemPtrFree(rnd);
+		rnd = NULL;
+	}
+	return err;
+}
+
+static void
+rnd_free(void)
+{
+	if (rnd != NULL) {
+		MemSet(rnd, sizeof *rnd, 0);
+		MemPtrFree(rnd);
+		rnd = NULL;
+	}
+}
+
+/*
+ * The PSK state for a paired connection, allocated with it (about
+ * 6.5 KB) and freed when it closes. NULL if it can't be had.
+ */
+static pm_conn_psk *
+psk_new(int *err)
+{
+	pm_conn_psk *ps;
+
+	*err = rnd_alloc();
+	if (*err != PM_OK) {
+		return NULL;
+	}
+	ps = (pm_conn_psk *)pm_palm_new(sizeof *ps);
+	if (ps == NULL) {
+		*err = PM_ERR_NOMEM;
+		return NULL;
+	}
+	MemSet(ps, sizeof *ps, 0);
+	return ps;
+}
+
+/* Frees what psk_new gave, after pm_conn_close has wiped it. */
+static void
+psk_free(pm_conn_psk **ps)
+{
+	if (*ps != NULL) {
+		MemSet(*ps, sizeof **ps, 0);
+		MemPtrFree(*ps);
+		*ps = NULL;
+	}
+}
+
+/* Logs how a paired connection went. */
+static void
+say_psk(const pm_conn *c)
+{
+	if (c->cfg.pair.id[0] == 0) {
+		return;
+	}
+	applog(c->psk_full ? "Secure link: full handshake"
+		: c->psk_resumed ? "Secure link: ticket"
+		: c->psk_offered ? "Secure link: ticket refused, paired key"
+		: "Secure link: paired key");
+}
+
 #ifdef PM_NO_DIRECT_TLS
 /* 68k builds go through Pollen only; account_load never gives the direct path. */
 static int
@@ -252,6 +331,7 @@ tls_alloc(void)
 static void
 tls_free(void)
 {
+	rnd_free();
 }
 
 static void
@@ -266,13 +346,12 @@ tls_alloc(void)
 	int err;
 
 	tls = (pm_tls *)pm_palm_new(sizeof *tls);
-	rnd = (pm_rand *)pm_palm_new(sizeof *rnd);
 	tlsbuf = (unsigned char *)pm_palm_new(TLS_BUFSIZE);
-	if (tls == NULL || rnd == NULL || tlsbuf == NULL) {
+	if (tls == NULL || tlsbuf == NULL) {
 		tls_free();
 		return PM_ERR_NOMEM;
 	}
-	err = pm_rand_init(rnd);
+	err = rnd_alloc();
 	if (err != PM_OK) {
 		tls_free();
 	}
@@ -286,16 +365,12 @@ tls_free(void)
 		MemSet(tlsbuf, TLS_BUFSIZE, 0);
 		MemPtrFree(tlsbuf);
 	}
-	if (rnd != NULL) {
-		MemSet(rnd, sizeof *rnd, 0);
-		MemPtrFree(rnd);
-	}
+	rnd_free();
 	if (tls != NULL) {
 		MemSet(tls, sizeof *tls, 0);   /* holds the session keys */
 		MemPtrFree(tls);
 	}
 	tlsbuf = NULL;
-	rnd = NULL;
 	tls = NULL;
 }
 
@@ -332,6 +407,7 @@ sess_close(pm_sess *s, int logout)
 		pm_imap_logout(&ms->im);
 	}
 	pm_conn_close(&ms->conn);
+	psk_free(&cps);
 }
 
 static void
@@ -647,12 +723,27 @@ sess_open(pm_sess *ss)
 		net_logged = true;
 	}
 
+	psk_free(&cps);
+	if (cfg.pair.id[0] != 0) {
+		cps = psk_new(&err);
+		if (cps == NULL) {
+			fail("Connect", err);
+			return err;
+		}
+	}
 	pm_conn_init(&ms->conn, &cfg, tls, rnd);
+	pm_conn_set_psk(&ms->conn, cps);
 	err = pm_conn_open(&ms->conn, ms->acct.imap_host, ms->acct.imap_port,
 		TIMEOUT_MS);
 	if (err != PM_OK) {
+		pm_conn_close(&ms->conn);
+		psk_free(&cps);
 		fail(cfg.via == PM_VIA_DIRECT ? "TLS" : "Connect", err);
 		return err;
+	}
+	say_psk(&ms->conn);
+	if (ms->conn.psk_full) {
+		mail_note_dhe();
 	}
 	fmt_ms(a, ms->conn.connect_ms);
 	fmt_ms(b, ms->conn.ready_ms);
@@ -2214,10 +2305,12 @@ open_account(UInt16 idx)
 		pm_conn_cfg cfg;
 
 		account_conn_cfg(&ms->acct, &cfg);
-		StrPrintF(s, "Account %lu of %lu: %s at %s:%lu through %s:%lu",
+		StrPrintF(s, "Account %lu of %lu: %s at %s:%lu through %s:%lu%s%s",
 			(unsigned long)idx + 1, (unsigned long)acct_n, ms->acct.address,
 			ms->acct.imap_host, (unsigned long)ms->acct.imap_port,
-			cfg.helper_host, (unsigned long)cfg.helper_port);
+			cfg.helper_host, (unsigned long)cfg.helper_port,
+			cfg.pair.id[0] != 0 ? ", paired as " : "", cfg.pair.id);
+		MemSet(&cfg, sizeof cfg, 0);   /* the key */
 	}
 	say(s);
 	say_clock();
@@ -2296,6 +2389,11 @@ mail_send_prepare(pm_tls **t, pm_rand **r)
 	*t = NULL;
 	*r = NULL;
 	if (ms->acct.via != PM_VIA_DIRECT) {
+		if (account_paired(&ms->acct)) {
+			err = rnd_alloc();
+			*r = rnd;
+			return err;
+		}
 		return PM_OK;
 	}
 	prog_what = "Logout";
@@ -2310,6 +2408,25 @@ mail_send_prepare(pm_tls **t, pm_rand **r)
 	*t = tls;
 	*r = rnd;
 	return PM_OK;
+}
+
+pm_conn_psk *
+mail_psk_new(int *err)
+{
+	return psk_new(err);
+}
+
+void
+mail_psk_free(pm_conn_psk **ps)
+{
+	psk_free(ps);
+}
+
+void
+mail_note_dhe(void)
+{
+	ms->acct.last_dhe = pm_plat_time();
+	account_note_dhe(acct_idx, ms->acct.address, ms->acct.last_dhe);
 }
 
 Boolean
@@ -2456,10 +2573,11 @@ test_progress(void *ctx, unsigned long bytes)
 }
 
 int
-mail_test_login(const pm_account *a, void (*note)(const char *), char *server,
+mail_test_login(pm_account *a, void (*note)(const char *), char *server,
 	UInt16 max)
 {
 	struct { pm_conn conn; pm_imap im; } *t;
+	pm_conn_psk *ps;
 	void (*old)(const char *);
 	pm_conn_cfg cfg;
 	pm_imap_io io;
@@ -2475,9 +2593,13 @@ mail_test_login(const pm_account *a, void (*note)(const char *), char *server,
 	old = pm_palm_status;
 	pm_palm_status = note;
 	err = PM_OK;
+	ps = NULL;
 	account_conn_cfg(a, &cfg);
 	if (cfg.via == PM_VIA_DIRECT && tls == NULL) {
 		err = tls_alloc();
+	}
+	if (err == PM_OK && cfg.pair.id[0] != 0) {
+		ps = psk_new(&err);
 	}
 	if (err == PM_OK && pm_palm_net_open() != errNone) {
 		err = PM_ERR_CONNECT;
@@ -2486,10 +2608,17 @@ mail_test_login(const pm_account *a, void (*note)(const char *), char *server,
 	if (err == PM_OK) {
 		tls_reset();
 		pm_conn_init(&t->conn, &cfg, tls, rnd);
+		pm_conn_set_psk(&t->conn, ps);
 		err = pm_conn_open(&t->conn, a->imap_host[0] != 0 ? a->imap_host
 			: ACCOUNT_IMAP_HOST, a->imap_port != 0 ? a->imap_port
 			: ACCOUNT_IMAP_PORT, TIMEOUT_MS);
 		opened = err == PM_OK;
+		if (opened && t->conn.psk_full) {
+			a->last_dhe = pm_plat_time();
+		}
+		if (!opened) {
+			pm_conn_close(&t->conn);
+		}
 	}
 	if (opened) {
 		pm_imap_io_conn(&io, &t->conn);
@@ -2509,6 +2638,8 @@ mail_test_login(const pm_account *a, void (*note)(const char *), char *server,
 		}
 		pm_conn_close(&t->conn);
 	}
+	psk_free(&ps);
+	MemSet(&cfg, sizeof cfg, 0);   /* the key */
 	pm_palm_status = old;
 	if (!active) {
 		tls_free();

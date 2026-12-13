@@ -32,7 +32,7 @@ $(B)/art/.done: tools/make_icons.py art/*.txt
 # over the code sections in palm/segments.txt, then assemble and link
 # with the section script from m68k-palmos-multigen.
 PALM_C  = $(wildcard palm/*.c) \
-          $(filter-out core/pm_tls.c core/pm_rand.c core/trust_anchors.c,$(wildcard core/*.c))
+          $(filter-out core/pm_tls.c core/trust_anchors.c,$(wildcard core/*.c))
 PALM_S  = $(addprefix $(PB)/raw/,$(notdir $(PALM_C:.c=.s)))
 PALM_O  = $(addprefix $(PB)/obj/,$(notdir $(PALM_C:.c=.o)))
 PALM_H  = $(wildcard palm/*.h palm/libc/*.h core/*.h)
@@ -85,16 +85,20 @@ HOST_CFLAGS = -O2 -Wall -Wextra $(HOST_INC) $(MB_DEFS) -DPM_BUILD_TIME=$(BUILD_T
 MB_CFLAGS  = -O2 -Wall -Icore -I$(MBEDTLS)/include -I$(MBEDTLS)/library $(MB_DEFS)
 
 CORE_SRC = $(wildcard core/*.c)
-MB_SRC   = $(wildcard $(MBEDTLS)/library/*.c)
+# Server files, only for host/pskserver; empty under pMail's config.
+PSKSRV_MB = ssl_tls13_server.c ssl_ticket.c debug.c ssl_debug_helpers_generated.c
+MB_SRC   = $(filter-out $(addprefix $(MBEDTLS)/library/,$(PSKSRV_MB)),$(wildcard $(MBEDTLS)/library/*.c))
 CORE_OBJ = $(patsubst %.c,$(HB)/%.o,$(CORE_SRC))
 MB_OBJ   = $(patsubst %.c,$(HB)/%.o,$(MB_SRC))
 CORE_H   = $(wildcard core/*.h)
 LIBMB    = $(HB)/libmbedtls.a
 
-host: $(HB)/tlsprobe $(HB)/imapcat host-c89
+host: $(HB)/tlsprobe $(HB)/imapcat $(HB)/pskserver host-c89
 
-host-test: $(HB)/test_core $(HB)/test_imap $(HB)/test_smtp
+host-test: $(HB)/test_core $(HB)/test_crypto $(HB)/test_psk $(HB)/pskserver $(HB)/test_imap $(HB)/test_smtp
 	$(HB)/test_core
+	$(HB)/test_crypto
+	$(HB)/test_psk $(HB)/pskserver $(HB)/pskserver.log
 	$(HB)/test_imap
 	$(HB)/test_smtp
 
@@ -131,6 +135,30 @@ $(HB)/test_imap: $(HB)/host/test_imap.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(LI
 
 $(HB)/test_smtp: $(HB)/host/test_smtp.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(LIBMB)
 	$(HOST_CC) -o $@ $^
+
+$(HB)/test_crypto: $(HB)/host/test_crypto.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(LIBMB)
+	$(HOST_CC) -o $@ $^
+
+$(HB)/test_psk: $(HB)/host/test_psk.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(LIBMB)
+	$(HOST_CC) -o $@ $^
+
+# host/pskserver, the stand-in for Pollen's port 4444: mbedTLS as a TLS
+# 1.3 PSK server, with its own config and library.
+PSK_DEFS   = -DMBEDTLS_CONFIG_FILE='"pskserver_config.h"'
+PSK_MB_OBJ = $(patsubst %.c,$(HB)/pskmb/%.o,$(wildcard $(MBEDTLS)/library/*.c))
+LIBPSKMB   = $(HB)/libpskmb.a
+
+$(HB)/pskmb/$(MBEDTLS)/%.o: $(MBEDTLS)/%.c host/pskserver_config.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) -O2 -Ihost -I$(MBEDTLS)/include -I$(MBEDTLS)/library $(PSK_DEFS) -c $< -o $@
+
+$(LIBPSKMB): $(PSK_MB_OBJ)
+	rm -f $@
+	ar rcs $@ $^
+
+$(HB)/pskserver: host/pskserver.c host/pskserver_config.h core/pm_b32.c $(CORE_H) $(LIBPSKMB)
+	$(HOST_CC) -O2 -Wall -Ihost -Icore -I$(MBEDTLS)/include $(PSK_DEFS) \
+		-o $@ host/pskserver.c core/pm_b32.c $(LIBPSKMB)
 
 $(HB)/test_core: $(HB)/host/test_core.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(LIBMB)
 	$(HOST_CC) -o $@ $^

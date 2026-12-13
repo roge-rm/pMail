@@ -2,88 +2,43 @@
 
 #include "pm_rand.h"
 #include "pm_plat.h"
-#include "mbedtls/sha256.h"
+#include "pm_crypto.h"
 
-/* Wipe a buffer so seed material doesn't linger on the stack. */
+/* The key from a tag, then each input with its length in front. */
 static void
-wipe(void *p, unsigned long len)
+derive(unsigned char key[32], const char *tag,
+	const unsigned char *a, unsigned long alen,
+	const unsigned char *b, unsigned long blen)
 {
-	volatile unsigned char *v;
+	pm_sha256 sha;
+	unsigned char n[4];
 
-	v = (volatile unsigned char *)p;
-	while (len -- > 0) {
-		*v ++ = 0;
-	}
-}
-
-/*
- * The DRBG's entropy source. The first call (seeding) takes the hashed
- * seed and entropy from pm_rand_mix; any later reseed takes fresh
- * platform entropy, hashed down to what's asked.
- */
-static int
-entropy_cb(void *p, unsigned char *out, size_t len)
-{
-	pm_rand *r;
-	unsigned char ent[PM_ENTROPY_LEN];
-	unsigned char h[32];
-	unsigned long en;
-
-	r = (pm_rand *)p;
-	if (len > sizeof h) {
-		return MBEDTLS_ERR_CTR_DRBG_ENTROPY_SOURCE_FAILED;
-	}
-	if (r->has_pending) {
-		memcpy(out, r->pending, len);
-		wipe(r->pending, sizeof r->pending);
-		r->has_pending = 0;
-		return 0;
-	}
-	en = pm_plat_entropy(ent, sizeof ent);
-	if (en > sizeof ent) {
-		en = sizeof ent;
-	}
-	mbedtls_sha256(ent, (size_t)en, h, 0);
-	memcpy(out, h, len);
-	wipe(ent, sizeof ent);
-	wipe(h, sizeof h);
-	return 0;
+	pm_sha256_init(&sha);
+	pm_sha256_update(&sha, tag, strlen(tag));
+	n[0] = (unsigned char)(alen >> 24);
+	n[1] = (unsigned char)(alen >> 16);
+	n[2] = (unsigned char)(alen >> 8);
+	n[3] = (unsigned char)alen;
+	pm_sha256_update(&sha, n, 4);
+	pm_sha256_update(&sha, a, alen);
+	n[0] = (unsigned char)(blen >> 24);
+	n[1] = (unsigned char)(blen >> 16);
+	n[2] = (unsigned char)(blen >> 8);
+	n[3] = (unsigned char)blen;
+	pm_sha256_update(&sha, n, 4);
+	pm_sha256_update(&sha, b, blen);
+	pm_sha256_final(&sha, key);
 }
 
 int
 pm_rand_mix(pm_rand *r, const unsigned char *seed, unsigned long seed_len,
 	const unsigned char *ent, unsigned long ent_len)
 {
-	static const char tag[] = "pMail rand v2";
-	mbedtls_sha256_context sha;
-	int ret;
-
 	r->ready = 0;
 	if (seed_len == 0 && ent_len == 0) {
 		return PM_ERR_RANDOM;
 	}
-	mbedtls_sha256_init(&sha);
-	mbedtls_sha256_starts(&sha, 0);
-	if (seed_len > 0) {
-		mbedtls_sha256_update(&sha, seed, (size_t)seed_len);
-	}
-	if (ent_len > 0) {
-		mbedtls_sha256_update(&sha, ent, (size_t)ent_len);
-	}
-	mbedtls_sha256_finish(&sha, r->pending);
-	mbedtls_sha256_free(&sha);
-	r->has_pending = 1;
-
-	mbedtls_ctr_drbg_init(&r->drbg);
-	mbedtls_ctr_drbg_set_entropy_len(&r->drbg, sizeof r->pending);
-	mbedtls_ctr_drbg_set_nonce_len(&r->drbg, 0);
-	ret = mbedtls_ctr_drbg_seed(&r->drbg, entropy_cb, r,
-		(const unsigned char *)tag, sizeof tag - 1);
-	wipe(r->pending, sizeof r->pending);
-	r->has_pending = 0;
-	if (ret != 0) {
-		return PM_ERR_RANDOM;
-	}
+	derive(r->key, "pMail rand v3", seed, seed_len, ent, ent_len);
 	r->ready = 1;
 	return PM_OK;
 }
@@ -105,8 +60,8 @@ pm_rand_init(pm_rand *r)
 		en = sizeof ent;
 	}
 	err = pm_rand_mix(r, seed, sn, ent, en);
-	wipe(seed, sizeof seed);
-	wipe(ent, sizeof ent);
+	pm_wipe(seed, sizeof seed);
+	pm_wipe(ent, sizeof ent);
 	if (err != PM_OK) {
 		return err;
 	}
@@ -117,6 +72,7 @@ void
 pm_rand_stir(pm_rand *r)
 {
 	unsigned char ent[PM_ENTROPY_LEN];
+	unsigned char old[32];
 	unsigned long en;
 
 	en = pm_plat_entropy(ent, sizeof ent);
@@ -124,25 +80,36 @@ pm_rand_stir(pm_rand *r)
 		en = sizeof ent;
 	}
 	if (en > 0) {
-		mbedtls_ctr_drbg_update(&r->drbg, ent, (size_t)en);
+		memcpy(old, r->key, sizeof old);
+		derive(r->key, "pMail stir v3", old, sizeof old, ent, en);
+		pm_wipe(old, sizeof old);
 	}
-	wipe(ent, sizeof ent);
+	pm_wipe(ent, sizeof ent);
 }
 
 void
 pm_rand_bytes(pm_rand *r, void *out, unsigned long len)
 {
+	static const unsigned char nonce[12] = { 0 };
+	unsigned char blk[64];
 	unsigned char *p;
-	size_t n;
+	unsigned long n;
 
-	/* At most MBEDTLS_CTR_DRBG_MAX_REQUEST bytes a call. */
 	p = (unsigned char *)out;
-	while (len > 0) {
-		n = len > 1024 ? 1024 : (size_t)len;
-		mbedtls_ctr_drbg_random(&r->drbg, p, n);
-		p += n;
-		len -= n;
+	if (!r->ready) {
+		memset(p, 0, len);
+		return;
 	}
+	/* Block 0 is the next key and the first 32 bytes; the rest follows. */
+	pm_chacha20_block(r->key, 0, nonce, blk);
+	n = len < 32 ? len : 32;
+	memcpy(p, blk + 32, n);
+	if (len > n) {
+		memset(p + n, 0, len - n);
+		pm_chacha20_xor(r->key, 1, nonce, p + n, p + n, len - n);
+	}
+	memcpy(r->key, blk, 32);
+	pm_wipe(blk, sizeof blk);
 }
 
 int
@@ -160,7 +127,7 @@ pm_rand_save_seed(pm_rand *r)
 
 	pm_rand_bytes(r, seed, sizeof seed);
 	err = pm_plat_seed_save(seed, sizeof seed);
-	wipe(seed, sizeof seed);
+	pm_wipe(seed, sizeof seed);
 	return err;
 }
 

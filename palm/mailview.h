@@ -18,9 +18,10 @@ UInt16 mail_account(void);
 /*
  * Connect, greeting, LOGIN and logout with the account, for setup. note
  * gets progress lines. PM_OK, or the error; server gets the server's own
- * words for a refusal (max bytes). Escape stops it (PM_ERR_CANCEL).
+ * words for a refusal (max bytes). Escape stops it (PM_ERR_CANCEL). A
+ * full handshake on a paired account sets a->last_dhe.
  */
-int mail_test_login(const pm_account *a, void (*note)(const char *),
+int mail_test_login(pm_account *a, void (*note)(const char *),
 	char *server, UInt16 max);
 
 /* The account shown, with its app password: for compose, which must not keep or show it. */
@@ -31,11 +32,19 @@ void mail_note(const char *s, Boolean err);
 
 /*
  * For a send over its own connection: the TLS state and random for the
- * direct path (NULL on the helper path). The direct path closes the IMAP
+ * direct path, the random alone for a paired account (NULL on the plain
+ * helper path). The direct path closes the IMAP
  * connection first, as there is one TLS buffer; the next fetch connects
  * again. PM_OK or the error.
  */
 int mail_send_prepare(pm_tls **tls, pm_rand **rnd);
+
+/* PSK state for a paired connection (about 6.5 KB), NULL if there's no memory; free with mail_psk_free after pm_conn_close. */
+pm_conn_psk *mail_psk_new(int *err);
+void mail_psk_free(pm_conn_psk **ps);
+
+/* The account shown did a full handshake just now: keep the time. */
+void mail_note_dhe(void);
 
 /*
  * Storage is full: the cache gives way as its budget would until need

@@ -23,6 +23,7 @@ pm_err_text(int err)
 	case PM_ERR_RANDOM:   return "No random seed for TLS, try again";
 	case PM_ERR_NOMEM:    return "Not enough memory";
 	case PM_ERR_RESET:    return "Connection reset, try again";
+	case PM_ERR_PAIR:     return "Pollen doesn't know this Palm, pair it again";
 	case PM_ERR_H_OFF:    return "Pollen's TLS offload is off. Turn it on in Pollen's settings";
 	case PM_ERR_H_BUSY:   return "Pollen has no free connections, try again soon";
 	case PM_ERR_H_BADREQ: return "Pollen didn't understand pMail, update one of them";

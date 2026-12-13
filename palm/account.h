@@ -16,13 +16,24 @@
  *   then, version 3 and later:
  *      UInt16  SMTP port (465 for Gmail)
  *      SMTP host, ending in a NUL
+ *   then, version 4 and later, the pairing with Pollen:
+ *      identity, ending in a NUL ("" for no pairing)
+ *      16 bytes, the key as decoded (zeros with no pairing)
+ *      UInt8   forward secrecy, PM_FS_* (Weekly by default)
+ *      UInt8   0
+ *      UInt32  time of the last full handshake, seconds since 1970, 0 never
  * Anything past what a version knows is skipped, so later versions can add
  * more at the end. A version 1 record has the defaults, 4 and 300, and
  * version 1 and 2 records smtp.gmail.com:465. An empty IMAP, SMTP or
  * helper host means the default, imap.gmail.com, smtp.gmail.com and
- * 192.168.250.1, and a port of 0 the default port.
+ * 192.168.250.1, and a port of 0 the default port. Older versions have
+ * no pairing and go through Pollen in plain TCP. A paired account goes to
+ * Pollen's port 4444 whatever the helper port says.
  *
- * The password is never shown or logged; wipe a loaded account with
+ * The session tickets for a paired account are in a store of their own,
+ * "pMail Tickets" and the cache's 8 hex digits (layout in pm_pair.h).
+ *
+ * The password and key are never shown or logged; wipe a loaded account with
  * account_wipe when done with it.
  */
 #ifndef ACCOUNT_H
@@ -34,7 +45,7 @@
 
 #define ACCOUNT_DB_NAME  "pMail Accounts"
 #define ACCOUNT_DB_TYPE  'acct'
-#define ACCOUNT_VERSION  3
+#define ACCOUNT_VERSION  4
 #define ACCOUNT_FIXED    8   /* bytes before the strings */
 
 #define ACCOUNT_IMAP_HOST  "imap.gmail.com"
@@ -62,7 +73,13 @@ typedef struct {
 	char imap_host[PM_TLS_HOST_MAX];
 	char helper_host[PM_TLS_HOST_MAX];
 	char smtp_host[PM_TLS_HOST_MAX];
+	char pair_id[PM_PAIR_ID_MAX + 1];   /* "" when not paired */
+	UInt8 pair_key[PM_PSK_KEY_LEN];
+	UInt8 fs;                           /* PM_FS_* */
+	UInt32 last_dhe;
 } pm_account;
+
+#define account_paired(a)  ((a)->via == PM_VIA_HELPER && (a)->pair_id[0] != 0)
 
 /* Number of accounts, 0 if there's no database. */
 UInt16 account_count(void);
@@ -95,7 +112,17 @@ void account_queue_name(const char *address, char *name);
 /* Name of the address's folder list and open folder ("pMail Labels" and the same digits). */
 void account_labels_name(const char *address, char *name);
 
-/* Delete the address's cache, queue and label databases. They must not be open. */
+/* Name of the address's session tickets ("pMail Tickets" and the same digits). */
+void account_tickets_name(const char *address, char *name);
+
+/*
+ * Note a full handshake at time t in account index, if it's still the
+ * account with this address. Errors are left; the next connect does
+ * another full handshake.
+ */
+void account_note_dhe(UInt16 index, const char *address, UInt32 t);
+
+/* Delete the address's cache, queue, label and ticket databases. They must not be open. */
 void account_cache_delete(const char *address);
 
 #endif

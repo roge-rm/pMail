@@ -66,6 +66,7 @@ account_load(UInt16 index, pm_account *a)
 	MemSet(a, sizeof *a, 0);
 	a->body_kb = ACCOUNT_BODY_KB;
 	a->cache_kb = ACCOUNT_CACHE_KB;
+	a->fs = PM_FS_WEEKLY;
 	db = open_db();
 	if (db == NULL) {
 		return dmErrCantFind;
@@ -100,6 +101,18 @@ account_load(UInt16 index, pm_account *a)
 					pos += 2;
 					if (!take_str(p, size, &pos, a->smtp_host, sizeof a->smtp_host)) {
 						a->smtp_host[0] = 0;
+					} else if (p[0] >= 4
+						&& take_str(p, size, &pos, a->pair_id, sizeof a->pair_id)
+						&& pos + PM_PSK_KEY_LEN + 6 <= size)
+					{
+						MemMove(a->pair_key, p + pos, PM_PSK_KEY_LEN);
+						pos += PM_PSK_KEY_LEN;
+						a->fs = p[pos];
+						a->last_dhe = ((UInt32)p[pos + 2] << 24) | ((UInt32)p[pos + 3] << 16)
+							| ((UInt32)p[pos + 4] << 8) | p[pos + 5];
+						pos += 6;
+					} else {
+						a->pair_id[0] = 0;
 					}
 				}
 			}
@@ -137,6 +150,14 @@ account_load(UInt16 index, pm_account *a)
 	if (a->cache_kb < 50) {
 		a->cache_kb = ACCOUNT_CACHE_KB;
 	}
+	if (!pm_pair_id_ok(a->pair_id)) {
+		a->pair_id[0] = 0;
+		MemSet(a->pair_key, sizeof a->pair_key, 0);
+		a->last_dhe = 0;
+	}
+	if (a->fs > PM_FS_WEEKLY) {
+		a->fs = PM_FS_WEEKLY;
+	}
 	return errNone;
 }
 
@@ -150,6 +171,14 @@ account_conn_cfg(const pm_account *a, pm_conn_cfg *cfg)
 	}
 	if (a->helper_port != 0) {
 		cfg->helper_port = a->helper_port;
+	}
+	if (account_paired(a)) {
+		cfg->helper_port = PM_HELPER_PSK_PORT;
+		StrCopy(cfg->pair.id, a->pair_id);
+		MemMove(cfg->pair.key, a->pair_key, PM_PSK_KEY_LEN);
+		cfg->pair.fs = a->fs;
+		cfg->pair.last_dhe = a->last_dhe;
+		account_tickets_name(a->address, cfg->pair.store);
 	}
 }
 
@@ -169,6 +198,7 @@ account_defaults(pm_account *a)
 	StrCopy(a->smtp_host, ACCOUNT_SMTP_HOST);
 	a->body_kb = ACCOUNT_BODY_KB;
 	a->cache_kb = ACCOUNT_CACHE_KB;
+	a->fs = PM_FS_WEEKLY;
 }
 
 static void
@@ -195,7 +225,8 @@ account_save(UInt16 index, const pm_account *a)
 	str[1] = a->password;
 	str[2] = a->imap_host;
 	str[3] = a->helper_host;
-	size = ACCOUNT_FIXED + 4 + 2 + StrLen(a->smtp_host) + 1;
+	size = ACCOUNT_FIXED + 4 + 2 + StrLen(a->smtp_host) + 1
+		+ StrLen(a->pair_id) + 1 + PM_PSK_KEY_LEN + 6;
 	for (i = 0; i < 4; i ++) {
 		size += StrLen(str[i]) + 1;
 	}
@@ -220,6 +251,15 @@ account_save(UInt16 index, const pm_account *a)
 	put16(rec + pos, a->smtp_port);
 	pos += 2;
 	MemMove(rec + pos, a->smtp_host, (Int32)(StrLen(a->smtp_host) + 1));
+	pos += StrLen(a->smtp_host) + 1;
+	MemMove(rec + pos, a->pair_id, (Int32)(StrLen(a->pair_id) + 1));
+	pos += StrLen(a->pair_id) + 1;
+	MemMove(rec + pos, a->pair_key, PM_PSK_KEY_LEN);
+	pos += PM_PSK_KEY_LEN;
+	rec[pos] = a->fs;
+	rec[pos + 1] = 0;
+	put16(rec + pos + 2, (UInt16)(a->last_dhe >> 16));
+	put16(rec + pos + 4, (UInt16)a->last_dhe);
 
 	err = errNone;
 	id = DmFindDatabase(0, ACCOUNT_DB_NAME);
@@ -261,7 +301,7 @@ account_save(UInt16 index, const pm_account *a)
 		}
 		DmCloseDatabase(db);
 	}
-	MemSet(rec, size, 0);   /* the password */
+	MemSet(rec, size, 0);   /* the password and key */
 	MemPtrFree(rec);
 	return err;
 }
@@ -317,6 +357,29 @@ account_labels_name(const char *address, char *name)
 }
 
 void
+account_tickets_name(const char *address, char *name)
+{
+	StrPrintF(name, "pMail Tickets %08lx", (unsigned long)address_hash(address));
+}
+
+void
+account_note_dhe(UInt16 index, const char *address, UInt32 t)
+{
+	pm_account *a;
+
+	a = (pm_account *)pm_palm_new(sizeof *a);
+	if (a == NULL) {
+		return;
+	}
+	if (account_load(index, a) == errNone && StrCaselessCompare(a->address, address) == 0) {
+		a->last_dhe = t;
+		account_save(index, a);
+	}
+	account_wipe(a);
+	MemPtrFree(a);
+}
+
+void
 account_cache_delete(const char *address)
 {
 	char name[32];
@@ -333,6 +396,12 @@ account_cache_delete(const char *address)
 		DmDeleteDatabase(0, id);
 	}
 	account_labels_name(address, name);
+	id = DmFindDatabase(0, name);
+	if (id != 0) {
+		DmDeleteDatabase(0, id);
+	}
+	account_tickets_name(address, name);
+	pm_pair_wipe(name);
 	id = DmFindDatabase(0, name);
 	if (id != 0) {
 		DmDeleteDatabase(0, id);
