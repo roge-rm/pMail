@@ -29,9 +29,7 @@ static void
 FormDraw(FormPtr frm)
 {
 	FrmDrawForm(frm);
-	if (setup_active()) {
-		setup_draw();
-	} else if (mail_active()) {
+	if (mail_active()) {
 		mail_draw();
 	}
 }
@@ -45,14 +43,12 @@ MainFormHandleEvent(EventPtr e)
 	case frmOpenEvent:
 		FormFillScreen(frm);
 		FormDraw(frm);
+		setup_resume();
 		return true;
 	case frmUpdateEvent:
 		FormDraw(frm);
 		return true;
 	case keyDownEvent:
-		if (setup_active()) {
-			return setup_key(e);
-		}
 		if (mail_active()) {
 			return mail_key(e);
 		}
@@ -71,11 +67,12 @@ static Boolean
 AppHandleEvent(EventPtr e)
 {
 	if (e->eType == frmLoadEvent) {
-		FormPtr frm = FrmInitForm(e->data.frmLoad.formID);
+		UInt16 id = e->data.frmLoad.formID;
+		FormPtr frm = FrmInitForm(id);
 
 		FrmSetActiveForm(frm);
-		FrmSetEventHandler(frm, e->data.frmLoad.formID == ComposeForm
-			? compose_form_event : MainFormHandleEvent);
+		FrmSetEventHandler(frm, id == ComposeForm ? compose_form_event
+			: setup_is_form(id) ? setup_form_event : MainFormHandleEvent);
 		return true;
 	}
 	return false;

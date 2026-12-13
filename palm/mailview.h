@@ -18,8 +18,9 @@ UInt16 mail_account(void);
 /*
  * Connect, greeting, LOGIN and logout with the account, for setup. note
  * gets progress lines. PM_OK, or the error; server gets the server's own
- * words for a refusal (max bytes). Escape stops it (PM_ERR_CANCEL). A
- * full handshake on a paired account sets a->last_dhe.
+ * words for a refusal (max bytes). Escape, or the pen held on the
+ * TestForm's Cancel, stops it (PM_ERR_CANCEL). A full handshake on a
+ * paired account sets a->last_dhe.
  */
 int mail_test_login(pm_account *a, void (*note)(const char *),
 	char *server, UInt16 max);

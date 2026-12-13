@@ -2,7 +2,7 @@
 
 A Gmail client for Palm OS, made first for the AlphaSmart Dana and its 560 x 160 screen and full keyboard. It reads, writes, replies to and forwards mail, archives and deletes, and works through your labels, with more than one account. What you've read stays on the Palm, so you can read it again without connecting.
 
-Version 0.9 is a beta. It has been tested in the Frond emulator against fake mail servers, not yet on a real Dana or against real Gmail.
+Version 0.9.1 is a beta. It has been tested in the Frond emulator against fake mail servers, not yet on a real Dana or against real Gmail.
 
 ## What you need
 

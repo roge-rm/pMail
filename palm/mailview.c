@@ -27,6 +27,7 @@
  */
 #include <PalmOS.h>
 #include "mailview.h"
+#include "pMailRsc.h"
 #include "account.h"
 #include "applog.h"
 #include "compose.h"
@@ -2559,6 +2560,10 @@ static int
 test_progress(void *ctx, unsigned long bytes)
 {
 	SysEventType e;
+	RectangleType r;
+	FormPtr f;
+	Int16 x, y;
+	Boolean down;
 
 	(void)ctx;
 	pm_palm_stir((UInt32)bytes);
@@ -2568,6 +2573,17 @@ test_progress(void *ctx, unsigned long bytes)
 		EvtDequeueKeyEvent(&e, 0);
 		test_esc = true;
 		return 1;
+	}
+	/* The pen held on setup's Cancel button stops it too. */
+	EvtGetPen(&x, &y, &down);
+	f = FrmGetActiveForm();
+	/* EvtGetPen gives the point in the draw window, TestForm's here. */
+	if (down && f != NULL && FrmGetFormId(f) == TestForm) {
+		FrmGetObjectBounds(f, FrmGetObjectIndex(f, BtnTestStop), &r);
+		if (RctPtInRectangle(x, y, &r)) {
+			test_esc = true;
+			return 1;
+		}
 	}
 	return 0;
 }
