@@ -49,6 +49,7 @@
 
 #define TIMEOUT_MS   30000UL
 #define EXIT_MS      2000UL    /* each LOGOUT read or write when leaving */
+#define SLEEP_MS     800UL     /* the close_notify, the far end's answer and the close before a sleep */
 #ifndef PM_NO_DIRECT_TLS
 #define TLS_BUFSIZE  PM_TLS_BUFSIZE   /* mbedTLS's pool */
 #endif
@@ -2700,6 +2701,34 @@ mail_forget(void)
 		MemSet(ms->acct.password, sizeof ms->acct.password, 0);
 		MemSet(ms->acct.pair_key, sizeof ms->acct.pair_key, 0);
 	}
+}
+
+/*
+ * Before a sleep: IR goes down with the Dana, and a session closed after
+ * the wake meets a link NetLib has opened again, which ends in a reset.
+ * So close_notify and a FIN go now, without LOGOUT, and the far end's
+ * close_notify and FIN are read, SLEEP_MS in all at most. Not in the
+ * middle of network work (its own error ends it), or with the link
+ * already down.
+ */
+void
+mail_sleep(void)
+{
+	UInt32 t0;
+	char s[40];
+
+	if (ms == NULL || !sess.online || prog_busy() || !pm_plat_link_up()) {
+		return;
+	}
+	t0 = pm_plat_msec();
+	pm_conn_set_timeout(&ms->conn, SLEEP_MS);
+	pm_palm_close_ms = SLEEP_MS;
+	pm_palm_drain_ms = SLEEP_MS;
+	session_close(false);
+	pm_palm_drain_ms = 0;
+	pm_palm_close_ms = 5000;
+	StrPrintF(s, "Closed for sleep in %lu ms", (unsigned long)(pm_plat_msec() - t0));
+	applog(s);
 }
 
 void

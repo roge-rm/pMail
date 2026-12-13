@@ -17,6 +17,12 @@ void pm_palm_net_close(void);
 /* How long pm_plat_close lets NetLibSocketClose wait, 5000 ms usually. */
 extern UInt32 pm_palm_close_ms;
 
+/*
+ * When not 0, pm_plat_close sends its FIN first and reads until the far
+ * end's FIN, this many ms at most, before the close (for a sleep).
+ */
+extern UInt32 pm_palm_drain_ms;
+
 /* Add a tick sample (and v) to the entropy pool, e.g. at each event. */
 void pm_palm_stir(UInt32 v);
 

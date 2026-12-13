@@ -83,6 +83,9 @@ void form_swap(UInt16 id);
 /* Wipes the account's password and pairing key from memory (the Dana is going to sleep, locked). */
 void mail_forget(void);
 
+/* Going to sleep: an open session ends now, while the link is still up. */
+void mail_sleep(void);
+
 /* Locked: the connection closes without a word to the server, the secrets go. */
 void mail_locked(void);
 

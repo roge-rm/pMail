@@ -743,6 +743,82 @@ test_cache_strict(void)
 	printf("strict cache\n");
 }
 
+/* The lock record's settings MAC: the right key, a wrong one, a flipped flag. */
+static void
+test_rec_mac(void)
+{
+	pm_rand rnd;
+	pm_lock rec;
+	pm_lock_key k1, k2, k3, cold;
+	unsigned char seed[32], buf[PM_LOCK_REC_LEN + 2 + 60 + PM_LOCK_MAC_LEN];
+	unsigned char mac[PM_LOCK_MAC_LEN];
+	unsigned long len, i;
+
+	memset(seed, 9, sizeof seed);
+	pm_rand_mix(&rnd, seed, 32, NULL, 0);
+	CHECK(pm_lock_create(&rec, &rnd, 50, "hunter2", 7, &k1) == PM_OK);
+	CHECK(pm_lock_unlock(&rec, "hunter2", 7, &k3) == PM_OK);
+	CHECK(memcmp(k1.mac, k3.mac, 32) == 0);
+	/* Its own subkey: not the sealing key, not the check value. */
+	CHECK(memcmp(k1.mac, k1.key, 32) != 0);
+	CHECK(memcmp(k1.mac, rec.check, PM_LOCK_CHECK_LEN) != 0);
+
+	/* The record as palm/lock.c lays it out: lock, flags, idle minutes, old key, MAC. */
+	pm_lock_write(&rec, buf);
+	buf[PM_LOCK_REC_LEN] = 2 | 8;
+	buf[PM_LOCK_REC_LEN + 1] = 5;
+	for (i = 0; i < 60; i ++) {
+		buf[PM_LOCK_REC_LEN + 2 + i] = (unsigned char)(i * 13);
+	}
+	for (len = PM_LOCK_REC_LEN + 2; len <= PM_LOCK_REC_LEN + 2 + 60; len += 60) {
+		pm_lock_mac(&k1, buf, len, buf + len);
+		CHECK(pm_lock_mac_ok(&k1, buf, len, buf + len));
+		CHECK(pm_lock_mac_ok(&k3, buf, len, buf + len));
+
+		/* Another passphrase's key. */
+		CHECK(pm_lock_create(&rec, &rnd, 50, "hunter3", 7, &k2) == PM_OK);
+		CHECK(!pm_lock_mac_ok(&k2, buf, len, buf + len));
+
+		/* Each flag, the idle minutes, the salt, the count and the old key flipped. */
+		for (i = 0; i < 4; i ++) {
+			buf[PM_LOCK_REC_LEN] ^= (unsigned char)(1 << i);
+			CHECK(!pm_lock_mac_ok(&k1, buf, len, buf + len));
+			buf[PM_LOCK_REC_LEN] ^= (unsigned char)(1 << i);
+		}
+		buf[PM_LOCK_REC_LEN + 1] = 0;
+		CHECK(!pm_lock_mac_ok(&k1, buf, len, buf + len));
+		buf[PM_LOCK_REC_LEN + 1] = 5;
+		buf[3] ^= 1;
+		CHECK(!pm_lock_mac_ok(&k1, buf, len, buf + len));
+		buf[3] ^= 1;
+		buf[20] ^= 1;
+		CHECK(!pm_lock_mac_ok(&k1, buf, len, buf + len));
+		buf[20] ^= 1;
+		buf[len - 1] ^= 0x80;
+		CHECK(!pm_lock_mac_ok(&k1, buf, len, buf + len));
+		buf[len - 1] ^= 0x80;
+		/* A MAC cut short or flipped. */
+		buf[len + PM_LOCK_MAC_LEN - 1] ^= 1;
+		CHECK(!pm_lock_mac_ok(&k1, buf, len, buf + len));
+		buf[len + PM_LOCK_MAC_LEN - 1] ^= 1;
+		CHECK(pm_lock_mac_ok(&k1, buf, len, buf + len));
+	}
+
+	/* A key with no MAC key (an old key opened from its sealed copy, a wiped one) never passes. */
+	cold = k1;
+	memset(cold.mac, 0, sizeof cold.mac);
+	pm_lock_mac(&cold, buf, PM_LOCK_REC_LEN + 2, mac);
+	CHECK(!pm_lock_mac_ok(&cold, buf, PM_LOCK_REC_LEN + 2, mac));
+	pm_lock_key_wipe(&k1);
+	CHECK(!pm_lock_key_ok(&k1));
+	for (i = 0; i < 32; i ++) {
+		CHECK(k1.mac[i] == 0);
+	}
+	pm_lock_key_wipe(&k2);
+	pm_lock_key_wipe(&k3);
+	printf("record mac\n");
+}
+
 int
 main(void)
 {
@@ -753,6 +829,7 @@ main(void)
 	test_pbkdf2();
 	test_cancel();
 	test_lock();
+	test_rec_mac();
 	test_pair_sealed();
 	test_rec_seal();
 	test_cache_sealed();

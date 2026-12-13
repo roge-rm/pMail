@@ -39,10 +39,18 @@ typedef struct pm_lock {
 	unsigned char check[PM_LOCK_CHECK_LEN];
 } pm_lock;
 
-/* The sealing key, only in memory while unlocked. Wipe it with pm_lock_key_wipe. */
+/*
+ * The sealing key and the record's MAC key, only in memory while
+ * unlocked. Wipe it with pm_lock_key_wipe. A key opened from a sealed
+ * copy (the old key while a change finishes) has only key, mac is zero.
+ */
 typedef struct pm_lock_key {
 	unsigned char key[32];
+	unsigned char mac[32];
 } pm_lock_key;
+
+/* The record's settings MAC, see pm_lock_mac. */
+#define PM_LOCK_MAC_LEN   16
 
 /*
  * PBKDF2-HMAC-SHA256 (RFC 8018), any output length. Each iteration is two
@@ -70,6 +78,17 @@ void pm_lock_write(const pm_lock *rec, unsigned char out[PM_LOCK_REC_LEN]);
 int pm_lock_read(pm_lock *rec, const unsigned char *in, unsigned long len);
 
 void pm_lock_key_wipe(pm_lock_key *key);
+
+/*
+ * The MAC over the lock record and the settings stored with it (len
+ * bytes at data): HMAC-SHA256 with key->mac, cut to PM_LOCK_MAC_LEN.
+ * pm_lock_mac_ok says whether mac is right, in constant time; 0 when
+ * key has no MAC key.
+ */
+void pm_lock_mac(const pm_lock_key *key, const unsigned char *data,
+	unsigned long len, unsigned char mac[PM_LOCK_MAC_LEN]);
+int pm_lock_mac_ok(const pm_lock_key *key, const unsigned char *data,
+	unsigned long len, const unsigned char *mac);
 
 /* 1 if key holds a key (not all zero, as after a wipe). */
 int pm_lock_key_ok(const pm_lock_key *key);

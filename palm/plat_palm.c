@@ -640,6 +640,40 @@ pm_plat_recv(long sock, void *buf, unsigned long len,
 }
 
 UInt32 pm_palm_close_ms = 5000;
+UInt32 pm_palm_drain_ms = 0;
+
+/*
+ * FIN, then what the far end still sends (its close_notify) is read and
+ * dropped until its FIN, within ms. The connection is then closed both
+ * ways, with nothing left for a link that goes down to turn into a reset.
+ */
+static void
+drain(NetSocketRef sock, UInt32 ms)
+{
+	UInt8 buf[64];
+	UInt32 start, limit, gone;
+	Int16 n;
+	Err err;
+
+	start = TimGetTicks();
+	limit = (UInt32)ticks_for(ms);
+	if (NetLibSocketShutdown(pm_palm_netref, sock, netSocketDirOutput,
+		(Int32)limit, &err) < 0)
+	{
+		return;
+	}
+	for (;;) {
+		gone = TimGetTicks() - start;
+		if (gone >= limit) {
+			return;
+		}
+		n = NetLibReceive(pm_palm_netref, sock, buf, sizeof buf, 0, NULL, NULL,
+			(Int32)(limit - gone), &err);
+		if (n <= 0) {
+			return;
+		}
+	}
+}
 
 void
 pm_plat_close(long sock)
@@ -647,6 +681,9 @@ pm_plat_close(long sock)
 	Err err;
 
 	if (sock >= 0) {
+		if (pm_palm_drain_ms != 0 && pm_plat_link_up()) {
+			drain((NetSocketRef)sock, pm_palm_drain_ms);
+		}
 		NetLibSocketClose(pm_palm_netref, (NetSocketRef)sock,
 			ticks_for(pm_palm_close_ms), &err);
 	}

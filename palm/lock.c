@@ -19,7 +19,8 @@
 #define REC_FLAGS   PM_LOCK_REC_LEN          /* a byte of F_ flags */
 #define REC_IDLE    (PM_LOCK_REC_LEN + 1)    /* minutes idle before it locks, 0 for never */
 #define REC_OLD     (PM_LOCK_REC_LEN + 2)    /* the old key sealed, with F_CHANGE */
-#define REC_MAX     (REC_OLD + OLD_SEALED)
+#define REC_MAX     (REC_OLD + OLD_SEALED + PM_LOCK_MAC_LEN)
+/* The MAC over all before it ends the record; records from before it are REC_OLD or REC_OLD + OLD_SEALED long. */
 #define F_CHANGE    1      /* a change is finishing, the old key follows */
 #define F_CACHE     2      /* Encrypt the cache */
 #define F_CONVERT   4      /* the caches may not all be as F_CACHE says yet */
@@ -64,6 +65,7 @@ static UInt8 flags;          /* F_CACHE, F_CONVERT and F_SECRETS as stored */
 static UInt8 idle_min;
 static UInt32 last_input;    /* ticks at the last key or pen event */
 static char conv_note[80];   /* the last conversion, for the log once it's open */
+static const char *mac_note; /* what the unlock found of the record's MAC, the same way */
 
 /* The form being shown: typed passphrases (the fields show stars). */
 typedef struct {
@@ -138,8 +140,9 @@ db_drop(DmOpenRef db, UInt16 i)
 
 /*
  * Writes the lock record, with the old key sealed under the new one when
- * with_old. The new record goes in at 0 before the last is removed, so a
- * crash leaves one or the other.
+ * with_old, and the MAC under the key. The new record goes in at 0 before
+ * the last is removed, so a crash leaves one or the other. Only while
+ * unlocked: without the key there's no MAC.
  */
 static Err
 db_write(Boolean with_old)
@@ -150,6 +153,9 @@ db_write(Boolean with_old)
 	UInt16 len, at;
 	Err err;
 
+	if (!pm_lock_key_ok(&key)) {
+		return dmErrReadOnly;
+	}
 	pm_lock_write(&rec, buf);
 	buf[REC_FLAGS] = (UInt8)((flags & ~F_CHANGE) | (with_old ? F_CHANGE : 0));
 	buf[REC_IDLE] = idle_min;
@@ -163,6 +169,8 @@ db_write(Boolean with_old)
 		}
 		len += OLD_SEALED;
 	}
+	pm_lock_mac(&key, buf, len, buf + len);
+	len += PM_LOCK_MAC_LEN;
 	db = db_open(true);
 	if (db == NULL) {
 		err = DmGetLastErr();
@@ -347,6 +355,7 @@ static Err
 on_sleep(SysNotifyParamType *np)
 {
 	(void)np;
+	mail_sleep();
 	lock_now(true);
 	return errNone;
 }
@@ -410,6 +419,10 @@ lock_log(void)
 {
 	char s[90];
 
+	if (mac_note != NULL) {
+		applog(mac_note);
+		mac_note = NULL;
+	}
 	if (conv_note[0] != 0) {
 		applog(conv_note);
 		conv_note[0] = 0;
@@ -650,25 +663,89 @@ secrets_due(void)
 	return reseal_all(have_old ? &old : &key);
 }
 
+/* True if an account's cache has a sealed meta record (its record 0). */
+static Boolean
+sealed_cache(void)
+{
+	pm_account *a;
+	DmOpenRef db;
+	MemHandle h;
+	LocalID id;
+	char name[32];
+	UInt16 i, n;
+	Boolean found;
+
+	a = (pm_account *)pm_palm_new(sizeof *a);
+	if (a == NULL) {
+		return true;
+	}
+	found = false;
+	n = account_count();
+	for (i = 0; i < n && !found; i ++) {
+		if (account_load(i, a) != errNone) {
+			continue;
+		}
+		account_cache_name(a->address, name);
+		account_wipe(a);
+		id = DmFindDatabase(0, name);
+		db = id != 0 ? DmOpenDatabase(0, id, dmModeReadOnly) : NULL;
+		if (db == NULL) {
+			continue;
+		}
+		h = DmNumRecords(db) > 0 ? DmQueryRecord(db, 0) : NULL;
+		if (h != NULL) {
+			found = pm_lock_rec_sealed((const unsigned char *)MemHandleLock(h),
+				MemHandleSize(h)) != 0;
+			MemHandleUnlock(h);
+		}
+		DmCloseDatabase(db);
+	}
+	MemPtrFree(a);
+	return found;
+}
+
 /*
- * Just unlocked: finishes a change cut short (the old key is in the
- * record) and seals anything left plain by a set cut short.
+ * Just unlocked: checks the record's MAC, finishes a change cut short
+ * (the old key is in the record) and seals anything left plain by a set
+ * cut short. A record whose MAC doesn't check (edited in a backup, say)
+ * gets the strictest settings: no change or conversion pending, and the
+ * cache sealed if any cache is. One without a MAC is treated the same.
+ * Either way it's written again with a MAC.
  */
 static void
 finish(void)
 {
 	UInt8 buf[REC_MAX];
 	unsigned long n;
-	UInt16 len;
+	UInt16 len, body;
+	Boolean legacy, bad;
 
 	len = db_read(buf);
-	if (len == REC_MAX && (buf[REC_FLAGS] & F_CHANGE)
-		&& pm_lock_open(&key, PM_LOCK_KIND_KEY, 0, buf + REC_OLD, OLD_SEALED,
-			old.key, &n) == PM_OK)
-	{
-		have_old = true;
+	legacy = len == REC_OLD || len == REC_OLD + OLD_SEALED;
+	body = (UInt16)(len - PM_LOCK_MAC_LEN);
+	/* A record without a MAC can't be told from one with it cut off, so it's kept strict too. */
+	bad = legacy || (body != REC_OLD && body != REC_OLD + OLD_SEALED)
+		|| !pm_lock_mac_ok(&key, buf, body, buf + body);
+	if (bad) {
+		flags = (UInt8)(flags & F_CACHE);
+		if (sealed_cache()) {
+			flags |= F_CACHE;
+		}
+		mac_note = "Lock settings didn't check, kept strict";
+	} else {
+		flags = (UInt8)(buf[REC_FLAGS] & (F_CACHE | F_CONVERT | F_SECRETS));
+		idle_min = buf[REC_IDLE];
+		if (body == REC_OLD + OLD_SEALED && (buf[REC_FLAGS] & F_CHANGE)
+			&& pm_lock_open(&key, PM_LOCK_KIND_KEY, 0, buf + REC_OLD, OLD_SEALED,
+				old.key, &n) == PM_OK)
+		{
+			have_old = true;
+		}
 	}
 	MemSet(buf, sizeof buf, 0);
+	if (bad) {
+		db_write(have_old);
+	}
 	last_input = TimGetTicks();
 	lock_rnd();
 	prog_stage("Sealing the passwords");

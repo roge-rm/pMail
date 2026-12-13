@@ -6,7 +6,7 @@
  * early data). Inside the TLS it speaks the TLS1 protocol.
  *
  * Usage: pskserver --pair ID:KEY [--pair ...] [--listen ADDR] [--port N]
- *                  [--helper HOST:PORT] [--echo] [--debug N]
+ *                  [--helper HOST:PORT] [--echo] [--close-delay MS] [--debug N]
  *
  * KEY is the 26-character base32 pairing key. --port 0 picks a free
  * port; either way it prints "listening on ADDR:PORT". By default the
@@ -17,7 +17,10 @@
  * bytes of a pattern in 2000-byte records and closes, "TLS1 close 1"
  * closes at once with close_notify and "TLS1 err 1" answers ERR DNS. Each connection runs in its own
  * process; ticket keys are made before the first one, so tickets work
- * across connections.
+ * across connections. --close-delay waits MS before the closing
+ * close_notify, as Pollen's answer takes that long to cross IR. Each
+ * session logs how it ended: close_notify from the PDA or not, and
+ * whether the PDA then sent a FIN or a reset.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -54,12 +57,16 @@ static struct {
 static int npairs;
 
 static int echo_mode;
+static long close_delay_ms;
 static const char *helper_host = "127.0.0.1";
 static const char *helper_port = "4443";
 
 /* What the PSK callback saw on this connection. */
 static char last_id[64];
 static int matched;
+
+/* The last recv error on the PDA's socket, to tell a reset from the rest. */
+static int recv_errno;
 
 static void
 logf_(const char *fmt, const char *a, const char *b)
@@ -155,6 +162,7 @@ net_recv(void *ctx, unsigned char *buf, size_t len)
 
 	n = recv(fd, buf, len, 0);
 	if (n < 0) {
+		recv_errno = errno;
 		return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
 	}
 	return (int)n;
@@ -232,30 +240,48 @@ echo_session(mbedtls_ssl_context *ssl, const char *host, long port)
 	}
 }
 
-/* Pass the request to the helper and relay both ways until either side ends. */
-static void
+/* How the PDA's side read ended: close_notify, a FIN alone, a reset or another error. */
+static const char *
+pda_end(int n)
+{
+	if (n == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
+		return "pda close_notify";
+	}
+	if (n == 0 || n == MBEDTLS_ERR_SSL_CONN_EOF) {
+		return "pda FIN without close_notify";
+	}
+	if (recv_errno == ECONNRESET) {
+		return "pda reset";
+	}
+	return "pda error";
+}
+
+/* Pass the request to the helper and relay both ways until either side ends. Returns which ended first. */
+static const char *
 forward_session(mbedtls_ssl_context *ssl, int fd, const char *line)
 {
 	struct addrinfo hints, *ai;
 	unsigned char buf[4096];
 	struct pollfd pf[2];
+	const char *how;
 	int up, n;
 
 	memset(&hints, 0, sizeof hints);
 	hints.ai_socktype = SOCK_STREAM;
 	if (getaddrinfo(helper_host, helper_port, &hints, &ai) != 0) {
 		ssl_write_all(ssl, (const unsigned char *)"ERR CONNECT no helper\r\n", 23);
-		return;
+		return "no helper";
 	}
 	up = socket(ai->ai_family, SOCK_STREAM, 0);
 	if (up < 0 || connect(up, ai->ai_addr, ai->ai_addrlen) != 0) {
 		freeaddrinfo(ai);
 		logf_("can't reach the helper at %s:%s", helper_host, helper_port);
 		ssl_write_all(ssl, (const unsigned char *)"ERR CONNECT no helper\r\n", 23);
-		return;
+		return "no helper";
 	}
 	freeaddrinfo(ai);
 	send(up, line, strlen(line), MSG_NOSIGNAL);
+	how = "poll failed";
 	for (;;) {
 		if (mbedtls_ssl_get_bytes_avail(ssl) == 0) {
 			pf[0].fd = fd;
@@ -268,9 +294,11 @@ forward_session(mbedtls_ssl_context *ssl, int fd, const char *line)
 			if (pf[1].revents & (POLLIN | POLLHUP | POLLERR)) {
 				n = (int)recv(up, buf, sizeof buf, 0);
 				if (n <= 0) {
+					how = "helper closed";
 					break;
 				}
 				if (ssl_write_all(ssl, buf, (size_t)n) != 0) {
+					how = "pda write failed";
 					break;
 				}
 			}
@@ -280,13 +308,44 @@ forward_session(mbedtls_ssl_context *ssl, int fd, const char *line)
 		}
 		n = mbedtls_ssl_read(ssl, buf, sizeof buf);
 		if (n <= 0) {
+			how = pda_end(n);
 			break;
 		}
 		if (send(up, buf, (size_t)n, MSG_NOSIGNAL) != n) {
+			how = "helper write failed";
 			break;
 		}
 	}
 	close(up);
+	return how;
+}
+
+/*
+ * After our close_notify: FIN, then what the PDA does within 3 s,
+ * read off the socket (a reset through Frond's slirp shows as a FIN).
+ */
+static const char *
+pda_after(int fd)
+{
+	unsigned char buf[512];
+	struct pollfd pf;
+	ssize_t n;
+
+	shutdown(fd, SHUT_WR);
+	pf.fd = fd;
+	pf.events = POLLIN;
+	for (;;) {
+		if (poll(&pf, 1, 3000) <= 0) {
+			return "nothing in 3 s";
+		}
+		n = recv(fd, buf, sizeof buf, 0);
+		if (n == 0) {
+			return "FIN";
+		}
+		if (n < 0) {
+			return errno == ECONNRESET ? "reset" : "error";
+		}
+	}
 }
 
 static void
@@ -294,6 +353,7 @@ session(mbedtls_ssl_config *conf, int fd)
 {
 	mbedtls_ssl_context ssl;
 	char line[LINE_MAX_ + 2], host[LINE_MAX_];
+	const char *how;
 	long port;
 	int rc;
 
@@ -314,6 +374,7 @@ session(mbedtls_ssl_config *conf, int fd)
 		return;
 	}
 	logf_("handshake done, %s%s", matched ? "paired " : "ticket", last_id);
+	how = "echo";
 	if (read_line(&ssl, line, sizeof line) != 0 ||
 			sscanf(line, "TLS1 %299s %ld", host, &port) != 2) {
 		ssl_write_all(&ssl, (const unsigned char *)"ERR BADREQ expected TLS1 host port\r\n", 37);
@@ -323,17 +384,21 @@ session(mbedtls_ssl_config *conf, int fd)
 		ssl_write_all(&ssl, (const unsigned char *)"OK\r\n", 4);
 		echo_session(&ssl, host, port);
 	} else {
-		forward_session(&ssl, fd, line);
+		how = forward_session(&ssl, fd, line);
+	}
+	if (close_delay_ms > 0) {
+		poll(NULL, 0, (int)close_delay_ms);
 	}
 	mbedtls_ssl_close_notify(&ssl);
 	mbedtls_ssl_free(&ssl);
+	logf_("ended: %s, then the pda: %s", how, pda_after(fd));
 }
 
 static void
 usage(void)
 {
 	fprintf(stderr, "usage: pskserver --pair ID:KEY [--pair ...] [--listen ADDR] "
-		"[--port N] [--helper HOST:PORT] [--echo] [--debug N]\n");
+		"[--port N] [--helper HOST:PORT] [--echo] [--close-delay MS] [--debug N]\n");
 	exit(2);
 }
 
@@ -378,6 +443,8 @@ main(int argc, char **argv)
 			*colon = 0;
 			helper_host = helper_buf;
 			helper_port = colon + 1;
+		} else if (strcmp(argv[i], "--close-delay") == 0 && i + 1 < argc) {
+			close_delay_ms = atol(argv[++ i]);
 		} else if (strcmp(argv[i], "--echo") == 0) {
 			echo_mode = 1;
 		} else if (strcmp(argv[i], "--debug") == 0 && i + 1 < argc) {

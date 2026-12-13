@@ -4,9 +4,10 @@
 #include "pm_lock.h"
 #include "pm_prog.h"
 
-/* Labels for the two subkeys, so the check value says nothing of the sealing key. */
+/* Labels for the subkeys, so none of them says anything of the others. */
 static const char label_check[] = "pMail lock check 1";
 static const char label_seal[] = "pMail lock seal 1";
+static const char label_mac[] = "pMail lock record mac 1";
 
 static void
 put32(unsigned char *p, pm_u32 v)
@@ -133,6 +134,7 @@ derive(const pm_lock *rec, const char *pass, unsigned long passlen,
 	pm_hmac_sha256(master, 32, label_check, sizeof label_check - 1, c);
 	memcpy(check, c, PM_LOCK_CHECK_LEN);
 	pm_hmac_sha256(master, 32, label_seal, sizeof label_seal - 1, key->key);
+	pm_hmac_sha256(master, 32, label_mac, sizeof label_mac - 1, key->mac);
 	pm_wipe(master, sizeof master);
 	pm_wipe(c, sizeof c);
 	return PM_OK;
@@ -214,7 +216,38 @@ pm_lock_read(pm_lock *rec, const unsigned char *in, unsigned long len)
 void
 pm_lock_key_wipe(pm_lock_key *key)
 {
-	pm_wipe(key->key, sizeof key->key);
+	pm_wipe(key, sizeof *key);
+}
+
+void
+pm_lock_mac(const pm_lock_key *key, const unsigned char *data,
+	unsigned long len, unsigned char mac[PM_LOCK_MAC_LEN])
+{
+	unsigned char full[32];
+
+	pm_hmac_sha256(key->mac, 32, data, len, full);
+	memcpy(mac, full, PM_LOCK_MAC_LEN);
+	pm_wipe(full, sizeof full);
+}
+
+int
+pm_lock_mac_ok(const pm_lock_key *key, const unsigned char *data,
+	unsigned long len, const unsigned char *mac)
+{
+	unsigned char want[PM_LOCK_MAC_LEN], any;
+	int i, ok;
+
+	any = 0;
+	for (i = 0; i < 32; i ++) {
+		any |= key->mac[i];
+	}
+	if (any == 0) {
+		return 0;
+	}
+	pm_lock_mac(key, data, len, want);
+	ok = pm_ct_equal(want, mac, PM_LOCK_MAC_LEN);
+	pm_wipe(want, sizeof want);
+	return ok;
 }
 
 int
