@@ -112,7 +112,7 @@ Boolean ready;                  /* buffers allocated and the account loaded */
 int screen;
 int nhdr, sel, ltop;            /* list */
 static int cur;                 /* message open, index into hdr */
-int lsel, lltop;                /* label screen */
+int lsel;                       /* label screen: the selected folder */
 static UInt32 textlen;
 static UInt16 nlines, vtop;     /* view */
 #define ERR_LINE 160   /* a log line with a folder name, an error text and its number */
@@ -132,7 +132,7 @@ static UInt8 arrows_now;        /* scroll arrows shown: 1 up, 2 down, 0x80 set *
 Boolean head_due;               /* the title row has a status cleared but still shown */
 
 static void draw_list(void);
-static void draw_labels(void);
+static void to_main(void);
 static void draw_view(void);
 static void rows_update(int otop, int top, int osel, int at, UInt16 more);
 static UInt16 rows_scroll(int from, int to, int by);
@@ -931,7 +931,7 @@ title_for(int scr, char *t)
 /* The buttons each screen shows; the scroll arrows go with all but the log. */
 static const UInt16 btn_ids[] = {
 	BtnGetMail, BtnNew, BtnLabels, BtnDone, BtnReply, BtnPrev, BtnNext,
-	BtnLblOpen, BtnLblCancel, BtnScrUp, BtnScrDown
+	BtnScrUp, BtnScrDown
 };
 
 static Boolean
@@ -942,8 +942,6 @@ btn_on(int scr, UInt16 id)
 		return id == BtnGetMail || id == BtnNew || id == BtnLabels || id >= BtnScrUp;
 	case SCR_VIEW:
 		return (id >= BtnDone && id <= BtnNext) || id >= BtnScrUp;
-	case SCR_LABELS:
-		return id >= BtnLblOpen;
 	default:
 		return false;
 	}
@@ -1062,8 +1060,6 @@ view_head(void)
 	draw_head(l, r);
 }
 
-static void labels_head(void);
-
 /* The title row, or the whole screen when the form's title has to change. */
 void
 head_refresh(void)
@@ -1081,11 +1077,7 @@ head_refresh(void)
 			view_head();
 		}
 	} else if (screen == SCR_LABELS) {
-		if (chrome_due(SCR_LABELS)) {
-			draw_labels();
-		} else {
-			labels_head();
-		}
+		labels_head();
 	}
 }
 
@@ -1258,6 +1250,7 @@ reload(void)
 		ltop = 0;
 	}
 	screen = SCR_LIST;
+	to_main();
 	say_on_screen = false;
 	draw_list();
 	applog("Showing list");
@@ -1588,11 +1581,23 @@ cache_body(void)
 	}
 }
 
+/* The form for the list, view and log screens, when the label form is up. */
+static void
+to_main(void)
+{
+	if (labels_form_active()) {
+		form_swap(MainForm);
+		drawn_for = -1;
+		keys_menu_reset();
+	}
+}
+
 /* Shows the list again, at the row last on screen. */
 void
 back_to_list(void)
 {
 	screen = SCR_LIST;
+	to_main();
 	say_on_screen = false;
 	draw_list();
 	applog("Showing list");
@@ -2051,12 +2056,12 @@ mark_read(Boolean read)
 
 /* Label screen */
 
-static void
+void
 labels_head(void)
 {
 	char l[PM_IMAP_USER_MAX + 40], r[48];
 
-	chrome(SCR_LABELS);
+	StrCopy(form_title, "Labels");
 	title_left(l);
 	if (status[0] != 0) {
 		StrNCopy(r, status, sizeof r - 1);
@@ -2067,87 +2072,16 @@ labels_head(void)
 	draw_head(l, r);
 }
 
-/* A row: the open folder in bold with a bullet, and how many changes wait in each. */
-static void
-draw_label(int i)
+/* Row i of the label list for the Palm list on LabelsForm. */
+void
+labels_row(int i, char *name, UInt16 max, Boolean *is_open, int *waiting)
 {
-	RectangleType r;
 	const pm_imap_box *b;
-	char name[PM_IMAP_BOX], w[24];
-	int n;
-	Coord y;
 
-	y = (Coord)(ROW_TOP + (i - lltop) * ROW_H);
-	erase(0, y, SCR_W, ROW_H);
 	b = &ms->folders.b[i];
-	pm_folders_show(b->name, b->flags, ms->folders.delim, name, sizeof name);
-	if (StrCompare(b->name, ms->folder) == 0) {
-		FntSetFont(boldFont);
-		WinDrawChar(0x95, COL_MARK, y);
-	} else {
-		FntSetFont(stdFont);
-	}
-	WinDrawTruncChars(name, (Int16)StrLen(name), COL_FROM, y, SCR_W - COL_FROM - 120);
-	n = pm_queue_count(&ms->queue, b->name);
-	if (n > 0) {
-		FntSetFont(stdFont);
-		StrPrintF(w, "%ld to send", (long)n);
-		draw_right(w, SCR_W - 120, y, 117);
-	}
-	if (i == lsel) {
-		r.topLeft.x = 0;
-		r.topLeft.y = y;
-		r.extent.x = SCR_W;
-		r.extent.y = ROW_H;
-		WinInvertRectangle(&r, 0);
-	}
-}
-
-static void
-draw_labels(void)
-{
-	int i;
-
-	labels_head();
-	erase(0, ROW_TOP, SCR_W, ROWS * ROW_H);
-	arrows(lltop > 0, lltop + ROWS < ms->folders.n);
-	for (i = lltop; i < ms->folders.n && i < lltop + ROWS; i ++) {
-		draw_label(i);
-	}
-}
-
-void
-labels_shown(int otop, int osel)
-{
-	if (drawn_for != SCR_LABELS || chrome_due(SCR_LABELS)) {
-		draw_labels();
-		return;
-	}
-	labels_head();
-	arrows(lltop > 0, lltop + ROWS < ms->folders.n);
-	rows_update(otop, lltop, osel, lsel, 0);
-}
-
-void
-labels_move(int to)
-{
-	int otop, osel;
-
-	otop = lltop;
-	osel = lsel;
-	if (to >= ms->folders.n) {
-		to = ms->folders.n - 1;
-	}
-	if (to < 0) {
-		to = 0;
-	}
-	lsel = to;
-	if (lsel < lltop) {
-		lltop = lsel;
-	} else if (lsel >= lltop + ROWS) {
-		lltop = lsel - ROWS + 1;
-	}
-	labels_shown(otop, osel);
+	pm_folders_show(b->name, b->flags, ms->folders.delim, name, max);
+	*is_open = StrCompare(b->name, ms->folder) == 0;
+	*waiting = pm_queue_count(&ms->queue, b->name);
 }
 
 /* Partial drawing */
@@ -2161,8 +2095,6 @@ draw_at(int r)
 	y = (Coord)(ROW_TOP + r * ROW_H);
 	if (screen == SCR_LIST && ltop + r < nhdr) {
 		draw_row(ltop + r);
-	} else if (screen == SCR_LABELS && lltop + r < ms->folders.n) {
-		draw_label(lltop + r);
 	} else if (screen == SCR_VIEW && vtop + r < view_rows()) {
 		view_row((UInt16)(vtop + r), y);
 	} else {
@@ -2248,17 +2180,15 @@ void
 draw_test(void)
 {
 	UInt32 t0, t1, t2, tps;
-	int k, by, at[4];
+	int k, by, at[2];
 	UInt16 vt;
 	char s[80];
 
-	if (!ready || screen == SCR_LOG) {
+	if (!ready || screen == SCR_LOG || screen == SCR_LABELS) {
 		return;
 	}
 	at[0] = sel;
 	at[1] = ltop;
-	at[2] = lsel;
-	at[3] = lltop;
 	vt = vtop;
 	t0 = TimGetTicks();
 	for (k = 0; k < 10; k ++) {
@@ -2266,19 +2196,15 @@ draw_test(void)
 			draw_list();
 		} else if (screen == SCR_VIEW) {
 			draw_view();
-		} else {
-			draw_labels();
 		}
 	}
 	t1 = TimGetTicks();
-	by = (screen == SCR_LIST ? sel : screen == SCR_VIEW ? vtop : lsel) > 0 ? -1 : 1;
+	by = (screen == SCR_LIST ? sel : vtop) > 0 ? -1 : 1;
 	for (k = 0; k < 10; k ++, by = -by) {
 		if (screen == SCR_LIST) {
 			list_move(sel + by);
 		} else if (screen == SCR_VIEW) {
 			view_scroll(by);
-		} else {
-			labels_move(lsel + by);
 		}
 	}
 	t2 = TimGetTicks();
@@ -2288,8 +2214,6 @@ draw_test(void)
 	applog(s);
 	sel = at[0];
 	ltop = at[1];
-	lsel = at[2];
-	lltop = at[3];
 	vtop = vt;
 	mail_draw();
 }
@@ -2303,8 +2227,8 @@ labels_show(void)
 	screen = SCR_LABELS;
 	say_on_screen = false;
 	i = pm_folders_find(&ms->folders, ms->folder);
-	lltop = 0;
-	labels_move(i >= 0 ? i : 0);
+	lsel = i >= 0 ? i : 0;
+	labels_enter();
 	applog("Showing labels");
 }
 
@@ -2327,7 +2251,7 @@ labels_refresh(void)
 	sess_run(op_list, NULL, true);
 	prog_end();
 	if (screen == SCR_LABELS) {
-		labels_move(lsel);
+		labels_reset();
 	}
 }
 
@@ -2535,6 +2459,7 @@ switch_account(int by)
 	status[0] = 0;
 	status_err = false;
 	screen = SCR_LOG;
+	to_main();
 	say_on_screen = true;
 	chrome(SCR_LOG);
 	draw_head("", "Switching account");
@@ -2564,7 +2489,10 @@ mail_draw(void)
 		draw_view();
 		break;
 	case SCR_LABELS:
-		draw_labels();
+		/* Back from compose or settings: the list. */
+		screen = SCR_LIST;
+		ndrafts = compose_drafts(ms->acct.address);
+		draw_list();
 		break;
 	default:
 		chrome(SCR_LOG);

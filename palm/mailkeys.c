@@ -428,7 +428,7 @@ mail_pen(Coord x, Coord y)
 	if (g_at != 0) {
 		g_done();
 	}
-	if (y < ROW_TOP || y >= ROW_TOP + ROWS * ROW_H || !ready) {
+	if (y < ROW_TOP || y >= ROW_TOP + ROWS * ROW_H || !ready || screen == SCR_LABELS) {
 		return false;
 	}
 	r = (y - ROW_TOP) / ROW_H;
@@ -445,23 +445,11 @@ mail_pen(Coord x, Coord y)
 		if (pen_up_on(r)) {
 			open_msg(i);
 		}
-	} else if (screen == SCR_LABELS) {
-		i = lltop + r;
-		if (i >= labels_n()) {
-			return true;
-		}
-		status[0] = 0;
-		if (i != lsel) {
-			labels_move(i);
-		}
-		if (pen_up_on(r)) {
-			labels_open();
-		}
 	}
 	return screen != SCR_LOG;
 }
 
-/* A page of the list or labels: the rows and the selection move together. */
+/* A page of the list: the rows and the selection move together. */
 static void
 page(int *top, int *at, int n, int by)
 {
@@ -479,17 +467,49 @@ page(int *top, int *at, int n, int by)
 	*top = t;
 }
 
+/* Any key but a system one closes the About form, Enter and Escape too. */
+static Boolean
+about_event(EventPtr e)
+{
+	FormPtr f;
+
+	if (e->eType != keyDownEvent || (e->data.keyDown.modifiers & commandKeyMask)) {
+		return false;
+	}
+	f = FrmGetActiveForm();
+	CtlHitControl((ControlType *)FrmGetObjectPtr(f, FrmGetObjectIndex(f, BtnAboutOk)));
+	return true;
+}
+
+/* Options > About pMail. */
 static void
 about(void)
 {
+	FormPtr back, d;
 	MemHandle h;
+	UInt32 freeb, maxb;
+	char v[40];
 
+	back = FrmGetActiveForm();
+	d = FrmInitForm(AboutForm);
+	MemHeapFreeBytes(0, &freeb, &maxb);
+	StrPrintF(v, "Heap with the About form: %lu free", (unsigned long)freeb);
+	applog(v);
 	h = DmGetResource('tver', 1);
-	FrmCustomAlert(AboutAlert, h != NULL ? (const char *)MemHandleLock(h) : "", "", "");
+	StrCopy(v, "Version ");
 	if (h != NULL) {
+		StrNCopy(v + 8, (const char *)MemHandleLock(h), sizeof v - 9);
+		v[sizeof v - 1] = 0;
 		MemHandleUnlock(h);
 		DmReleaseResource(h);
 	}
+	v[25] = 0;   /* the label's room in pMail.rcp */
+	FrmCopyLabel(d, LblAboutVersion, v);
+	FrmSetEventHandler(d, about_event);
+	FrmDoDialog(d);
+	FrmEraseForm(d);
+	FrmDeleteForm(d);
+	FrmSetActiveForm(back);
 }
 
 Boolean
@@ -590,10 +610,7 @@ mail_cmd(UInt16 id)
 			page(&ltop, &sel, nhdr, k);
 			list_shown(t, at);
 		} else if (screen == SCR_LABELS) {
-			t = lltop;
-			at = lsel;
-			page(&lltop, &lsel, labels_n(), k);
-			labels_shown(t, at);
+			labels_page(k);
 		} else if (screen == SCR_VIEW) {
 			view_scroll(k);
 		}

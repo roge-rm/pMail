@@ -77,6 +77,9 @@ Boolean mail_cmd(UInt16 id);
 void mail_menu_open(void);
 void mail_draw(void);
 
+/* Swaps the active form for form id (MainForm or LabelsForm) at once: the old one is deleted, the new one isn't drawn. */
+void form_swap(UInt16 id);
+
 /* Logs out and frees everything, at app exit. */
 void mail_stop(void);
 

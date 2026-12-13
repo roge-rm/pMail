@@ -20,7 +20,7 @@ enum { RE_REPLY, RE_ALL, RE_FWD };
 extern Boolean ready;           /* buffers allocated and the account loaded */
 extern int screen;
 extern int nhdr, sel, ltop;     /* list */
-extern int lsel, lltop;         /* label screen */
+extern int lsel;                /* label screen: the folder selected */
 extern char status[100];        /* right side of the title row */
 extern Boolean status_err;      /* status is an error, shown across the title row */
 extern Boolean head_due;        /* the title row has a status cleared but still shown */
@@ -44,11 +44,20 @@ void reply(int kind);
 void mark_read(Boolean read);
 Boolean can_archive(void);
 void labels_show(void);
-void labels_move(int to);
-void labels_shown(int otop, int osel);
 void labels_refresh(void);
 void labels_open(void);
 int labels_n(void);
+void labels_head(void);
+void labels_row(int i, char *name, UInt16 max, Boolean *is_open, int *waiting);
+
+/* labels.c: the label screen's form with its Palm list */
+Boolean labels_form_active(void);
+void labels_enter(void);                /* swap to LabelsForm and draw it */
+void labels_reset(void);                /* the folders changed: new choices, redraw */
+void labels_move(int to);               /* select folder to */
+void labels_page(int by);               /* the rows and the selection move by rows */
+void labels_pick(int i);                /* a tap on row i of the list */
+Boolean labels_form_event(EventPtr e);
 void go_folder(int which);
 void draw_test(void);
 

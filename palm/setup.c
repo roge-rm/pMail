@@ -112,15 +112,27 @@ static UInt16 resume_first;
 
 /* Free heap before setup's forms and the least seen with one open. */
 static UInt32 heap_before, heap_least;
+static UInt32 heap_form[4];     /* free heap with each form open: list, intro, account, servers */
 
 static void
-heap_mark(void)
+heap_mark(Boolean form)
 {
 	UInt32 freeb, maxb;
+	UInt16 i;
 
 	MemHeapFreeBytes(0, &freeb, &maxb);
 	if (freeb < heap_least) {
 		heap_least = freeb;
+	}
+	if (!form) {
+		return;
+	}
+	i = (UInt16)((FrmGetActiveFormID() - ListForm) / 10);
+	if (i == 5) {
+		i = 3;
+	}
+	if (i < 4) {
+		heap_form[i] = freeb;
 	}
 }
 
@@ -978,7 +990,7 @@ dialog(UInt16 form, UInt16 fld, char *text, UInt16 ok, UInt16 cancel)
 	dlg_ok = ok;
 	dlg_cancel = cancel;
 	FrmSetEventHandler(d, dialog_event);
-	heap_mark();
+	heap_mark(false);   /* the parent is still active, so only the low mark */
 	b = FrmDoDialog(d);
 	FldSetTextPtr(fp, NULL);
 	FrmEraseForm(d);
@@ -1038,7 +1050,7 @@ run_test(pm_account *t)
 	int err;
 
 	prog_begin(st->editing ? "Checking the login" : "Logging in");
-	heap_mark();
+	heap_mark(true);
 	err = mail_test_login(t, st->server, sizeof st->server);
 	if (err != PM_OK && err != PM_ERR_CANCEL) {
 		if (st->server[0] != 0) {
@@ -1515,7 +1527,7 @@ edit_event(FormPtr f, EventPtr e, Boolean servers)
 			acct_draw(f);
 		}
 		set_focus(f, st->focus);
-		heap_mark();
+		heap_mark(true);
 		return true;
 	case frmUpdateEvent:
 		if (servers) {
@@ -1676,7 +1688,7 @@ list_event(FormPtr f, EventPtr e)
 			LstSetSelection(lp, noListSelection);
 		}
 		list_draw(f);
-		heap_mark();
+		heap_mark(true);
 		return true;
 	case frmUpdateEvent:
 		list_draw(f);
@@ -1770,7 +1782,7 @@ intro_event(FormPtr f, EventPtr e)
 		FrmSetTitle(f, st->first_run ? "Welcome to pMail" : "New account");
 		show(f, BtnIntroCancel, !st->first_run);
 		intro_svc(f);
-		heap_mark();
+		heap_mark(true);
 		return true;
 	case frmUpdateEvent:
 		intro_draw(f);
@@ -1882,6 +1894,9 @@ setup_settings(void)
 	shown = mail_account();
 	mail_stop();
 	if (!begin()) {
+		if (FrmGetActiveFormID() == LabelsForm) {
+			form_swap(MainForm);
+		}
 		mail_start(shown);
 		mail_note("Not enough memory for settings", true);
 		mail_draw();
@@ -1905,6 +1920,10 @@ setup_resume(void)
 	mail_start(resume_first);
 	StrPrintF(s, "Setup heap: %lu free before its forms, %lu least with one open",
 		(unsigned long)heap_before, (unsigned long)heap_least);
+	applog(s);
+	StrPrintF(s, "Setup heap by form: list %lu, intro %lu, account %lu, servers %lu",
+		(unsigned long)heap_form[0], (unsigned long)heap_form[1],
+		(unsigned long)heap_form[2], (unsigned long)heap_form[3]);
 	applog(s);
 }
 

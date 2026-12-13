@@ -9,6 +9,7 @@
 #include "applog.h"
 #include "compose.h"
 #include "mailview.h"
+#include "mailview_int.h"
 #include "setup.h"
 
 static Boolean started;
@@ -34,6 +35,23 @@ FormDraw(FormPtr frm)
 	} else {
 		FrmDrawForm(frm);
 	}
+}
+
+static Boolean MainFormHandleEvent(EventPtr e);
+
+void
+form_swap(UInt16 id)
+{
+	FormPtr old, f;
+
+	old = FrmGetActiveForm();
+	f = FrmInitForm(id);
+	FrmSetActiveForm(f);
+	FrmSetEventHandler(f, id == LabelsForm ? labels_form_event : MainFormHandleEvent);
+	if (old != NULL) {
+		FrmDeleteForm(old);
+	}
+	FormFillScreen(f);
 }
 
 static Boolean
@@ -129,7 +147,8 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 		/* The menu as it applies now (menuOpenEvent only comes for a new menu bar). */
 		if (e.eType == keyDownEvent && e.data.keyDown.chr == vchrMenu
 			&& (e.data.keyDown.modifiers & commandKeyMask) && mail_active()
-			&& FrmGetActiveForm() != NULL && FrmGetActiveFormID() == MainForm)
+			&& FrmGetActiveForm() != NULL
+			&& (FrmGetActiveFormID() == MainForm || FrmGetActiveFormID() == LabelsForm))
 		{
 			mail_menu_open();
 		}

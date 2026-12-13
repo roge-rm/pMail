@@ -1,2 +1,2 @@
 application { "pMail" RMRF stack = 16384 }
-multiple code { "imap" "cache" "ui" "smtp" "compose" "setup" "crypto" "keys" }
+multiple code { "imap" "cache" "ui" "smtp" "compose" "setup" "crypto" "keys" "labels" }

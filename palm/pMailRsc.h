@@ -28,7 +28,11 @@
 #define MnSettings 1220
 #define MnAbout 1221
 #define MnKeys 1222
-#define AboutAlert 1300
+#define LabelsForm 1320
+#define LstLabels 1321
+#define AboutForm 1300
+#define BtnAboutOk 1301
+#define LblAboutVersion 1302
 #define KeysForm 1310
 #define BtnKeysOk 1311
 #define ComposeForm 1001

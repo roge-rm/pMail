@@ -17,3 +17,5 @@ setup: setup progress
 crypto: pm_sha256 pm_chacha pm_x25519 pm_b32 pm_rand pm_psk
 
 keys: mailkeys
+
+labels: labels

@@ -16,10 +16,21 @@ BEGIN
   BUTTON "Reply" ID BtnReply AT (46 145 40 12) NONUSABLE
   BUTTON "\001" ID BtnPrev AT (91 145 15 12) NONUSABLE FONT 5
   BUTTON "\002" ID BtnNext AT (110 145 15 12) NONUSABLE FONT 5
-  BUTTON "Open" ID BtnLblOpen AT (1 145 40 12) NONUSABLE
-  BUTTON "Cancel" ID BtnLblCancel AT (46 145 40 12) NONUSABLE
   REPEATBUTTON "\001" ID BtnScrUp AT (546 144 13 8) NONUSABLE NOFRAME FONT 5
   REPEATBUTTON "\002" ID BtnScrDown AT (546 152 13 8) NONUSABLE NOFRAME FONT 5
+END
+
+// The label screen (labels.c): a Palm list of the folders.
+FORM ID LabelsForm AT (0 0 560 160) NOFRAME
+USABLE
+MENUID MainMenu
+BEGIN
+  TITLE "Labels"
+  LIST "" ID LstLabels AT (2 16 556 121) USABLE VISIBLEITEMS 11
+  BUTTON "Open" ID BtnLblOpen AT (1 145 40 12)
+  BUTTON "Cancel" ID BtnLblCancel AT (46 145 40 12)
+  REPEATBUTTON "\001" ID BtnScrUp AT (546 144 13 8) NOFRAME FONT 5
+  REPEATBUTTON "\002" ID BtnScrDown AT (546 152 13 8) NOFRAME FONT 5
 END
 
 MENU ID MainMenu
@@ -52,12 +63,17 @@ BEGIN
   END
 END
 
-ALERT ID AboutAlert
-INFORMATION
+// Options > About pMail.
+FORM ID AboutForm AT (80 24 400 112) MODAL SAVEBEHIND DEFAULTBTNID BtnAboutOk
+USABLE
 BEGIN
   TITLE "About pMail"
-  MESSAGE "pMail ^1\nMail for the AlphaSmart Dana."
-  BUTTONS "OK"
+  LABEL "pMail" AUTOID AT (10 20) FONT 2
+  LABEL "                         " ID LblAboutVersion AT (10 36)
+  LABEL "A mail client for Palm OS, made first for the AlphaSmart Dana." AUTOID AT (10 54)
+  LABEL "Free software under the GNU General Public License version 3." AUTOID AT (10 66)
+  LABEL "Source: github.com/roge-rm/pMail" AUTOID AT (10 78)
+  BUTTON "OK" ID BtnAboutOk AT (10 94 40 12)
 END
 
 // ? on the list or view, and Options > Keys.
