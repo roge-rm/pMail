@@ -17,10 +17,24 @@ CFLAGS = -O2 -mnoshort -Wall -Wno-unknown-pragmas -nostdinc -Ipalm/libc -I$(GCCI
          -I$(PALMOS)/Core/UI -I$(PALMOS)/Core/Hardware -I$(PALMOS)/Libraries \
          -I$(PALMOS)/Libraries/PalmOSGlue -I$(PALMOS)/Dynamic -I$(PALMOS)/Extensions \
          -I$(PALMOS)/Extensions/ExpansionMgr \
-         -Icore -DPM_BUILD_TIME=$(BUILD_TIME)UL -DPM_NO_DIRECT_TLS -DPM_ASM_68K $(PALM_DEFS)
+         -Icore -Iarm -DPM_BUILD_TIME=$(BUILD_TIME)UL -DPM_NO_DIRECT_TLS -DPM_ASM_68K $(PALM_DEFS)
 
 B  = build
 PB = $(B)/palm
+
+# The ARM blob for Palm OS 5 (milestone 10), off for the Dana build.
+# ARM=1 builds it and packs it in the .prc as 'armh', 'armc' and 'armr'
+# resources (tools/armblob.py) for palm/armlet.c. ARM=bench adds
+# palm/armbench.c's checks and timings at launch and a table that takes
+# the image past 64 KB; use it with its own B (B=build/armbench).
+ARM ?=
+ifneq ($(ARM),)
+CFLAGS += -DPM_ARM
+ARM_STAMP = $(B)/arm.stamp
+endif
+ifeq ($(ARM),bench)
+CFLAGS += -DPM_ARM_BENCH
+endif
 
 all: $(B)/pMail.prc
 
@@ -38,7 +52,7 @@ PALM_C  = $(wildcard palm/*.c) \
 PALM_A  = $(wildcard palm/*.s)
 PALM_S  = $(addprefix $(PB)/raw/,$(notdir $(PALM_C:.c=.s) $(PALM_A)))
 PALM_O  = $(addprefix $(PB)/obj/,$(notdir $(PALM_C:.c=.o) $(PALM_A:.s=.o)))
-PALM_H  = $(wildcard palm/*.h palm/libc/*.h core/*.h)
+PALM_H  = $(wildcard palm/*.h palm/libc/*.h core/*.h arm/*.h)
 
 vpath %.c palm core
 
@@ -70,10 +84,45 @@ $(B)/bin.stamp: palm/pMail.rcp palm/pMailRsc.h $(B)/art/.done
 	pilrc -q -I palm palm/pMail.rcp $(B)
 	touch $@
 
-$(B)/pMail.prc: $(B)/pMail $(B)/bin.stamp palm/pMail.def
+$(B)/pMail.prc: $(B)/pMail $(B)/bin.stamp palm/pMail.def $(ARM_STAMP)
+	$(if $(ARM),,rm -f $(B)/armh*.bin $(B)/armc*.bin $(B)/armr*.bin)
 	build-prc -o $@ palm/pMail.def $(B)/pMail $(B)/*.bin
 
-$(B) $(PB) $(PB)/raw $(PB)/obj:
+# ARM blob: arm-palmos-gcc 3.3 without PIC (armlet.c relocates the
+# absolute words) and with r9 left to Palm OS, linked from 0 by
+# arm/blob.ld with the relocations kept (-q) for tools/armblob.py.
+ARM_CC  = arm-palmos-gcc
+AB      = $(B)/arm
+ARM_CFLAGS = -O2 -march=armv4t -mthumb-interwork -fno-pic -ffixed-r9 -ffunction-sections -Wall \
+         -nostdinc -Ipalm/libc -I$(shell $(ARM_CC) -print-file-name=include) -Icore -Iarm
+ARM_SRC = arm/pm_arm.c arm/libc.c arm/plat_arm.c core/pm_sha256.c core/pm_chacha.c \
+          core/pm_lock.c core/pm_rand.c core/pm_prog.c
+ARM_OBJ = $(addprefix $(AB)/,$(notdir $(ARM_SRC:.c=.o)))
+ifeq ($(ARM),bench)
+ARM_CFLAGS += -DPM_ARM_BIG
+ARM_OBJ += $(AB)/big.o
+endif
+
+$(AB)/%.o: arm/%.c $(wildcard arm/*.h core/*.h) | $(AB)
+	$(ARM_CC) $(ARM_CFLAGS) -c $< -o $@
+
+$(AB)/%.o: core/%.c $(wildcard arm/*.h core/*.h) | $(AB)
+	$(ARM_CC) $(ARM_CFLAGS) -c $< -o $@
+
+$(AB)/big.c: tools/armblob.py | $(AB)
+	python3 tools/armblob.py --filler $@
+
+$(AB)/big.o: $(AB)/big.c
+	$(ARM_CC) $(ARM_CFLAGS) -c $< -o $@
+
+$(AB)/blob.elf: $(ARM_OBJ) arm/blob.ld
+	arm-palmos-ld -q --gc-sections -T arm/blob.ld -o $@ $(ARM_OBJ) $(shell $(ARM_CC) -print-libgcc-file-name)
+
+$(B)/arm.stamp: $(AB)/blob.elf tools/armblob.py
+	python3 tools/armblob.py $< $(B)
+	touch $@
+
+$(B) $(PB) $(PB)/raw $(PB)/obj $(AB):
 	mkdir -p $@
 
 # Runs the app in Frond with a local test script, not part of the repo.

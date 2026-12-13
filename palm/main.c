@@ -9,6 +9,7 @@
 #include "applog.h"
 #include "compose.h"
 #include "cryptocheck.h"
+#include "armbench.h"
 #include "lock.h"
 #include "mailview.h"
 #include "mailview_int.h"
@@ -131,6 +132,10 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 #ifdef PM_CRYPTO_CHECK
 	applog_open();
 	cryptocheck_run();
+#endif
+#ifdef PM_ARM_BENCH
+	applog_open();
+	armbench_run();
 #endif
 
 	/* With a passphrase set, nothing shows until it's typed. */

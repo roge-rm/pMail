@@ -112,8 +112,10 @@ cryptocheck_run(void)
 	if (!ok || !pm_ct_equal(got, want, 32)) {
 		char s[80];
 
-		StrPrintF(s, "Crypto check FAILED %d %02x%02x%02x%02x", ok,
-			got[0], got[1], got[2], got[3]);
+		/* %ld and %lx: int args are 32 bits here (-mnoshort). */
+		StrPrintF(s, "Crypto check FAILED %ld %02lx%02lx%02lx%02lx", (long)ok,
+			(unsigned long)got[0], (unsigned long)got[1], (unsigned long)got[2],
+			(unsigned long)got[3]);
 		applog(s);
 	} else {
 		applog("Crypto check ok");

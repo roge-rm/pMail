@@ -1039,7 +1039,7 @@ list_head(void)
 			StrPrintF(r + StrLen(r), ", %lu in all", exists);
 		}
 		if (ndrafts > 0) {
-			StrPrintF(r + StrLen(r), ", %u draft%s", (unsigned)ndrafts,
+			StrPrintF(r + StrLen(r), ", %lu draft%s", (unsigned long)ndrafts,
 				ndrafts > 1 ? "s" : "");
 		}
 	}
