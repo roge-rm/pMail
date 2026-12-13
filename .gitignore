@@ -1,1 +1,7 @@
 build/
+# Working notes, kept locally only
+PLAN.md
+HANDOFF.md
+NOTES.md
+CLAUDE.md
+.claude/
