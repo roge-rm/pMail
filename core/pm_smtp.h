@@ -17,7 +17,6 @@
 #define PM_SMTP_H
 
 #include "pm_imap.h"
-#include "pm_rand.h"
 
 #define PM_SMTP_RBUF   256   /* read buffer */
 #define PM_SMTP_WBUF   512   /* write buffer */

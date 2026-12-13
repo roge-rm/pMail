@@ -5,8 +5,7 @@
 #include <PalmOS.h>
 #include "plat_palm.h"
 #include "pm_plat.h"
-#include "pm_tls.h"
-#include "bearssl.h"
+#include "pm_conn.h"
 
 #define SEED_DB_NAME  "pMail Seed"
 #define SEED_DB_TYPE  'seed'
@@ -388,19 +387,6 @@ pm_plat_seed_save(const unsigned char *buf, unsigned long len)
 	DmReleaseRecord(db, 0, true);
 	DmCloseDatabase(db);
 	return err == errNone ? PM_OK : PM_ERR_RANDOM;
-}
-
-/*
- * Stands in for BearSSL's sysrng.c, which needs /dev/urandom. There is
- * no system source here; pm_rand injects the engine's entropy instead.
- */
-br_prng_seeder
-br_prng_seeder_system(const char **name)
-{
-	if (name != NULL) {
-		*name = "none";
-	}
-	return 0;
 }
 
 /*

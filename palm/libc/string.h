@@ -1,4 +1,4 @@
-/* The few string.h calls core/ and BearSSL use, in palm/libc.c. */
+/* The few string.h calls core/ uses, in palm/libc.c. */
 #ifndef PM_STRING_H
 #define PM_STRING_H
 

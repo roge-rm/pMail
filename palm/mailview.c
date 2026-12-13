@@ -41,8 +41,9 @@
 #include "pm_sess.h"
 
 #define TIMEOUT_MS   30000UL
-/* 16 KB in, 512 out: the smallest buffer Gmail works with. */
-#define TLS_BUFSIZE  (BR_SSL_BUFSIZE_INPUT + 597)
+#ifndef PM_NO_DIRECT_TLS
+#define TLS_BUFSIZE  PM_TLS_BUFSIZE   /* mbedTLS's pool */
+#endif
 
 #define PAGE_HDRS    40        /* headers fetched at a time, 168 bytes each */
 #define TEXT_MAX     32000UL   /* decoded text kept for one message */
@@ -99,7 +100,9 @@ static char *text;              /* decoded body, Latin-1, LF line ends */
 static UInt16 *lines;           /* start of each wrapped line in text */
 static pm_tls *tls;             /* direct path only */
 static pm_rand *rnd;
+#ifndef PM_NO_DIRECT_TLS
 static unsigned char *tlsbuf;
+#endif
 
 static Boolean active, net_logged;
 static pm_sess sess;            /* the IMAP session, kept open between actions */
@@ -238,6 +241,24 @@ progress(void *ctx, unsigned long bytes)
 
 static void tls_free(void);
 
+#ifdef PM_NO_DIRECT_TLS
+/* 68k builds go through Pollen only; account_load never gives the direct path. */
+static int
+tls_alloc(void)
+{
+	return PM_ERR_PARAM;
+}
+
+static void
+tls_free(void)
+{
+}
+
+static void
+tls_reset(void)
+{
+}
+#else
 /* The TLS state for the direct path. PM_OK, or what failed, with nothing left allocated. */
 static int
 tls_alloc(void)
@@ -277,6 +298,16 @@ tls_free(void)
 	rnd = NULL;
 	tls = NULL;
 }
+
+/* Ready the TLS state for a new connection. */
+static void
+tls_reset(void)
+{
+	if (tls != NULL) {
+		pm_tls_init(tls, tlsbuf, TLS_BUFSIZE);
+	}
+}
+#endif
 
 /* pm_conn's read, timed, to tell waiting on the network from the rest. */
 static long
@@ -602,9 +633,7 @@ sess_open(pm_sess *ss)
 			return err;
 		}
 	}
-	if (tls != NULL) {
-		pm_tls_init(tls, tlsbuf, TLS_BUFSIZE);
-	}
+	tls_reset();
 
 	nerr = pm_palm_net_open();
 	if (nerr != errNone) {
@@ -2277,7 +2306,7 @@ mail_send_prepare(pm_tls **t, pm_rand **r)
 			return err;
 		}
 	}
-	pm_tls_init(tls, tlsbuf, TLS_BUFSIZE);
+	tls_reset();
 	*t = tls;
 	*r = rnd;
 	return PM_OK;
@@ -2455,9 +2484,7 @@ mail_test_login(const pm_account *a, void (*note)(const char *), char *server,
 	}
 	opened = false;
 	if (err == PM_OK) {
-		if (tls != NULL) {
-			pm_tls_init(tls, tlsbuf, TLS_BUFSIZE);
-		}
+		tls_reset();
 		pm_conn_init(&t->conn, &cfg, tls, rnd);
 		err = pm_conn_open(&t->conn, a->imap_host[0] != 0 ? a->imap_host
 			: ACCOUNT_IMAP_HOST, a->imap_port != 0 ? a->imap_port

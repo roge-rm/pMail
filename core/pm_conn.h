@@ -10,7 +10,16 @@
 #ifndef PM_CONN_H
 #define PM_CONN_H
 
+#include "pm_err.h"
+
+#ifdef PM_NO_DIRECT_TLS
+/* No TLS on the device in this build (68k Palm): the helper path only. */
+#define PM_TLS_HOST_MAX  64
+typedef struct pm_tls pm_tls;
+typedef struct pm_rand pm_rand;
+#else
 #include "pm_tls.h"
+#endif
 
 #define PM_VIA_DIRECT  0   /* TLS on the device */
 #define PM_VIA_HELPER  1   /* TLS by the helper */

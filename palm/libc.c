@@ -1,5 +1,5 @@
 /*
- * The libc calls core/ and BearSSL use. prc-tools' libc.a is built
+ * The libc calls core/ uses. prc-tools' libc.a is built
  * with 16-bit int, so it can't be linked into this -mnoshort build.
  * Copies and fills go to Palm OS's MemMove and MemSet.
  */

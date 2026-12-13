@@ -2,22 +2,6 @@
 # resource and has to stay under 32 KB. Files not listed go in the
 # first one with the app: main, plat_palm, libc, core/ and libgcc.
 
-ec:   ec_p256_m15 ec_c25519_m15 ec_all_m15 ec_secp256r1 ec_secp384r1 ec_secp521r1
-
-big:  ec_prime_i15 ecdsa_atr ecdsa_i15_bits ecdsa_i15_vrfy_asn1 ecdsa_i15_vrfy_raw
-      i15_add i15_bitlen i15_decmod i15_decode i15_encode i15_fmont i15_iszero
-      i15_modpow2 i15_modpow i15_montmul i15_muladd i15_ninv15 i15_rshift i15_sub
-      i15_tmont rsa_i15_pkcs1_vrfy rsa_i15_pub rsa_pkcs1_sig_unpad
-
-hash: sha2big sha2small hmac hmac_drbg multihash prf prf_sha256
-      ccopy dec32be dec64be enc32be enc64be
-
-tls:  ssl_hs_client x509_minimal ssl_engine ssl_client ssl_rec_chapol ssl_rec_gcm
-      trust_anchors
-
-sym:  chacha20_ct poly1305_ctmul32 poly1305_ctmul poly1305_i15 ghash_ctmul32
-      ghash_ctmul aes_common aes_ct aes_ct_ctr aes_ct_enc aes_small_ctr aes_small_enc
-
 imap: pm_imap pm_mime
 
 cache: pm_cache pm_reply pm_queue pm_folders pm_sess

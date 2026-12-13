@@ -259,6 +259,10 @@ pm_conn_open(pm_conn *c, const char *host, unsigned short port,
 	if (c->cfg.via == PM_VIA_HELPER) {
 		return open_helper(c, host, port);
 	}
+#ifdef PM_NO_DIRECT_TLS
+	(void)err;
+	return PM_ERR_PARAM;
+#else
 	if (c->tls == NULL || c->rnd == NULL) {
 		return PM_ERR_PARAM;
 	}
@@ -269,6 +273,7 @@ pm_conn_open(pm_conn *c, const char *host, unsigned short port,
 		c->open = 1;
 	}
 	return err;
+#endif
 }
 
 long
@@ -279,7 +284,11 @@ pm_conn_read(pm_conn *c, void *buf, unsigned long len)
 	int err;
 
 	if (c->cfg.via == PM_VIA_DIRECT) {
+#ifdef PM_NO_DIRECT_TLS
+		return PM_ERR_PARAM;
+#else
 		return pm_tls_read(c->tls, buf, len);
+#endif
 	}
 	if (!c->open) {
 		return c->err != PM_OK ? c->err : PM_ERR_PARAM;
@@ -339,7 +348,11 @@ pm_conn_write(pm_conn *c, const void *buf, unsigned long len)
 	int err;
 
 	if (c->cfg.via == PM_VIA_DIRECT) {
+#ifdef PM_NO_DIRECT_TLS
+		return PM_ERR_PARAM;
+#else
 		return pm_tls_write(c->tls, buf, len);
+#endif
 	}
 	if (!c->open) {
 		return c->err != PM_OK ? c->err : PM_ERR_PARAM;
@@ -355,7 +368,11 @@ int
 pm_conn_flush(pm_conn *c)
 {
 	if (c->cfg.via == PM_VIA_DIRECT) {
+#ifdef PM_NO_DIRECT_TLS
+		return PM_ERR_PARAM;
+#else
 		return pm_tls_flush(c->tls);
+#endif
 	}
 	if (!c->open) {
 		return c->err != PM_OK ? c->err : PM_ERR_PARAM;
@@ -367,9 +384,11 @@ void
 pm_conn_close(pm_conn *c)
 {
 	if (c->cfg.via == PM_VIA_DIRECT) {
+#ifndef PM_NO_DIRECT_TLS
 		if (c->tls != NULL) {
 			pm_tls_close(c->tls);
 		}
+#endif
 	} else if (c->sock >= 0) {
 		pm_plat_close(c->sock);
 		c->sock = -1;

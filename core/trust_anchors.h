@@ -2,12 +2,14 @@
 #ifndef PM_TRUST_ANCHORS_H
 #define PM_TRUST_ANCHORS_H
 
-#include "bearssl.h"
+/* One root certificate as DER, with its name for logs and tests. */
+typedef struct {
+	const unsigned char *der;
+	unsigned long len;
+	const char *name;
+} pm_trust_anchor;
 
-/*
- * The anchors, filled in on first call (no union initialisers in
- * C89). Sets *num to how many there are.
- */
-const br_x509_trust_anchor *pm_trust_anchors(size_t *num);
+/* The anchors. Sets *num to how many there are. */
+const pm_trust_anchor *pm_trust_anchors(unsigned long *num);
 
 #endif

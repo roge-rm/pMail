@@ -1,6 +1,7 @@
 /*
- * Offline tests for core/: random seed mixing, error mapping, trust
- * anchors, and the TLS helper's request, reply and errors.
+ * Offline tests for core/: random seed mixing and the DRBG, error
+ * mapping, the clock check, trust anchors, mbedTLS's platform calls,
+ * and the TLS helper's request, reply and errors.
  */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -18,6 +19,8 @@
 #include "pm_conn.h"
 #include "pm_plat.h"
 #include "trust_anchors.h"
+#include "mbedtls/memory_buffer_alloc.h"
+#include "mbedtls/platform_util.h"
 
 extern unsigned long pm_host_fake_time;
 
@@ -79,7 +82,6 @@ static void
 test_seed_round_trip(void)
 {
 	pm_rand r;
-	br_ssl_client_context cc;
 	unsigned char s1[PM_SEED_LEN], s2[PM_SEED_LEN], s3[PM_SEED_LEN];
 	pm_rand r2;
 	unsigned char x[16], y[16];
@@ -91,11 +93,8 @@ test_seed_round_trip(void)
 	CHECK(pm_rand_init(&r) == PM_OK);
 	CHECK(load_seed(s1) == PM_SEED_LEN);
 
-	/* Each injection replaces the seed. */
-	br_ssl_client_zero(&cc);
-	br_ssl_engine_set_hash(&cc.eng, br_sha256_ID, &br_sha256_vtable);
-	CHECK(pm_rand_inject(&r, &cc.eng) == PM_OK);
-	CHECK(cc.eng.rng_init_done == 2);
+	/* Each connect (pm_rand_refresh) replaces the seed. */
+	CHECK(pm_rand_refresh(&r) == PM_OK);
 	CHECK(load_seed(s2) == PM_SEED_LEN);
 	CHECK(memcmp(s1, s2, PM_SEED_LEN) != 0);
 
@@ -111,7 +110,40 @@ test_seed_round_trip(void)
 	pm_rand_bytes(&r2, y, sizeof y);
 	CHECK(memcmp(x, y, sizeof x) == 0);
 
+	/* A pm_rand that was never seeded refuses. */
+	memset(&r2, 0, sizeof r2);
+	CHECK(pm_rand_refresh(&r2) == PM_ERR_RANDOM);
+
 	remove(seed_file);
+}
+
+/* The DRBG behind pm_rand: long reads, mbedTLS's f_rng, and stirring. */
+static void
+test_rand_drbg(void)
+{
+	static const unsigned char seed[4] = { 1, 2, 3, 4 };
+	static unsigned char a[3000], b[3000];
+	pm_rand r1, r2;
+	unsigned char x[16], y[16];
+	unsigned i, zeros;
+
+	/* More than one 1024-byte DRBG request, the same either way. */
+	CHECK(pm_rand_mix(&r1, seed, 4, NULL, 0) == PM_OK);
+	CHECK(pm_rand_mix(&r2, seed, 4, NULL, 0) == PM_OK);
+	pm_rand_bytes(&r1, a, sizeof a);
+	CHECK(pm_rand_fill(&r2, b, sizeof b) == 0);
+	CHECK(memcmp(a, b, sizeof a) == 0);
+	zeros = 0;
+	for (i = 0; i < sizeof a; i ++) {
+		zeros += a[i] == 0;
+	}
+	CHECK(zeros < 40);   /* about 12 expected */
+
+	/* Stirring in platform entropy moves one stream away from the other. */
+	pm_rand_stir(&r1);
+	pm_rand_bytes(&r1, x, sizeof x);
+	pm_rand_bytes(&r2, y, sizeof y);
+	CHECK(memcmp(x, y, sizeof x) != 0);
 }
 
 static void
@@ -122,17 +154,36 @@ test_error_map(void)
 	now = PM_BUILD_TIME + 86400UL;
 	past = PM_BUILD_TIME - 86400UL;
 
-	CHECK(pm_tls_map_error(BR_ERR_OK, PM_OK, now) == PM_OK);
-	CHECK(pm_tls_map_error(BR_ERR_OK, PM_ERR_TIMEOUT, now) == PM_ERR_TIMEOUT);
-	CHECK(pm_tls_map_error(BR_ERR_IO, PM_OK, now) == PM_ERR_LOST);
-	CHECK(pm_tls_map_error(BR_ERR_IO, PM_ERR_TIMEOUT, now) == PM_ERR_TIMEOUT);
-	CHECK(pm_tls_map_error(BR_ERR_X509_NOT_TRUSTED, PM_OK, now) == PM_ERR_BADCERT);
-	CHECK(pm_tls_map_error(BR_ERR_X509_BAD_SERVER_NAME, PM_OK, now) == PM_ERR_BADCERT);
-	CHECK(pm_tls_map_error(BR_ERR_X509_EXPIRED, PM_OK, now) == PM_ERR_CERTDATE);
-	CHECK(pm_tls_map_error(BR_ERR_X509_EXPIRED, PM_OK, past) == PM_ERR_CLOCK);
-	CHECK(pm_tls_map_error(BR_ERR_X509_NOT_TRUSTED, PM_OK, past) == PM_ERR_CLOCK);
-	CHECK(pm_tls_map_error(BR_ERR_BAD_HANDSHAKE, PM_OK, now) == PM_ERR_TLS);
-	CHECK(pm_tls_map_error(BR_ERR_RECV_FATAL_ALERT + 40, PM_OK, now) == PM_ERR_TLS);
+	CHECK(pm_tls_map_error(0, 0, PM_OK, now) == PM_OK);
+	CHECK(pm_tls_map_error(0, 0, PM_ERR_TIMEOUT, now) == PM_ERR_TIMEOUT);
+	CHECK(pm_tls_map_error(-0x004C, 0, PM_OK, now) == PM_ERR_LOST);
+	CHECK(pm_tls_map_error(-0x004C, 0, PM_ERR_TIMEOUT, now) == PM_ERR_TIMEOUT);
+	CHECK(pm_tls_map_error(MBEDTLS_ERR_SSL_CONN_EOF, 0, PM_OK, now) == PM_ERR_CLOSED);
+	CHECK(pm_tls_map_error(MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY, 0, PM_OK, now)
+		== PM_ERR_CLOSED);
+	CHECK(pm_tls_map_error(MBEDTLS_ERR_X509_CERT_VERIFY_FAILED,
+		MBEDTLS_X509_BADCERT_NOT_TRUSTED, PM_OK, now) == PM_ERR_BADCERT);
+	CHECK(pm_tls_map_error(MBEDTLS_ERR_X509_CERT_VERIFY_FAILED,
+		MBEDTLS_X509_BADCERT_CN_MISMATCH, PM_OK, now) == PM_ERR_BADCERT);
+	CHECK(pm_tls_map_error(MBEDTLS_ERR_X509_CERT_VERIFY_FAILED,
+		MBEDTLS_X509_BADCERT_EXPIRED, PM_OK, now) == PM_ERR_CERTDATE);
+	CHECK(pm_tls_map_error(MBEDTLS_ERR_X509_CERT_VERIFY_FAILED,
+		MBEDTLS_X509_BADCERT_EXPIRED | MBEDTLS_X509_BADCERT_NOT_TRUSTED,
+		PM_OK, now) == PM_ERR_BADCERT);
+	CHECK(pm_tls_map_error(MBEDTLS_ERR_X509_CERT_VERIFY_FAILED,
+		MBEDTLS_X509_BADCERT_FUTURE, PM_OK, now) == PM_ERR_CLOCK);
+	CHECK(pm_tls_map_error(MBEDTLS_ERR_X509_CERT_VERIFY_FAILED,
+		MBEDTLS_X509_BADCERT_EXPIRED, PM_OK, past) == PM_ERR_CLOCK);
+	CHECK(pm_tls_map_error(MBEDTLS_ERR_X509_CERT_VERIFY_FAILED,
+		MBEDTLS_X509_BADCERT_NOT_TRUSTED, PM_OK, past) == PM_ERR_CLOCK);
+	CHECK(pm_tls_map_error(MBEDTLS_ERR_SSL_ALLOC_FAILED, 0, PM_OK, now) == PM_ERR_NOMEM);
+	CHECK(pm_tls_map_error(MBEDTLS_ERR_MPI_ALLOC_FAILED, 0, PM_OK, now) == PM_ERR_NOMEM);
+	CHECK(pm_tls_map_error(MBEDTLS_ERR_X509_INVALID_FORMAT + MBEDTLS_ERR_ASN1_ALLOC_FAILED,
+		0, PM_OK, now) == PM_ERR_NOMEM);
+	CHECK(pm_tls_map_error(MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE, 0, PM_OK, now)
+		== PM_ERR_TLS);
+	CHECK(pm_tls_map_error(MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE, 0, PM_OK, now)
+		== PM_ERR_TLS);
 
 	CHECK(strcmp(pm_err_text(PM_ERR_CLOCK),
 		"The Palm's clock is wrong, set the date in Prefs") == 0);
@@ -177,44 +228,119 @@ static void
 test_clock_before_build(void)
 {
 	static unsigned char buf[PM_TLS_BUFSIZE];
-	pm_tls t;
+	static pm_tls t;
 	pm_rand r;
 	static const unsigned char ent[4] = { 1, 2, 3, 4 };
+	unsigned long i;
+	int clean;
 
-	/* Fails before touching the network. */
+	/* Fails before touching the network or the pool. */
 	pm_host_fake_time = PM_BUILD_TIME - 3600UL;
 	pm_rand_mix(&r, NULL, 0, ent, 4);
+	memset(buf, 0x5A, sizeof buf);
 	pm_tls_init(&t, buf, sizeof buf);
 	CHECK(pm_tls_open(&t, &r, "imap.gmail.com", 993, NULL, 1000)
 		== PM_ERR_CLOCK);
+	CHECK(!t.open && !t.live && t.sock < 0);
+	clean = 1;
+	for (i = 0; i < sizeof buf; i ++) {
+		clean &= buf[i] == 0x5A;
+	}
+	CHECK(clean);
 	pm_host_fake_time = 0;
+
+	/* A pm_rand never seeded stops it too, after the clock check. */
+	memset(&r, 0, sizeof r);
+	pm_tls_init(&t, buf, sizeof buf);
+	CHECK(pm_tls_open(&t, &r, "imap.gmail.com", 993, NULL, 1000)
+		== PM_ERR_RANDOM);
 }
 
+/* mbedTLS's calendar from pm_plat's seconds. */
+static void
+test_gmtime(void)
+{
+	static const struct { long t; int y, mo, d, h, mi, s; } cases[] = {
+		{ 0L,          70, 0, 1, 0, 0, 0 },
+		{ 951782400L, 100, 1, 29, 0, 0, 0 },     /* 2000-02-29 */
+		{ 1796083200L, 126, 11, 1, 0, 0, 0 },    /* 2026-12-01 */
+		{ 1798761599L, 126, 11, 31, 23, 59, 59 },
+		{ 2147483647L, 138, 0, 19, 3, 14, 7 }
+	};
+	struct tm tm;
+	unsigned i;
+
+	for (i = 0; i < sizeof cases / sizeof cases[0]; i ++) {
+		mbedtls_time_t tt = cases[i].t;
+
+		CHECK(mbedtls_platform_gmtime_r(&tt, &tm) == &tm);
+		CHECK(tm.tm_year == cases[i].y && tm.tm_mon == cases[i].mo
+			&& tm.tm_mday == cases[i].d && tm.tm_hour == cases[i].h
+			&& tm.tm_min == cases[i].mi && tm.tm_sec == cases[i].s);
+	}
+}
+
+/* The few formats mbedTLS asks of its snprintf. */
+static void
+test_snprintf(void)
+{
+	char b[16];
+
+	CHECK(pm_mbedtls_snprintf(b, sizeof b, "%c.%u", '2', 5u) == 3
+		&& strcmp(b, "2.5") == 0);
+	CHECK(pm_mbedtls_snprintf(b, sizeof b, "%02X%s", 0xAu, ":") == 3
+		&& strcmp(b, "0A:") == 0);
+	CHECK(pm_mbedtls_snprintf(b, sizeof b, "%s=", "CN") == 3
+		&& strcmp(b, "CN=") == 0);
+	CHECK(pm_mbedtls_snprintf(b, 4, "%s", "abcdef") == 6
+		&& strcmp(b, "abc") == 0);
+	CHECK(pm_mbedtls_snprintf(b, sizeof b, "%d", -42) == 3
+		&& strcmp(b, "-42") == 0);
+}
+
+/* The built-in roots parse with mbedTLS, in a pool of their own. */
 static void
 test_trust_anchors(void)
 {
-	const br_x509_trust_anchor *ta;
-	size_t num, i;
-	int rsa, ec;
+	static unsigned char pool[16384];
+	const pm_trust_anchor *ta;
+	const mbedtls_x509_crt *c;
+	mbedtls_x509_crt chain;
+	unsigned long num;
+	int rsa, ec, n;
 
 	ta = pm_trust_anchors(&num);
 	CHECK(num == 5);
-	rsa = ec = 0;
-	for (i = 0; i < num; i ++) {
-		CHECK(ta[i].dn.len > 0);
-		CHECK(ta[i].flags == BR_X509_TA_CA);
-		if (ta[i].pkey.key_type == BR_KEYTYPE_RSA) {
-			CHECK(ta[i].pkey.key.rsa.nlen >= 256);
+	CHECK(strcmp(ta[0].name, "GTS Root R1") == 0);
+
+	mbedtls_memory_buffer_alloc_init(pool, sizeof pool);
+	mbedtls_x509_crt_init(&chain);
+	CHECK(pm_tls_load_anchors(&chain) == PM_OK);
+	rsa = ec = n = 0;
+	for (c = &chain; c != NULL && c->raw.len > 0; c = c->next) {
+		n ++;
+		CHECK(c->MBEDTLS_PRIVATE(ca_istrue));
+		if (mbedtls_pk_get_type(&c->pk) == MBEDTLS_PK_RSA) {
+			CHECK(mbedtls_pk_get_bitlen(&c->pk) >= 2048);
 			rsa ++;
-		} else if (ta[i].pkey.key_type == BR_KEYTYPE_EC) {
-			CHECK(ta[i].pkey.key.ec.curve == BR_EC_secp384r1);
-			CHECK(ta[i].pkey.key.ec.qlen == 97);
+		} else if (mbedtls_pk_get_type(&c->pk) == MBEDTLS_PK_ECKEY) {
+			CHECK(mbedtls_pk_get_bitlen(&c->pk) == 384);
 			ec ++;
 		}
 	}
+	CHECK(n == 5);
 	/* R1, R2 and GlobalSign are RSA; R3 and R4 are P-384. */
 	CHECK(rsa == 3);
 	CHECK(ec == 2);
+	mbedtls_x509_crt_free(&chain);
+	mbedtls_memory_buffer_alloc_free();
+
+	/* Too small a pool fails cleanly as no memory. */
+	mbedtls_memory_buffer_alloc_init(pool, 3000);
+	mbedtls_x509_crt_init(&chain);
+	CHECK(pm_tls_load_anchors(&chain) == PM_ERR_NOMEM);
+	mbedtls_x509_crt_free(&chain);
+	mbedtls_memory_buffer_alloc_free();
 }
 
 static void
@@ -421,10 +547,13 @@ main(void)
 	setenv("PM_SEED_FILE", seed_file, 1);
 	test_rand_mix();
 	test_seed_round_trip();
+	test_rand_drbg();
 	test_error_map();
 	test_error_texts();
 	test_clock_before_build();
 	test_trust_anchors();
+	test_gmtime();
+	test_snprintf();
 	signal(SIGPIPE, SIG_IGN);
 	test_helper_request();
 	test_helper_reply();

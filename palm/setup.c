@@ -210,7 +210,12 @@ choice_text(int id)
 static int
 choice_count(int id)
 {
+#ifdef PM_NO_DIRECT_TLS
+	/* Pollen only on 68k: TLS on the device isn't built. */
+	return id == F_VIA ? 1 : id == F_BODY ? 4 : 3;
+#else
 	return id == F_VIA ? 2 : id == F_BODY ? 4 : 3;
+#endif
 }
 
 static UInt8 *

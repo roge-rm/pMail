@@ -123,9 +123,14 @@ account_load(UInt16 index, pm_account *a)
 	if (a->smtp_port == 0) {
 		a->smtp_port = ACCOUNT_SMTP_PORT;
 	}
+#ifdef PM_NO_DIRECT_TLS
+	/* No TLS on the device in this build: a direct account goes through Pollen. */
+	a->via = PM_VIA_HELPER;
+#else
 	if (a->via != PM_VIA_DIRECT) {
 		a->via = PM_VIA_HELPER;
 	}
+#endif
 	if (a->body_kb < 1 || a->body_kb > 28) {
 		a->body_kb = ACCOUNT_BODY_KB;
 	}

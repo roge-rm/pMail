@@ -1,8 +1,11 @@
 /*
  * tlsprobe: connect to an IMAP server over TLS, print the greeting,
- * suite, curve and handshake time, then reconnect to try session reuse.
+ * version, suite, group and handshake time, then reconnect to try
+ * session reuse with the ticket from the first connection.
  *
  * tlsprobe [host [port]] [--bufsize N] [--time SECONDS] [--via HOST:PORT]
+ *          [--tls12]
+ * --bufsize sets mbedTLS's pool, --tls12 offers TLS 1.2 only.
  * Defaults to imap.gmail.com 993. On port 443 it sends a HEAD request
  * and prints the status line instead of a greeting. --via goes through
  * a TLS helper (Pollen or tools/tls-helper.py) instead, once.
@@ -108,16 +111,15 @@ probe(const char *host, unsigned short port, int round)
 	printf("[%d] connecting to %s:%u\n", round, host, (unsigned)port);
 	err = pm_tls_open(&tls, &rnd, host, port, &sess, 20000);
 	if (err != PM_OK) {
-		printf("[%d] failed: %s (%d, BearSSL error %d)\n", round,
-			pm_err_text(err), err,
-			br_ssl_engine_last_error(&tls.cc.eng));
+		printf("[%d] failed: %s (%d, mbedTLS error -0x%04X, cert flags 0x%lX)\n",
+			round, pm_err_text(err), err, (unsigned)-tls.tls_err, tls.vflags);
 		return err;
 	}
 	printf("[%d] connect %lu ms, handshake %lu ms\n", round,
 		tls.connect_ms, tls.handshake_ms);
-	printf("[%d] suite %s, curve %s\n", round,
+	printf("[%d] %s, suite %s, group %s\n", round, pm_tls_version(&tls),
 		pm_tls_suite_name(pm_tls_suite(&tls)),
-		tls.resumed ? "(none, resumed)" : pm_tls_curve_name(pm_tls_curve(&tls)));
+		pm_tls_curve_name(pm_tls_curve(&tls)));
 	printf("[%d] session %s\n", round, tls.resumed ? "resumed" : "new");
 	if (port == 443) {
 		sprintf(line, "HEAD / HTTP/1.0\r\nHost: %.100s\r\n\r\n", host);
@@ -126,7 +128,8 @@ probe(const char *host, unsigned short port, int round)
 	}
 	r = read_line(&tls, line, sizeof line);
 	if (r < 0) {
-		printf("[%d] read failed: %s\n", round, pm_err_text((int)r));
+		printf("[%d] read failed: %s (mbedTLS error -0x%04X)\n", round,
+			pm_err_text((int)r), (unsigned)-tls.tls_err);
 		pm_tls_close(&tls);
 		return (int)r;
 	}
@@ -136,6 +139,8 @@ probe(const char *host, unsigned short port, int round)
 		pm_tls_flush(&tls);
 	}
 	pm_tls_close(&tls);
+	printf("[%d] tickets %d, saved session %lu bytes, pool peak %lu bytes\n",
+		round, tls.tickets, sess.valid ? sess.len : 0UL, tls.heap_peak);
 	return PM_OK;
 }
 
@@ -145,13 +150,14 @@ main(int argc, char **argv)
 	const char *host, *via;
 	unsigned short port;
 	unsigned long bufsize;
-	int i, npos, err;
+	int i, npos, err, tls12;
 
 	host = "imap.gmail.com";
 	port = 993;
 	bufsize = sizeof iobuf;
 	npos = 0;
 	via = NULL;
+	tls12 = 0;
 	for (i = 1; i < argc; i ++) {
 		if (strcmp(argv[i], "--bufsize") == 0 && i + 1 < argc) {
 			bufsize = strtoul(argv[++ i], NULL, 0);
@@ -160,6 +166,8 @@ main(int argc, char **argv)
 			}
 		} else if (strcmp(argv[i], "--time") == 0 && i + 1 < argc) {
 			pm_host_fake_time = strtoul(argv[++ i], NULL, 0);
+		} else if (strcmp(argv[i], "--tls12") == 0) {
+			tls12 = 1;
 		} else if (strcmp(argv[i], "--via") == 0 && i + 1 < argc) {
 			via = argv[++ i];
 		} else if (npos == 0) {
@@ -173,9 +181,9 @@ main(int argc, char **argv)
 	if (via != NULL) {
 		return probe_via(via, host, port) == PM_OK ? 0 : 1;
 	}
-	printf("sizes: client context %u, x509 context %u, buffer %lu, pm_tls %u\n",
-		(unsigned)sizeof(br_ssl_client_context),
-		(unsigned)sizeof(br_x509_minimal_context), bufsize,
+	printf("sizes: ssl context %u, ssl config %u, pool %lu, pm_tls %u\n",
+		(unsigned)sizeof(mbedtls_ssl_context),
+		(unsigned)sizeof(mbedtls_ssl_config), bufsize,
 		(unsigned)sizeof(pm_tls));
 
 	err = pm_rand_init(&rnd);
@@ -184,6 +192,7 @@ main(int argc, char **argv)
 		return 1;
 	}
 	pm_tls_init(&tls, iobuf, bufsize);
+	tls.tls12_only = tls12;
 	err = probe(host, port, 1);
 	if (err != PM_OK) {
 		return 1;

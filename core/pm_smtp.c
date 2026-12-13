@@ -2,6 +2,9 @@
 
 #include "pm_plat.h"
 #include "pm_smtp.h"
+#ifndef PM_NO_DIRECT_TLS
+#include "pm_rand.h"
+#endif
 
 /* Longest header line before folding, and quoted-printable line. */
 #define HDR_FOLD  76
@@ -852,9 +855,12 @@ make_msgid(pm_smtp *sm, const pm_smtp_msg *m, unsigned long when)
 	unsigned long n, i;
 	const char *dom;
 
+#ifndef PM_NO_DIRECT_TLS
 	if (m->rnd != NULL) {
 		pm_rand_bytes(m->rnd, r, sizeof r);
-	} else {
+	} else
+#endif
+	{
 		memset(r, 0, sizeof r);
 		pm_plat_entropy(r, sizeof r);
 		n = pm_plat_msec();

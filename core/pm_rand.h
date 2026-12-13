@@ -1,18 +1,22 @@
 /*
  * Random numbers for TLS: platform entropy mixed with a saved seed
- * through HMAC-DRBG (SHA-256). The seed is replaced after each use so
- * the same output never comes out twice, even with weak entropy.
+ * through mbedTLS's CTR-DRBG (AES-256). The seed is replaced after each
+ * use so the same output never comes out twice, even with weak entropy.
+ * CTR-DRBG keeps its state in the struct and allocates nothing.
  */
 #ifndef PM_RAND_H
 #define PM_RAND_H
 
-#include "bearssl.h"
+#include <stddef.h>
+#include "mbedtls/ctr_drbg.h"
 
 #define PM_SEED_LEN     32
 #define PM_ENTROPY_LEN  64
 
-typedef struct {
-	br_hmac_drbg_context drbg;
+typedef struct pm_rand {
+	mbedtls_ctr_drbg_context drbg;
+	unsigned char pending[32];  /* hashed seed and entropy for seeding */
+	int has_pending;
 	int ready;
 } pm_rand;
 
@@ -34,7 +38,10 @@ void pm_rand_bytes(pm_rand *r, void *out, unsigned long len);
 /* Write a new seed from the DRBG and save it. */
 int pm_rand_save_seed(pm_rand *r);
 
-/* Stir, give the engine 32 bytes, then save a new seed. */
-int pm_rand_inject(pm_rand *r, br_ssl_engine_context *eng);
+/* Before a TLS connect: stir, then save a new seed. */
+int pm_rand_refresh(pm_rand *r);
+
+/* mbedTLS's f_rng: fills out from the pm_rand p. Returns 0. */
+int pm_rand_fill(void *p, unsigned char *out, size_t len);
 
 #endif

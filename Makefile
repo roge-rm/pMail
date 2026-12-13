@@ -3,12 +3,13 @@ PALMOS  ?= $(PALMSDK)/sdk-4/include
 
 CC     = m68k-palmos-gcc
 GCCINC := $(shell $(CC) -print-file-name=include)
-BEARSSL = third_party/bearssl
+MBEDTLS = third_party/mbedtls
 BUILD_TIME := $(shell date -u -d 'today 00:00' +%s)
 
-# int is 32 bits (-mnoshort) so BearSSL and core/ build as on the host.
-# PM_TLS_RSA_ONLY: RSA chains check in about a third of the time of
-# ECDSA ones on the VZ. PALM_DEFS adds test switches:
+# int is 32 bits (-mnoshort) so core/ builds as on the host.
+# PM_NO_DIRECT_TLS: no TLS on the device, Pollen only. gcc 2.95 can't
+# build mbedTLS (it's C99), and a 68000 is far too slow for Gmail's
+# handshake anyway. PALM_DEFS adds test switches:
 # -DPM_PALM_TRACE (socket calls on screen).
 # palm/libc stands in for libc headers; prc-tools' libc.a is 16-bit int.
 CFLAGS = -O2 -mnoshort -Wall -Wno-unknown-pragmas -nostdinc -Ipalm/libc -I$(GCCINC) \
@@ -16,8 +17,7 @@ CFLAGS = -O2 -mnoshort -Wall -Wno-unknown-pragmas -nostdinc -Ipalm/libc -I$(GCCI
          -I$(PALMOS)/Core/UI -I$(PALMOS)/Core/Hardware -I$(PALMOS)/Libraries \
          -I$(PALMOS)/Libraries/PalmOSGlue -I$(PALMOS)/Dynamic -I$(PALMOS)/Extensions \
          -I$(PALMOS)/Extensions/ExpansionMgr \
-         -Icore -I$(BEARSSL)/inc -I$(BEARSSL)/src -DPM_BUILD_TIME=$(BUILD_TIME)UL \
-         -DPM_TLS_RSA_ONLY $(PALM_DEFS)
+         -Icore -DPM_BUILD_TIME=$(BUILD_TIME)UL -DPM_NO_DIRECT_TLS $(PALM_DEFS)
 
 B  = build
 PB = $(B)/palm
@@ -31,13 +31,13 @@ $(B)/art/.done: tools/make_icons.py art/*.txt
 # Palm build: each C file to assembly, tools/palmseg.py spreads the files
 # over the code sections in palm/segments.txt, then assemble and link
 # with the section script from m68k-palmos-multigen.
-PALM_C  = $(wildcard palm/*.c) $(wildcard core/*.c) \
-          $(filter-out %/sysrng.c,$(wildcard $(BEARSSL)/src/*/*.c))
+PALM_C  = $(wildcard palm/*.c) \
+          $(filter-out core/pm_tls.c core/pm_rand.c core/trust_anchors.c,$(wildcard core/*.c))
 PALM_S  = $(addprefix $(PB)/raw/,$(notdir $(PALM_C:.c=.s)))
 PALM_O  = $(addprefix $(PB)/obj/,$(notdir $(PALM_C:.c=.o)))
-PALM_H  = $(wildcard palm/*.h palm/libc/*.h core/*.h $(BEARSSL)/inc/*.h $(BEARSSL)/src/*.h)
+PALM_H  = $(wildcard palm/*.h palm/libc/*.h core/*.h)
 
-vpath %.c palm core $(sort $(dir $(wildcard $(BEARSSL)/src/*/*.c)))
+vpath %.c palm core
 
 $(PB)/raw/%.s: %.c $(PALM_H) | $(PB)/raw
 	$(CC) $(CFLAGS) -S $< -o $@
@@ -73,18 +73,21 @@ $(B) $(PB) $(PB)/raw $(PB)/obj:
 run: $(B)/pMail.prc
 	python3 tools/frond-run.py $<
 
-# Host build of core/ and BearSSL, for tests on Linux.
+# Host build of core/ and mbedTLS, for tests on Linux. PM_TLS_MEMSTATS
+# turns on mbedTLS's allocator statistics for tlsprobe's pool reading.
 HB         = $(B)/host
 HOST_CC    = gcc
-HOST_INC   = -Icore -I$(BEARSSL)/inc -I$(BEARSSL)/src
-HOST_CFLAGS = -O2 -Wall -Wextra $(HOST_INC) -DPM_BUILD_TIME=$(BUILD_TIME)UL
-BR_CFLAGS  = -O2 -Wall -Wextra -I$(BEARSSL)/inc -I$(BEARSSL)/src
+MB_DEFS    = -DMBEDTLS_CONFIG_FILE='"pm_mbedtls_config.h"' -DPM_TLS_MEMSTATS
+HOST_INC   = -Icore -I$(MBEDTLS)/include
+HOST_CFLAGS = -O2 -Wall -Wextra $(HOST_INC) $(MB_DEFS) -DPM_BUILD_TIME=$(BUILD_TIME)UL
+MB_CFLAGS  = -O2 -Wall -Icore -I$(MBEDTLS)/include -I$(MBEDTLS)/library $(MB_DEFS)
 
 CORE_SRC = $(wildcard core/*.c)
-BR_SRC   = $(wildcard $(BEARSSL)/src/*/*.c)
+MB_SRC   = $(wildcard $(MBEDTLS)/library/*.c)
 CORE_OBJ = $(patsubst %.c,$(HB)/%.o,$(CORE_SRC))
-BR_OBJ   = $(patsubst %.c,$(HB)/%.o,$(BR_SRC))
+MB_OBJ   = $(patsubst %.c,$(HB)/%.o,$(MB_SRC))
 CORE_H   = $(wildcard core/*.h)
+LIBMB    = $(HB)/libmbedtls.a
 
 host: $(HB)/tlsprobe $(HB)/imapcat host-c89
 
@@ -94,9 +97,10 @@ host-test: $(HB)/test_core $(HB)/test_imap $(HB)/test_smtp
 	$(HB)/test_smtp
 
 # core/ has to build with gcc 2.95 on the Palm, so check it as C89.
+# mbedTLS itself is C99 and isn't checked.
 host-c89:
 	$(HOST_CC) -std=c89 -pedantic -Wall -Wextra -Dinline=__inline__ \
-		-Icore -isystem $(BEARSSL)/inc -fsyntax-only $(CORE_SRC)
+		-Icore -isystem $(MBEDTLS)/include $(MB_DEFS) -fsyntax-only $(CORE_SRC)
 
 $(HB)/core/%.o: core/%.c $(CORE_H)
 	@mkdir -p $(dir $@)
@@ -106,27 +110,27 @@ $(HB)/host/%.o: host/%.c $(CORE_H)
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) -c $< -o $@
 
-$(HB)/$(BEARSSL)/%.o: $(BEARSSL)/%.c
+$(HB)/$(MBEDTLS)/%.o: $(MBEDTLS)/%.c core/pm_mbedtls_config.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(BR_CFLAGS) -c $< -o $@
+	$(HOST_CC) $(MB_CFLAGS) -c $< -o $@
 
-$(HB)/libbearssl.a: $(BR_OBJ)
+$(LIBMB): $(MB_OBJ)
 	rm -f $@
 	ar rcs $@ $^
 
-$(HB)/tlsprobe: $(HB)/host/tlsprobe.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(HB)/libbearssl.a
+$(HB)/tlsprobe: $(HB)/host/tlsprobe.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(LIBMB)
 	$(HOST_CC) -o $@ $^
 
-$(HB)/imapcat: $(HB)/host/imapcat.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(HB)/libbearssl.a
+$(HB)/imapcat: $(HB)/host/imapcat.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(LIBMB)
 	$(HOST_CC) -o $@ $^
 
-$(HB)/test_imap: $(HB)/host/test_imap.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(HB)/libbearssl.a
+$(HB)/test_imap: $(HB)/host/test_imap.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(LIBMB)
 	$(HOST_CC) -o $@ $^
 
-$(HB)/test_smtp: $(HB)/host/test_smtp.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(HB)/libbearssl.a
+$(HB)/test_smtp: $(HB)/host/test_smtp.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(LIBMB)
 	$(HOST_CC) -o $@ $^
 
-$(HB)/test_core: $(HB)/host/test_core.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(HB)/libbearssl.a
+$(HB)/test_core: $(HB)/host/test_core.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(LIBMB)
 	$(HOST_CC) -o $@ $^
 
 clean:
