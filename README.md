@@ -8,7 +8,7 @@ Version 0.9 is a beta. It has been tested in the Frond emulator against fake mai
 
 - A Palm with Palm OS 4.1 or later. pMail is laid out for the Dana's wide screen; other Palms aren't supported yet.
 - A Gmail account with 2-Step Verification on, and an app password for pMail, made at myaccount.google.com/apppasswords. Your normal Gmail password won't work.
-- A way online, and something to do the TLS for it. The Dana is too slow to set up a TLS connection before Gmail gives up, so pMail hands that to Pollen, an IR to Wi-Fi bridge: the Dana dials Pollen over IR as a modem, and Pollen opens the TLS connection to Gmail. Turn on TLS offload in Pollen's settings first. The IR leg between the Palm and Pollen isn't encrypted, so your app password passes through Pollen in the clear. On 68k Palms like the Dana, Pollen is the only way; TLS on the Palm itself is planned for faster Palm OS 5 devices.
+- A way online, and something to do the TLS for it. The Dana is too slow to set up a TLS connection before Gmail gives up, so pMail hands that to Pollen, an IR to Wi-Fi bridge: the Dana dials Pollen over IR as a modem, and Pollen opens the TLS connection to Gmail. Turn on TLS offload in Pollen's settings first, and pair the Palm with Pollen (Settings > Pair a device) so the IR leg is encrypted too. Without a pairing the IR leg isn't encrypted, so your app password passes through Pollen in the clear. On 68k Palms like the Dana, Pollen is the only way; TLS on the Palm itself is planned for faster Palm OS 5 devices.
 
 ## Installing
 
@@ -16,7 +16,7 @@ Install pMail.prc from the release with HotSync, or beam it from another Palm. S
 
 ## Using it
 
-The first time you open pMail it walks you through adding an account: the app password note, your address, the app password and the Pollen note. It tries to log in and says what went wrong if it can't. Everything is done with the keyboard.
+The first time you open pMail it walks you through adding an account: the app password note, your address, the app password, then Pollen's pairing identity and key and the forward secrecy setting. It tries to log in and says what went wrong if it can't. Everything is done with the keyboard.
 
 On the list:
 - Up and Down move, Fn with Up or Down moves a page, Enter opens a message.
@@ -48,9 +48,9 @@ Attachments stay on the server; pMail shows their names and sizes.
 
 ## TLS helper
 
-The Dana is too slow to finish a TLS handshake before Gmail gives up, so pMail hands TLS to a helper: Pollen, the IR bridge, at 192.168.250.1:4443 on its PPP link. pMail opens plain TCP to it and sends `TLS1 host port`, the helper connects to the server over TLS, checks the certificate and answers `OK`, then passes bytes both ways. The leg between the Palm and the helper isn't encrypted, so the password passes through the helper in the clear.
+The Dana is too slow to finish a TLS handshake before Gmail gives up, so pMail hands TLS to a helper: Pollen, the IR bridge, at 192.168.250.1:4443 on its PPP link. pMail opens plain TCP to it and sends `TLS1 host port`, the helper connects to the server over TLS, checks the certificate and answers `OK`, then passes bytes both ways. Without a pairing the leg between the Palm and the helper isn't encrypted, so the password passes through the helper in the clear. With one, pMail connects to port 4444 instead and runs TLS 1.3 with the pre-shared key from the pairing (ChaCha20-Poly1305 only), then the same `TLS1` protocol inside it. Forward secrecy is set per account: Off, Every connection, Daily or Weekly. A full handshake with X25519 is done that often, and the connections between resume from one-use session tickets.
 
-`tools/tls-helper.py` is a stand-in for Pollen's side, for testing on Linux. It needs only Python 3.
+`tools/tls-helper.py` is a stand-in for Pollen's side, for testing on Linux. It needs only Python 3. `--pair ID:KEY` adds the paired listener on 4444. `host/pskserver` is another stand-in, built from mbedTLS with Pollen's own settings.
 
 - `tools/tls-helper.py` listens on 127.0.0.1:4443. `--listen ADDR` and `--port N` change that, `--port 0` picks a free port and prints it.
 - `--refuse CODE` answers every request with that error (OFF, BUSY, CERT, NOWIFI, etc.) and `--reset` resets each connection right after OK, to try pMail's messages.
