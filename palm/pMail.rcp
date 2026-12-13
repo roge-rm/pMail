@@ -2,10 +2,111 @@
 
 VERSION ID 1 "0.9.1"
 
-FORM ID MainForm AT (0 0 160 160)
+// The message list, view and labels (mailview.c draws the rows and the
+// notes on the title row, and shows the buttons for the screen it's on).
+FORM ID MainForm AT (0 0 560 160) NOFRAME
 USABLE
+MENUID MainMenu
 BEGIN
   TITLE "pMail"
+  BUTTON "Get Mail" ID BtnGetMail AT (1 145 45 12) NONUSABLE
+  BUTTON "New" ID BtnNew AT (51 145 40 12) NONUSABLE
+  BUTTON "Labels" ID BtnLabels AT (96 145 40 12) NONUSABLE
+  BUTTON "Done" ID BtnDone AT (1 145 40 12) NONUSABLE
+  BUTTON "Reply" ID BtnReply AT (46 145 40 12) NONUSABLE
+  BUTTON "\001" ID BtnPrev AT (91 145 15 12) NONUSABLE FONT 5
+  BUTTON "\002" ID BtnNext AT (110 145 15 12) NONUSABLE FONT 5
+  BUTTON "Open" ID BtnLblOpen AT (1 145 40 12) NONUSABLE
+  BUTTON "Cancel" ID BtnLblCancel AT (46 145 40 12) NONUSABLE
+  REPEATBUTTON "\001" ID BtnScrUp AT (546 144 13 8) NONUSABLE NOFRAME FONT 5
+  REPEATBUTTON "\002" ID BtnScrDown AT (546 152 13 8) NONUSABLE NOFRAME FONT 5
+END
+
+MENU ID MainMenu
+BEGIN
+  PULLDOWN "Message"
+  BEGIN
+    MENUITEM "New" ID MnNew "C"
+    MENUITEM "Reply" ID MnReply "R"
+    MENUITEM "Reply to all" ID MnReplyAll "A"
+    MENUITEM "Forward" ID MnForward "F"
+    MENUITEM SEPARATOR
+    MENUITEM "Archive" ID MnArchive "E"
+    MENUITEM "Delete" ID MnDelete "D"
+    MENUITEM "Mark read" ID MnRead "I"
+    MENUITEM "Mark unread" ID MnUnread "U"
+  END
+  PULLDOWN "Mail"
+  BEGIN
+    MENUITEM "Get mail" ID MnGetMail "N"
+    MENUITEM "Labels" ID MnLabels "L"
+    MENUITEM SEPARATOR
+    MENUITEM "Next account" ID MnNextAcct
+    MENUITEM "Previous account" ID MnPrevAcct
+  END
+  PULLDOWN "Options"
+  BEGIN
+    MENUITEM "Settings" ID MnSettings
+    MENUITEM "Keys" ID MnKeys "K"
+    MENUITEM "About pMail" ID MnAbout
+  END
+END
+
+ALERT ID AboutAlert
+INFORMATION
+BEGIN
+  TITLE "About pMail"
+  MESSAGE "pMail ^1\nMail for the AlphaSmart Dana."
+  BUTTONS "OK"
+END
+
+// ? on the list or view, and Options > Keys.
+FORM ID KeysForm AT (20 8 520 144) MODAL SAVEBEHIND DEFAULTBTNID BtnKeysOk
+USABLE
+BEGIN
+  TITLE "Keys"
+  LABEL "J or N" AUTOID AT (6 16) FONT 1
+  LABEL "older" AUTOID AT (56 16)
+  LABEL "K or P" AUTOID AT (6 27) FONT 1
+  LABEL "newer" AUTOID AT (56 27)
+  LABEL "O, Enter" AUTOID AT (6 38) FONT 1
+  LABEL "open" AUTOID AT (56 38)
+  LABEL "U, Esc" AUTOID AT (6 49) FONT 1
+  LABEL "back to the list" AUTOID AT (56 49)
+  LABEL "Space" AUTOID AT (6 60) FONT 1
+  LABEL "page, then the rest" AUTOID AT (56 60)
+  LABEL "Tab" AUTOID AT (6 71) FONT 1
+  LABEL "next account" AUTOID AT (56 71)
+  LABEL "C" AUTOID AT (196 16) FONT 1
+  LABEL "compose" AUTOID AT (216 16)
+  LABEL "R" AUTOID AT (196 27) FONT 1
+  LABEL "reply" AUTOID AT (216 27)
+  LABEL "A" AUTOID AT (196 38) FONT 1
+  LABEL "reply to all" AUTOID AT (216 38)
+  LABEL "F" AUTOID AT (196 49) FONT 1
+  LABEL "forward" AUTOID AT (216 49)
+  LABEL "E" AUTOID AT (196 60) FONT 1
+  LABEL "archive" AUTOID AT (216 60)
+  LABEL "#" AUTOID AT (196 71) FONT 1
+  LABEL "delete" AUTOID AT (216 71)
+  LABEL "Shift-N" AUTOID AT (340 16) FONT 1
+  LABEL "get mail" AUTOID AT (390 16)
+  LABEL "Shift-I" AUTOID AT (340 27) FONT 1
+  LABEL "mark read" AUTOID AT (390 27)
+  LABEL "Shift-U" AUTOID AT (340 38) FONT 1
+  LABEL "mark unread" AUTOID AT (390 38)
+  LABEL "G then I" AUTOID AT (340 49) FONT 1
+  LABEL "Inbox" AUTOID AT (390 49)
+  LABEL "G then L" AUTOID AT (340 60) FONT 1
+  LABEL "labels" AUTOID AT (390 60)
+  LABEL "G then T" AUTOID AT (340 71) FONT 1
+  LABEL "Sent" AUTOID AT (390 71)
+  LABEL "G then A" AUTOID AT (340 82) FONT 1
+  LABEL "All Mail" AUTOID AT (390 82)
+  LABEL "G then D" AUTOID AT (340 93) FONT 1
+  LABEL "newest draft" AUTOID AT (390 93)
+  LABEL "In compose Ctrl-Enter sends and Ctrl-S saves the draft." AUTOID AT (6 108)
+  BUTTON "OK" ID BtnKeysOk AT (6 128 40 12)
 END
 
 FORM ID ComposeForm AT (0 0 560 160) NOFRAME
@@ -90,13 +191,6 @@ BEGIN
   FIELD ID FldHelpPort AT (364 42 40 12) USABLE EDITABLE SINGLELINE UNDERLINED MAXCHARS 5 NUMERIC
   BUTTON "Done" ID BtnSrvDone AT (1 145 40 12)
   GRAFFITISTATEINDICATOR AT (548 147)
-END
-
-FORM ID TestForm AT (130 50 300 56) MODAL SAVEBEHIND
-USABLE
-BEGIN
-  TITLE "Logging in"
-  BUTTON "Cancel" ID BtnTestStop AT (6 40 40 12)
 END
 
 FORM ID FailForm AT (80 40 400 80) MODAL SAVEBEHIND DEFAULTBTNID BtnFailOk

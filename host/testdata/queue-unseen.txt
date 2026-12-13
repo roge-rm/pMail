@@ -1,0 +1,14 @@
+# Marking read and unread: 105 marked unread goes as -FLAGS, 100 read as +FLAGS,
+# 101 read then unread sends only the unread.
+S: * OK [CAPABILITY IMAP4rev1 UIDPLUS MOVE LIST-EXTENDED SPECIAL-USE] ready
+C: a1 SELECT "INBOX"
+S: * 5 EXISTS
+S: * OK [UIDVALIDITY 7] UIDs valid.
+S: * OK [UIDNEXT 106] Predicted next UID.
+S: a1 OK [READ-WRITE] INBOX selected.
+C: a2 UID STORE 105 -FLAGS.SILENT (\Seen)
+S: a2 OK Success
+C: a3 UID STORE 100 +FLAGS.SILENT (\Seen)
+S: a3 OK Success
+C: a4 UID STORE 101 -FLAGS.SILENT (\Seen)
+S: a4 OK Success

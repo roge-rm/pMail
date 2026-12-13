@@ -1,6 +1,7 @@
 /* Log database, lines on screen, timings, heap and stack readouts. */
 #include <PalmOS.h>
 #include "applog.h"
+#include "progress.h"
 #include "pm_plat.h"
 
 #define appCreator   'RMRF'
@@ -88,7 +89,7 @@ say(const char *s)
 	Coord x, y;
 
 	applog(s);
-	if (!say_on_screen) {
+	if (!say_on_screen || prog_shown()) {
 		return;
 	}
 	if (line_no >= 2 * MAX_LINES) {

@@ -33,6 +33,12 @@ unsigned long pm_plat_time(void);
 unsigned long pm_plat_msec(void);
 
 /*
+ * Is the network link under the connections still up, as far as the
+ * platform can tell without sending anything? 1 if it can't tell.
+ */
+int pm_plat_link_up(void);
+
+/*
  * Fill buf with whatever entropy the platform has (timers, input
  * timing, etc.). Returns how many bytes were written; they don't have
  * to be fully random, they get hashed.

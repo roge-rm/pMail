@@ -1,0 +1,675 @@
+/*
+ * Keys, the pen and the menu for the list, view and labels (mailview.c),
+ * in their own code section.
+ *
+ * The keys follow Gmail's: C compose, R reply, A reply all, F forward,
+ * E archive, # delete, J and N older, K and P newer (the selection on the
+ * list and labels, the next or previous message in the view), O or Enter
+ * opens, U or Escape goes back to the list, Space pages and at the end of
+ * a cut message loads the rest, Shift-N gets mail (lists the labels again
+ * on the label screen), Shift-I and Shift-U mark read and unread, G then
+ * I, L, D, T or A goes to the Inbox, the labels, the newest draft, Sent
+ * or All Mail, and ? shows the keys. Tab and Shift-Tab switch account.
+ * The arrows move or scroll, Fn with them a page. Settings is on the menu.
+ */
+#include <PalmOS.h>
+#include "mailview.h"
+#include "mailview_int.h"
+#include "pMailRsc.h"
+#include "applog.h"
+#include "compose.h"
+#include "plat_palm.h"
+#include "setup.h"
+#include "pm_imap.h"
+#include "pm_queue.h"
+
+/* Dana keyboard events: chr AS_VIRTUAL_KEY, keyCode an icode with modifiers. */
+#define AS_VIRTUAL_KEY    0x2000
+#define ICODE_DOWN_ARROW  0x0D
+#define ICODE_UP_ARROW    0x4B
+#define ICODE_RETURN      0x40
+#define ICODE_ESC         0x48
+#define ICODE_TAB         0x06
+#define ICODE_FUNCTION    0x2000
+
+#define G_WAIT_MS  2000UL      /* for the key after G */
+
+enum { K_NONE, K_UP, K_DOWN, K_PGUP, K_PGDN, K_SPACE, K_OLDER, K_NEWER, K_OPEN,
+	K_BACK, K_SYNC, K_READ, K_UNREAD, K_COMPOSE, K_REPLY, K_REPLYALL, K_FORWARD,
+	K_ARCHIVE, K_DELETE, K_GO, K_ACCT, K_ACCTPREV, K_HELP };
+
+static UInt32 g_at;             /* ticks when G was pressed, 0 if none is waiting */
+
+/* A capital from Shift; Caps Lock alone doesn't count where the Dana says so. */
+static Boolean
+shifted(EventPtr e)
+{
+	UInt16 m = e->data.keyDown.modifiers;
+
+	return (m & shiftKeyMask) != 0 || (m & capsLockMask) == 0;
+}
+
+static int
+map_key(EventPtr e)
+{
+	WChar c;
+	UInt16 code;
+	Boolean shift;
+
+	c = e->data.keyDown.chr;
+	code = e->data.keyDown.keyCode;
+	if (c == AS_VIRTUAL_KEY) {
+		switch (code & 0xFF) {
+		case ICODE_UP_ARROW:
+			return (code & ICODE_FUNCTION) ? K_PGUP : K_UP;
+		case ICODE_DOWN_ARROW:
+			return (code & ICODE_FUNCTION) ? K_PGDN : K_DOWN;
+		case ICODE_RETURN:
+			return K_OPEN;
+		case ICODE_ESC:
+			return K_BACK;
+		case ICODE_TAB:
+			return (e->data.keyDown.modifiers & shiftKeyMask) ? K_ACCTPREV : K_ACCT;
+		default:
+			return K_NONE;
+		}
+	}
+	shift = c >= 'A' && c <= 'Z' && shifted(e);
+	switch (c) {
+	case chrUpArrow:
+		return K_UP;
+	case chrDownArrow:
+		return K_DOWN;
+	case vchrPageUp:
+		return K_PGUP;
+	case vchrPageDown:
+		return K_PGDN;
+	case ' ':
+		return K_SPACE;
+	case chrLineFeed:
+	case chrCarriageReturn:
+	case 'o':
+	case 'O':
+		return K_OPEN;
+	case chrEscape:
+	case chrBackspace:
+	case 'u':
+		return K_BACK;
+	case 'U':
+		return shift ? K_UNREAD : K_BACK;
+	case 'i':
+		return K_NONE;
+	case 'I':
+		return shift ? K_READ : K_NONE;
+	case 'j':
+	case 'J':
+	case 'n':
+		return K_OLDER;
+	case 'N':
+		return shift ? K_SYNC : K_OLDER;
+	case 'k':
+	case 'K':
+	case 'p':
+	case 'P':
+		return K_NEWER;
+	case 'c':
+	case 'C':
+		return K_COMPOSE;
+	case 'r':
+	case 'R':
+		return K_REPLY;
+	case 'a':
+	case 'A':
+		return K_REPLYALL;
+	case 'f':
+	case 'F':
+		return K_FORWARD;
+	case 'e':
+	case 'E':
+		return K_ARCHIVE;
+	case '#':
+	case chrDelete:
+		return K_DELETE;
+	case 'g':
+	case 'G':
+		return K_GO;
+	case '?':
+		return K_HELP;
+	case chrHorizontalTabulation:
+	case vchrNextField:
+		/* The Dana's Tab is the next field character, Shift-Tab the previous one. */
+		return (e->data.keyDown.modifiers & shiftKeyMask) ? K_ACCTPREV : K_ACCT;
+	case vchrPrevField:
+		return K_ACCTPREV;
+	default:
+		return K_NONE;
+	}
+}
+
+/* Enter, Escape or Space close the keys dialog. */
+static Boolean
+help_event(EventPtr e)
+{
+	FormPtr f;
+
+	if (e->eType != keyDownEvent || (e->data.keyDown.modifiers & commandKeyMask)) {
+		return false;
+	}
+	f = FrmGetActiveForm();
+	CtlHitControl((ControlType *)FrmGetObjectPtr(f, FrmGetObjectIndex(f, BtnKeysOk)));
+	return true;
+}
+
+/* ? or Options > Keys: the list of keys. */
+static void
+keys_help(void)
+{
+	FormPtr back, d;
+
+	back = FrmGetActiveForm();
+	d = FrmInitForm(KeysForm);
+	FrmSetEventHandler(d, help_event);
+	applog("Showing keys");
+	FrmDoDialog(d);
+	FrmEraseForm(d);
+	FrmDeleteForm(d);
+	FrmSetActiveForm(back);
+}
+
+/* The G waiting for its second key is over: its mark goes from the title row. */
+static void
+g_done(void)
+{
+	g_at = 0;
+	if (status[0] == 'G' && status[1] == 0) {
+		status[0] = 0;
+		if (screen != SCR_LOG) {
+			head_refresh();
+		}
+	}
+}
+
+/* The key after G. True if it was one of G's. */
+static Boolean
+g_key(EventPtr e)
+{
+	WChar c;
+
+	c = e->data.keyDown.chr;
+	g_done();
+	if (c >= 'A' && c <= 'Z') {
+		c = (WChar)(c - 'A' + 'a');
+	}
+	switch (c) {
+	case 'i':
+		go_folder(0);
+		break;
+	case 'l':
+		labels_show();
+		break;
+	case 'd':
+		compose_draft();
+		head_refresh();
+		break;
+	case 't':
+		go_folder(PM_BOX_SENT);
+		break;
+	case 'a':
+		go_folder(PM_BOX_ALL);
+		break;
+	case chrEscape:
+		break;
+	default:
+		return e->data.keyDown.chr == AS_VIRTUAL_KEY
+			&& (e->data.keyDown.keyCode & 0xFF) == ICODE_ESC;
+	}
+	return true;
+}
+
+Int32
+mail_wait(void)
+{
+	UInt32 t, wait;
+
+	if (g_at == 0) {
+		return evtWaitForever;
+	}
+	wait = G_WAIT_MS * SysTicksPerSecond() / 1000;
+	t = TimGetTicks() - g_at;
+	return t >= wait ? 1 : (Int32)(wait - t);
+}
+
+void
+mail_tick(void)
+{
+	if (g_at != 0 && (UInt32)mail_wait() <= 1) {
+		g_done();
+	}
+}
+
+Boolean
+mail_key(EventPtr e)
+{
+	char s[48];
+	int k;
+
+	if ((pm_palm_debug_flags & PM_PALM_DEBUG_DRAW)
+		&& (e->data.keyDown.chr == 'z' || e->data.keyDown.chr == 'Z'))
+	{
+		draw_test();
+		return true;
+	}
+	if (g_at != 0 && !(e->data.keyDown.modifiers & commandKeyMask)) {
+		if (g_key(e)) {
+			return true;
+		}
+	}
+	k = map_key(e);
+	if (k != K_NONE && screen != SCR_LOG && status[0] != 0) {
+		status[0] = 0;
+		status_err = false;
+		head_due = true;
+	}
+	if (k == K_NONE) {
+		/* System keys (Home, Find and so on) go on to Palm OS. */
+		if (e->data.keyDown.modifiers & commandKeyMask) {
+			return false;
+		}
+		StrPrintF(s, "Key 0x%lx code 0x%lx mods 0x%lx",
+			(unsigned long)e->data.keyDown.chr,
+			(unsigned long)e->data.keyDown.keyCode,
+			(unsigned long)e->data.keyDown.modifiers);
+		applog(s);
+		return true;
+	}
+	if (k == K_HELP) {
+		keys_help();
+		return true;
+	}
+	if (k == K_ACCT || k == K_ACCTPREV) {
+		if (ready || screen == SCR_LOG) {
+			switch_account(k == K_ACCT ? 1 : -1);
+		}
+		return true;
+	}
+	if (!ready) {
+		return true;
+	}
+	if (k == K_GO && (screen == SCR_LIST || screen == SCR_VIEW || screen == SCR_LABELS)) {
+		g_at = TimGetTicks();
+		if (g_at == 0) {
+			g_at = 1;
+		}
+		StrCopy(status, "G");
+		status_err = false;
+		head_refresh();
+		return true;
+	}
+	switch (screen) {
+	case SCR_LIST:
+		if (k == K_UP || k == K_NEWER) {
+			list_move(sel - 1);
+		} else if (k == K_DOWN || k == K_OLDER) {
+			list_move(sel + 1);
+		} else if (k == K_PGUP) {
+			list_move(sel - (ROWS - 1));
+		} else if (k == K_PGDN || k == K_SPACE) {
+			list_move(sel + (ROWS - 1));
+		} else if (k == K_OPEN) {
+			open_msg(sel);
+		} else if (k == K_SYNC) {
+			say_on_screen = false;
+			reload();
+		} else if (k == K_COMPOSE) {
+			compose_new();
+		} else if (k == K_ARCHIVE) {
+			list_remove(PM_Q_ARCHIVE);
+		} else if (k == K_DELETE) {
+			list_remove(PM_Q_TRASH);
+		} else if (k == K_READ || k == K_UNREAD) {
+			mark_read(k == K_READ);
+		} else if (head_due) {
+			head_refresh();
+		}
+		break;
+	case SCR_LABELS:
+		if (k == K_UP || k == K_NEWER) {
+			labels_move(lsel - 1);
+		} else if (k == K_DOWN || k == K_OLDER) {
+			labels_move(lsel + 1);
+		} else if (k == K_PGUP) {
+			labels_move(lsel - (ROWS - 1));
+		} else if (k == K_PGDN || k == K_SPACE) {
+			labels_move(lsel + (ROWS - 1));
+		} else if (k == K_OPEN) {
+			labels_open();
+		} else if (k == K_SYNC) {
+			labels_refresh();
+		} else if (k == K_BACK) {
+			back_to_list();
+		} else if (head_due) {
+			head_refresh();
+		}
+		break;
+	case SCR_VIEW:
+		if (k == K_UP) {
+			view_scroll(-1);
+		} else if (k == K_DOWN) {
+			view_scroll(1);
+		} else if (k == K_PGUP) {
+			view_scroll(-(ROWS - 1));
+		} else if (k == K_PGDN) {
+			view_scroll(ROWS - 1);
+		} else if (k == K_SPACE) {
+			view_space();
+		} else if (k == K_OLDER) {
+			view_step(1);
+		} else if (k == K_NEWER) {
+			view_step(-1);
+		} else if (k == K_SYNC) {
+			say_on_screen = false;
+			reload();
+		} else if (k == K_COMPOSE) {
+			compose_new();
+		} else if (k == K_REPLY) {
+			reply(RE_REPLY);
+		} else if (k == K_REPLYALL) {
+			reply(RE_ALL);
+		} else if (k == K_FORWARD) {
+			reply(RE_FWD);
+		} else if (k == K_ARCHIVE) {
+			view_remove(PM_Q_ARCHIVE);
+		} else if (k == K_DELETE) {
+			view_remove(PM_Q_TRASH);
+		} else if (k == K_READ || k == K_UNREAD) {
+			mark_read(k == K_READ);
+		} else if (k == K_BACK) {
+			back_to_list();
+		} else if (head_due) {
+			head_refresh();
+		}
+		break;
+	default:
+		if (k == K_OPEN || k == K_SYNC) {
+			say_clear();
+			reload();
+		} else if (k == K_BACK && nhdr > 0) {
+			back_to_list();
+		}
+		break;
+	}
+	return true;
+}
+
+/* The pen is down on screen row r: true if it comes up on the same row. */
+static Boolean
+pen_up_on(int r)
+{
+	Coord x, y;
+	Boolean down;
+
+	do {
+		EvtGetPen(&x, &y, &down);
+	} while (down);
+	return y >= ROW_TOP + r * ROW_H && y < ROW_TOP + (r + 1) * ROW_H;
+}
+
+/*
+ * A tap on a row of the list or labels selects it at once and opens it
+ * when the pen comes up on the same row, as Palm lists do. Taps above and
+ * below the rows go to the form (the title's menu, the buttons).
+ */
+Boolean
+mail_pen(Coord x, Coord y)
+{
+	int r, i;
+
+	(void)x;
+	if (g_at != 0) {
+		g_done();
+	}
+	if (y < ROW_TOP || y >= ROW_TOP + ROWS * ROW_H || !ready) {
+		return false;
+	}
+	r = (y - ROW_TOP) / ROW_H;
+	if (screen == SCR_LIST) {
+		i = ltop + r;
+		if (i >= nhdr) {
+			return true;
+		}
+		status[0] = 0;
+		status_err = false;
+		if (i != sel) {
+			list_move(i);
+		}
+		if (pen_up_on(r)) {
+			open_msg(i);
+		}
+	} else if (screen == SCR_LABELS) {
+		i = lltop + r;
+		if (i >= labels_n()) {
+			return true;
+		}
+		status[0] = 0;
+		if (i != lsel) {
+			labels_move(i);
+		}
+		if (pen_up_on(r)) {
+			labels_open();
+		}
+	}
+	return screen != SCR_LOG;
+}
+
+/* A page of the list or labels: the rows and the selection move together. */
+static void
+page(int *top, int *at, int n, int by)
+{
+	int t, max;
+
+	max = n > ROWS ? n - ROWS : 0;
+	t = *top + by;
+	if (t > max) {
+		t = max;
+	}
+	if (t < 0) {
+		t = 0;
+	}
+	*at += t - *top;
+	*top = t;
+}
+
+static void
+about(void)
+{
+	MemHandle h;
+
+	h = DmGetResource('tver', 1);
+	FrmCustomAlert(AboutAlert, h != NULL ? (const char *)MemHandleLock(h) : "", "", "");
+	if (h != NULL) {
+		MemHandleUnlock(h);
+		DmReleaseResource(h);
+	}
+}
+
+Boolean
+mail_cmd(UInt16 id)
+{
+	int k, t, at;
+
+	if (g_at != 0) {
+		g_done();
+	}
+	if (screen != SCR_LOG && status[0] != 0) {
+		status[0] = 0;
+		status_err = false;
+		if (ready) {
+			head_refresh();
+		}
+	}
+	if (id == MnSettings) {
+		setup_settings();
+		return true;
+	}
+	if (id == MnAbout) {
+		about();
+		return true;
+	}
+	if (id == MnKeys) {
+		keys_help();
+		return true;
+	}
+	if (!ready) {
+		return true;
+	}
+	switch (id) {
+	case BtnGetMail:
+	case MnGetMail:
+		if (screen == SCR_LOG) {
+			say_clear();
+		} else {
+			say_on_screen = false;
+		}
+		reload();
+		break;
+	case BtnNew:
+	case MnNew:
+		compose_new();
+		break;
+	case BtnLabels:
+	case MnLabels:
+		labels_show();
+		break;
+	case BtnDone:
+	case BtnLblCancel:
+		if (screen != SCR_LOG) {
+			back_to_list();
+		}
+		break;
+	case BtnLblOpen:
+		if (screen == SCR_LABELS) {
+			labels_open();
+		}
+		break;
+	case BtnReply:
+	case MnReply:
+	case MnReplyAll:
+	case MnForward:
+		if (screen == SCR_VIEW) {
+			reply(id == MnReplyAll ? RE_ALL : id == MnForward ? RE_FWD : RE_REPLY);
+		}
+		break;
+	case BtnPrev:
+	case BtnNext:
+		if (screen == SCR_VIEW) {
+			view_step(id == BtnNext ? 1 : -1);
+		}
+		break;
+	case MnArchive:
+	case MnDelete:
+		if (screen == SCR_VIEW) {
+			view_remove(id == MnArchive ? PM_Q_ARCHIVE : PM_Q_TRASH);
+		} else if (screen == SCR_LIST) {
+			list_remove(id == MnArchive ? PM_Q_ARCHIVE : PM_Q_TRASH);
+		}
+		break;
+	case MnRead:
+	case MnUnread:
+		mark_read(id == MnRead);
+		break;
+	case MnNextAcct:
+	case MnPrevAcct:
+		switch_account(id == MnNextAcct ? 1 : -1);
+		break;
+	case BtnScrUp:
+	case BtnScrDown:
+		k = id == BtnScrUp ? -(ROWS - 1) : ROWS - 1;
+		if (screen == SCR_LIST) {
+			t = ltop;
+			at = sel;
+			page(&ltop, &sel, nhdr, k);
+			list_shown(t, at);
+		} else if (screen == SCR_LABELS) {
+			t = lltop;
+			at = lsel;
+			page(&lltop, &lsel, labels_n(), k);
+			labels_shown(t, at);
+		} else if (screen == SCR_VIEW) {
+			view_scroll(k);
+		}
+		break;
+	default:
+		return false;
+	}
+	return true;
+}
+
+/* The menu items mail_menu_open can hide, and which of them are hidden now. */
+static const UInt16 menu_ids[] = {
+	MnReply, MnReplyAll, MnForward, MnArchive, MnDelete, MnRead, MnUnread,
+	MnGetMail, MnLabels, MnNextAcct, MnPrevAcct
+};
+#define MENU_IDS  (sizeof menu_ids / sizeof menu_ids[0])
+static UInt16 menu_hidden;
+static MenuBarType *menu_for;   /* the menu bar menu_hidden is about */
+
+void
+keys_menu_reset(void)
+{
+	menu_for = NULL;
+}
+
+/*
+ * Only items whose state changes are touched, as showing or hiding one
+ * makes Palm OS send menuOpenEvent again. A new menu bar has them all shown.
+ */
+void
+mail_menu_open(void)
+{
+	MenuBarType *m;
+	Boolean msg, row, on[MENU_IDS];
+	UInt16 i, want;
+	UInt32 freeb, maxb;
+	char s[48];
+
+	if (g_at != 0) {
+		g_done();
+	}
+	m = MenuGetActiveMenu();
+	if (m == NULL) {
+		return;
+	}
+	if (m != menu_for) {
+		menu_for = m;
+		menu_hidden = 0;
+	}
+	msg = ready && screen == SCR_VIEW;
+	row = msg || (ready && screen == SCR_LIST && nhdr > 0);
+	on[0] = on[1] = on[2] = msg;
+	on[3] = row && can_archive();
+	on[4] = on[5] = on[6] = row;
+	on[7] = on[8] = ready;
+	on[9] = on[10] = ready && acct_n > 1;
+	want = 0;
+	for (i = 0; i < MENU_IDS; i ++) {
+		if (!on[i]) {
+			want |= (UInt16)(1 << i);
+		}
+	}
+	if (want == menu_hidden) {
+		return;
+	}
+	MemHeapFreeBytes(0, &freeb, &maxb);
+	StrPrintF(s, "Menu open, heap %lu free", (unsigned long)freeb);
+	applog(s);
+	for (i = 0; i < MENU_IDS; i ++) {
+		if ((want ^ menu_hidden) & (1 << i)) {
+			if (on[i]) {
+				MenuShowItem(menu_ids[i]);
+			} else {
+				MenuHideItem(menu_ids[i]);
+			}
+		}
+	}
+	menu_hidden = want;
+}

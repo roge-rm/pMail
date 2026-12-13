@@ -13,6 +13,7 @@
 #include "pm_folders.h"
 #include "pm_plat.h"
 #include "pm_imap.h"
+#include "pm_prog.h"
 #include "pm_mime.h"
 #include "pm_queue.h"
 #include "pm_reply.h"
@@ -495,6 +496,19 @@ test_quote(void)
 
 /* Sessions from transcripts, each served in pieces and whole. */
 
+static unsigned long prog_n, prog_total;
+
+/* Keeps the last count pm_prog was given. */
+static int
+prog_keep(int what, unsigned long n, unsigned long total)
+{
+	if (what == PM_PROG_COUNT) {
+		prog_n = n;
+		prog_total = total;
+	}
+	return 0;
+}
+
 static void
 test_gmail_list(int chunk)
 {
@@ -512,7 +526,11 @@ test_gmail_list(int chunk)
 	CHECK(im.caps & PM_CAP_UIDPLUS);
 	CHECK(pm_imap_select(&im, "INBOX") == PM_OK);
 	CHECK(im.exists == 57 && im.uidvalidity == 3 && im.uidnext == 4130);
+	prog_n = prog_total = 0;
+	pm_prog_fn = prog_keep;
 	CHECK(pm_imap_headers(&im, 0, h, 3, &n) == PM_OK);
+	pm_prog_fn = NULL;
+	CHECK(prog_n == 3 && prog_total == 3);
 	CHECK(n == 3);
 	if (n == 3) {
 		CHECK(h[0].uid == 4129 && h[0].seq == 57 && h[0].size == 812);
@@ -1536,6 +1554,62 @@ test_queue(int chunk)
 	pm_cache_close(&c);
 }
 
+/* Mark read and unread: the last of the two counts, in the cache and on the server. */
+static void
+test_queue_unseen(int chunk)
+{
+	pm_queue q;
+	pm_cache c;
+	pm_imap im;
+	pm_imap_hdr g;
+	int sent, i;
+
+	store_wipe();
+	queue_cache(&c);
+	CHECK(pm_cache_hdr_flags(&c, 105, PM_IMAP_SEEN) == PM_OK);
+	CHECK(pm_queue_open(&q, "q4") == PM_OK && q.n == 0);
+	CHECK(pm_queue_add(&q, PM_Q_SEEN, "INBOX", 7, 105) == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_UNSEEN, "INBOX", 7, 105) == PM_OK);
+	CHECK(q.n == 1 && q.e[0].op == PM_Q_UNSEEN);
+	CHECK(pm_queue_add(&q, PM_Q_UNSEEN, "INBOX", 7, 100) == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_SEEN, "INBOX", 7, 100) == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_SEEN, "INBOX", 7, 101) == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_UNSEEN, "INBOX", 7, 101) == PM_OK);
+	CHECK(pm_queue_add(&q, PM_Q_UNSEEN, "INBOX", 7, 101) == PM_OK);   /* kept once */
+	CHECK(pm_queue_add(&q, 5, "INBOX", 7, 1) == PM_ERR_PARAM);
+	CHECK(q.n == 3 && q.e[1].op == PM_Q_SEEN && q.e[2].op == PM_Q_UNSEEN);
+	CHECK(pm_queue_open(&q, "q4") == PM_OK && q.n == 3 && q.e[0].op == PM_Q_UNSEEN);
+	/* A failed save leaves the queue as it was, the replaced entry included. */
+	{
+		pm_queue bad;
+
+		bad = q;
+		strcpy(bad.store, "bad/q4");
+		CHECK(pm_queue_add(&bad, PM_Q_UNSEEN, "INBOX", 7, 100) == PM_ERR_STORE);
+		CHECK(bad.n == 3 && memcmp(bad.e, q.e, sizeof q.e[0] * 3) == 0);
+		CHECK(pm_queue_add(&bad, PM_Q_SEEN, "INBOX", 7, 101) == PM_ERR_STORE);
+		CHECK(bad.n == 3 && memcmp(bad.e, q.e, sizeof q.e[0] * 3) == 0);
+	}
+
+	/* In the cache: 105 unread again, 100 read, 101 still unread. */
+	CHECK(pm_queue_apply(&q, &c, "INBOX") == PM_OK);
+	i = pm_cache_hdr_find(&c, 105);
+	CHECK(i >= 0 && pm_cache_hdr(&c, i, &g) == PM_OK && g.flags == 0);
+	i = pm_cache_hdr_find(&c, 100);
+	CHECK(i >= 0 && pm_cache_hdr(&c, i, &g) == PM_OK && g.flags == PM_IMAP_SEEN);
+	i = pm_cache_hdr_find(&c, 101);
+	CHECK(i >= 0 && pm_cache_hdr(&c, i, &g) == PM_OK && g.flags == 0);
+
+	if (fake_load(&fk, "queue-unseen.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_select(&im, "INBOX") == PM_OK);
+		CHECK(pm_queue_send(&q, &im, &c, "INBOX", 0, &sent) == PM_OK);
+		CHECK(sent == 3 && q.n == 0);
+		check_done(&fk, __LINE__);
+	}
+	pm_cache_close(&c);
+}
 
 /* The queue on a server with no archive or Trash, and a pMQ1 queue's ops as before. */
 static void
@@ -2066,6 +2140,9 @@ test_queue_folders(int chunk)
 
 /* Session reuse */
 
+extern unsigned long pm_host_fake_time;
+extern int pm_host_link_down;
+
 static const char *sess_next[3];   /* transcripts the next opens serve, in turn */
 static int sess_chunk, sess_opens;
 
@@ -2155,6 +2232,36 @@ test_sess(int chunk)
 	CHECK(pm_sess_run(&s, op_flags, &n, 1) == PM_OK);
 	CHECK(n == 3 && s.noops == 1 && s.reopens == 1 && s.retries == 0);
 	CHECK(s.why == PM_SESS_IDLE && s.fresh && !s.in_open && sess_closes == 1);
+	check_done(&fk, __LINE__);
+
+	/* Asleep since last used: closed with no NOOP, a new session does the fetch. */
+	pm_host_fake_time = 1000000UL;
+	sess_start(&s, &im, chunk, "sess-slept.txt", "sess-open.txt");
+	CHECK(pm_sess_run(&s, op_seen, NULL, 1) == PM_OK && s.last_sec == 1000000UL);
+	check_done(&fk, __LINE__);
+	pm_host_fake_time += 3600UL;
+	n = 0;
+	CHECK(pm_sess_run(&s, op_flags, &n, 1) == PM_OK);
+	CHECK(n == 3 && s.noops == 0 && s.reopens == 1 && s.retries == 0);
+	CHECK(s.why == PM_SESS_SLEPT && s.fresh && sess_closes == 1 && sess_opens == 2);
+	check_done(&fk, __LINE__);
+	/* A few seconds of drift, or the clock set back: no sleep, no I/O. */
+	pm_host_fake_time += PM_SESS_SLEPT_S;
+	CHECK(pm_sess_ready(&s) == PM_OK && s.why == PM_SESS_NEW && sess_opens == 2);
+	pm_host_fake_time -= 7200UL;
+	CHECK(pm_sess_ready(&s) == PM_OK && s.why == PM_SESS_NEW && sess_opens == 2);
+	pm_host_fake_time = 0;
+
+	/* The link went down while idle: closed with no NOOP, a new session does the fetch. */
+	sess_start(&s, &im, chunk, "sess-slept.txt", "sess-open.txt");
+	CHECK(pm_sess_run(&s, op_seen, NULL, 1) == PM_OK);
+	check_done(&fk, __LINE__);
+	pm_host_link_down = 1;
+	n = 0;
+	CHECK(pm_sess_run(&s, op_flags, &n, 1) == PM_OK);
+	pm_host_link_down = 0;
+	CHECK(n == 3 && s.noops == 0 && s.reopens == 1 && s.retries == 0);
+	CHECK(s.why == PM_SESS_LINK && s.fresh && sess_closes == 1 && sess_opens == 2);
 	check_done(&fk, __LINE__);
 
 	/* Idle past the server's limit: BYE to the NOOP. */
@@ -2336,6 +2443,7 @@ main(void)
 		test_move(chunk);
 		test_move_other(chunk);
 		test_queue(chunk);
+		test_queue_unseen(chunk);
 		test_queue_other(chunk);
 		test_queue_folders(chunk);
 		test_sess(chunk);

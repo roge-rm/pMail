@@ -99,7 +99,8 @@ int pm_aead_open(const unsigned char key[32], const unsigned char nonce[12],
 /*
  * X25519 (RFC 7748), constant time. Fills out with scalar * point.
  * Returns PM_OK, or PM_ERR_TLS if the result is all zero (a point of
- * small order), which TLS must refuse.
+ * small order), which TLS must refuse. PM_ERR_CANCEL (out all zero) if
+ * pm_prog asked to stop.
  */
 int pm_x25519(unsigned char out[32], const unsigned char scalar[32],
 	const unsigned char point[32]);

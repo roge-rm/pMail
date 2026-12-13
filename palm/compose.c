@@ -8,6 +8,7 @@
 #include "pMailRsc.h"
 #include "compose.h"
 #include "mailview.h"
+#include "progress.h"
 #include "account.h"
 #include "applog.h"
 #include "plat_palm.h"
@@ -466,7 +467,7 @@ draw_head(void)
 			mail_acct()->address);
 		WinDrawTruncChars(l, (Int16)StrLen(l), 2, 0, 300);
 		FntSetFont(stdFont);
-		right = note[0] != 0 ? note : "Tab: next field, Ctrl-S: send, Esc: cancel";
+		right = note[0] != 0 ? note : "Tab: next field, Ctrl-Enter: send, Ctrl-S: save, Esc: close";
 		len = (Int16)StrLen(right);
 		tw = FntCharsWidth(right, len);
 		if (tw > SCR_W - 310) {
@@ -561,28 +562,17 @@ typedef struct {
 static int
 send_progress(void *ctx, unsigned long bytes)
 {
-	char s[64];
 	SysEventType e;
 
 	(void)ctx;
-	StrPrintF(s, "Sending: %lu bytes, Esc stops", bytes);
-	set_note(s, false);
 	pm_palm_stir((UInt32)bytes);
 	/* Keys typed during a send are dropped, so an Esc behind them is still seen. */
-	while (!EvtKeyQueueEmpty() && EvtDequeueKeyEvent(&e, 0) == errNone) {
-		if (is_escape(e.data.keyDown.chr, e.data.keyDown.keyCode)) {
-			return 1;
-		}
+	while (!EvtKeyQueueEmpty() && EvtDequeueKeyEvent(&e, 1) == errNone
+		&& !is_escape(e.data.keyDown.chr, e.data.keyDown.keyCode))
+	{
+		EvtDequeueKeyEvent(&e, 0);
 	}
-	return 0;
-}
-
-/* Lines like "Looking up ..." from the connection code. */
-static void
-send_status(const char *msg)
-{
-	applog(msg);
-	set_note(msg, false);
+	return prog_alive() ? 1 : 0;
 }
 
 /* The Palm's zone: minutes east of UTC, daylight saving included. */
@@ -694,8 +684,8 @@ do_send(FormPtr f)
 	busy = true;
 	reached = false;
 	old_status = pm_palm_status;
-	pm_palm_status = send_status;
-	set_note("Connecting", false);
+	pm_palm_status = applog;
+	prog_begin("Sending");
 	t0 = pm_plat_msec();
 	err = mail_send_prepare(&tls, &rnd);
 	if (err == PM_OK) {
@@ -729,7 +719,7 @@ do_send(FormPtr f)
 		pm_smtp_init(&st->sm, &io);
 		st->sm.progress = send_progress;
 		reached = true;
-		set_note("Logging in", false);
+		prog_stage("Logging in");
 		err = pm_smtp_greeting(&st->sm);
 		if (err == PM_OK) {
 			err = pm_smtp_login(&st->sm, a->address, a->password);
@@ -745,7 +735,7 @@ do_send(FormPtr f)
 			m.tz = zone_minutes();
 			m.in_reply_to = irt[0] != 0 ? irt : NULL;
 			m.references = refs[0] != 0 ? refs : NULL;
-			set_note("Sending", false);
+			prog_stage("Sending the message");
 			err = pm_smtp_send(&st->sm, &m);
 		}
 		if (err == PM_OK) {
@@ -763,6 +753,9 @@ do_send(FormPtr f)
 		applog(s);
 	} else {
 		error_text(err, &st->sm, reached);
+		if (err != PM_ERR_CANCEL) {
+			prog_fail(errtext);
+		}
 		StrPrintF(s, "Compose: %s (%ld)", pm_err_text(err), (long)err);
 		applog(s);
 		if (reached && st->sm.text[0] != 0) {
@@ -779,6 +772,7 @@ do_send(FormPtr f)
 	mail_psk_free(&ps);
 	MemSet(st, sizeof *st, 0);   /* the password was in the AUTH line */
 	MemPtrFree(st);
+	prog_end();
 	pm_palm_status = old_status;
 	busy = false;
 
@@ -901,11 +895,18 @@ form_key(FormPtr f, EventPtr e)
 		k = F_TO;
 		focus_to(f, k);
 	}
-	/* Send: Ctrl-S or Ctrl-Enter. */
-	if ((mods & (commandKeyMask | controlKeyMask))
-		&& (c == 's' || c == 'S' || c == 0x13 || is_enter(c, code)))
-	{
+	/* Ctrl-Enter sends, Ctrl-S saves the draft and goes on. */
+	if ((mods & (commandKeyMask | controlKeyMask)) && is_enter(c, code)) {
 		do_send(f);
+		return true;
+	}
+	if ((mods & (commandKeyMask | controlKeyMask)) && (c == 's' || c == 'S' || c == 0x13)) {
+		if (save_fields(f) != errNone) {
+			set_note("Storage full, the draft can't be saved. Send it or make room", true);
+		} else {
+			applog("Compose: draft saved");
+			set_note("Draft saved", false);
+		}
 		return true;
 	}
 	if (is_escape(c, code)) {
@@ -981,6 +982,9 @@ form_key(FormPtr f, EventPtr e)
 	}
 	if (mods & controlKeyMask) {
 		return true;
+	}
+	if (note[0] != 0 && !note_err) {
+		set_note("", false);   /* "Draft saved" goes once there's more */
 	}
 	/* Typing, Backspace, the arrows as characters: the field's own. */
 	FldHandleEvent((FieldPtr)FrmGetObjectPtr(f, FrmGetFocus(f)), e);

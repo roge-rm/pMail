@@ -4,6 +4,7 @@
 
 #include "pm_tls.h"
 #include "pm_plat.h"
+#include "pm_prog.h"
 #include "trust_anchors.h"
 #include "mbedtls/memory_buffer_alloc.h"
 #include "mbedtls/platform_util.h"
@@ -676,6 +677,10 @@ attempt(pm_tls *t, pm_rand *r, const char *host, unsigned short port)
 	t->sock = sock;
 	t->open = 1;
 	t->connect_ms = pm_plat_msec() - t0;
+	if (pm_prog(PM_PROG_SECURE, 2, 0)) {
+		t->net_err = PM_ERR_CANCEL;
+		return PM_TLS_EIO;
+	}
 
 	t0 = pm_plat_msec();
 	ret = mbedtls_ssl_handshake(&t->ssl);
@@ -707,7 +712,7 @@ pm_tls_open(pm_tls *t, pm_rand *r, const char *host,
 	}
 
 	ret = attempt(t, r, host, port);
-	if (ret != 0 && t->offered) {
+	if (ret != 0 && t->offered && t->net_err != PM_ERR_CANCEL) {
 		/*
 		 * A handshake that failed with a saved session drops it. Unless
 		 * the network or the certificate was the problem, try once more

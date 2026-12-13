@@ -3,7 +3,9 @@
  * when it has gone.
  *
  * Before a session idle for idle_ms is used it gets a NOOP; if that
- * fails the session is closed and opened again. An action that loses
+ * fails the session is closed and opened again. One left open while
+ * the device slept, or whose link has gone down, is closed and opened
+ * again without a NOOP. An action that loses
  * the connection on a session that was already open (not one just
  * opened for it) is run once more on a new session, if it's safe to
  * repeat: fetches, SELECT, LIST and the queue's moves.
@@ -29,6 +31,11 @@
 #define PM_SESS_NEW      0   /* there was none, or it was still fine */
 #define PM_SESS_IDLE     1   /* the NOOP after an idle spell failed */
 #define PM_SESS_DROPPED  2   /* the connection went mid-action */
+#define PM_SESS_SLEPT    3   /* the device slept since it was used */
+#define PM_SESS_LINK     4   /* the link under it went down (pm_plat_link_up) */
+
+/* Wall clock seconds ahead of pm_plat_msec that count as a sleep. */
+#define PM_SESS_SLEPT_S  10UL
 
 typedef struct pm_sess pm_sess;
 struct pm_sess {
@@ -38,6 +45,7 @@ struct pm_sess {
 	int in_open;               /* the last error came from open */
 	int why;                   /* PM_SESS_* of the last reopen */
 	unsigned long last;        /* pm_plat_msec when last used */
+	unsigned long last_sec;    /* pm_plat_time then */
 	unsigned long idle_ms;
 	int (*open)(pm_sess *s);
 	void (*close)(pm_sess *s, int logout);
@@ -55,9 +63,11 @@ int pm_sess_dropped(int err);
 void pm_sess_close(pm_sess *s, int logout);
 
 /*
- * A session ready to use: opened if there's none, checked with NOOP if
- * it has been idle, opened again if that fails. PM_OK, or open's error
- * (in_open set).
+ * A session ready to use: opened if there's none, opened again if the
+ * device slept or the link went down, checked with NOOP if it has been idle and opened again
+ * if that fails. PM_OK, or open's error
+ * (in_open set). A NOOP stopped by the user closes the session and
+ * returns PM_ERR_CANCEL without opening another.
  */
 int pm_sess_ready(pm_sess *s);
 

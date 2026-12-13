@@ -1,7 +1,7 @@
 /*
  * pMail. With an account in the "pMail Accounts" database it opens the
  * message list (mailview.c); with none it runs the first-run walk-through
- * (setup.c), which settings (S on the list) also uses.
+ * (setup.c), which settings (on the menu) also uses.
  */
 #include <PalmOS.h>
 #include "pMailRsc.h"
@@ -25,12 +25,14 @@ FormFillScreen(FormPtr frm)
 	WinSetWindowBounds(FrmGetWindowHandle(frm), &r);
 }
 
+/* mailview.c draws the form itself, with the title and buttons for its screen. */
 static void
 FormDraw(FormPtr frm)
 {
-	FrmDrawForm(frm);
 	if (mail_active()) {
 		mail_draw();
+	} else {
+		FrmDrawForm(frm);
 	}
 }
 
@@ -58,6 +60,22 @@ MainFormHandleEvent(EventPtr e)
 			return mail_pen(e->screenX, e->screenY);
 		}
 		return false;
+	case ctlSelectEvent:
+		return mail_active() && mail_cmd(e->data.ctlSelect.controlID);
+	case ctlRepeatEvent:
+		/* False so the scroll arrow keeps repeating. */
+		if (mail_active()) {
+			mail_cmd(e->data.ctlRepeat.controlID);
+		}
+		return false;
+	case menuEvent:
+		MenuEraseStatus(0);
+		return mail_active() && mail_cmd(e->data.menu.itemID);
+	case menuOpenEvent:
+		if (mail_active()) {
+			mail_menu_open();
+		}
+		return true;
 	default:
 		return false;
 	}
@@ -94,8 +112,11 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 	FrmGotoForm(MainForm);
 	do {
 		/* Start once the form is up, then wait for keys. */
-		EvtGetEvent(&e, started ? evtWaitForever : 10);
+		EvtGetEvent(&e, started ? mail_wait() : 10);
 		pm_palm_stir((UInt32)e.eType);
+		if (e.eType == nilEvent && started) {
+			mail_tick();
+		}
 		if (e.eType == nilEvent && !started && FrmGetActiveForm() != NULL) {
 			started = true;
 			if (!mail_start(0)) {
@@ -105,6 +126,13 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 		}
 		if (SysHandleEvent(&e))
 			continue;
+		/* The menu as it applies now (menuOpenEvent only comes for a new menu bar). */
+		if (e.eType == keyDownEvent && e.data.keyDown.chr == vchrMenu
+			&& (e.data.keyDown.modifiers & commandKeyMask) && mail_active()
+			&& FrmGetActiveForm() != NULL && FrmGetActiveFormID() == MainForm)
+		{
+			mail_menu_open();
+		}
 		if (MenuHandleEvent(0, &e, &err))
 			continue;
 		if (AppHandleEvent(&e))

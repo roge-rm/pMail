@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "pm_crypto.h"
+#include "pm_prog.h"
 
 #define NL  20
 
@@ -286,7 +287,7 @@ pm_x25519(unsigned char out[32], const unsigned char scalar[32],
 	fe x1, x2, z2, x3, z3, a, aa, b, bb, e, cc, d, da, cb;
 	unsigned int swap, bit;
 	unsigned char acc;
-	int t, i;
+	int t, i, stop;
 
 	memcpy(k, scalar, 32);
 	k[0] &= 248;
@@ -300,7 +301,13 @@ pm_x25519(unsigned char out[32], const unsigned char scalar[32],
 	memset(z3, 0, sizeof z3);
 	z3[0] = 1;
 	swap = 0;
+	stop = 0;
 	for (t = 254; t >= 0; t --) {
+		/* A ladder takes seconds on a 68000: a chance to stop every 4 bits (about 0.13 s on the Dana). */
+		if ((t & 3) == 0 && pm_prog(PM_PROG_ALIVE, 0, 0)) {
+			stop = 1;
+			break;
+		}
 		bit = (k[t >> 3] >> (t & 7)) & 1;
 		swap ^= bit;
 		fe_swap(x2, x3, swap);
@@ -325,11 +332,15 @@ pm_x25519(unsigned char out[32], const unsigned char scalar[32],
 		fe_add(z2, z2, aa);
 		fe_mul(z2, z2, e);
 	}
-	fe_swap(x2, x3, swap);
-	fe_swap(z2, z3, swap);
-	fe_inv(z2, z2);
-	fe_mul(x2, x2, z2);
-	fe_to_bytes(out, x2);
+	if (stop) {
+		memset(out, 0, 32);
+	} else {
+		fe_swap(x2, x3, swap);
+		fe_swap(z2, z3, swap);
+		fe_inv(z2, z2);
+		fe_mul(x2, x2, z2);
+		fe_to_bytes(out, x2);
+	}
 	acc = 0;
 	for (i = 0; i < 32; i ++) {
 		acc |= out[i];
@@ -349,6 +360,9 @@ pm_x25519(unsigned char out[32], const unsigned char scalar[32],
 	pm_wipe(bb, sizeof bb);
 	pm_wipe(cc, sizeof cc);
 	pm_wipe(x1, sizeof x1);
+	if (stop) {
+		return PM_ERR_CANCEL;
+	}
 	if (acc == 0) {
 		return PM_ERR_TLS;
 	}

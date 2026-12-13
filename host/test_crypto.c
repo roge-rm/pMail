@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "pm_crypto.h"
+#include "pm_prog.h"
 #include "pm_rand.h"
 #include "mbedtls/sha256.h"
 #include "mbedtls/md.h"
@@ -288,6 +289,20 @@ test_chacha_poly(void)
 }
 
 /* RFC 7748 6.1 and 5.2, the iterated ones, and mbedTLS on random scalars. */
+static int prog_calls, prog_stop_at;
+
+/* A pm_prog_fn that counts its calls and stops at the prog_stop_at'th (never if 0). */
+static int
+prog_count(int what, unsigned long n, unsigned long total)
+{
+	(void)n;
+	(void)total;
+	if (what == PM_PROG_ALIVE) {
+		prog_calls ++;
+	}
+	return prog_stop_at != 0 && prog_calls >= prog_stop_at;
+}
+
 static void
 test_x25519(void)
 {
@@ -336,6 +351,20 @@ test_x25519(void)
 	/* A point of small order gives zero and is refused. */
 	memset(u, 0, 32);
 	CHECK(pm_x25519(r, a, u) == PM_ERR_TLS);
+
+	/* pm_prog is asked every 4 bits, and stopping gives PM_ERR_CANCEL. */
+	prog_calls = 0;
+	prog_stop_at = 0;
+	pm_prog_fn = prog_count;
+	u[0] = 9;
+	CHECK(pm_x25519(r, a, u) == PM_OK);
+	CHECK(prog_calls == 64);
+	prog_calls = 0;
+	prog_stop_at = 3;
+	CHECK(pm_x25519(r, a, u) == PM_ERR_CANCEL);
+	CHECK(prog_calls == 3);
+	CHECK(is_hex(r, 32, "0000000000000000000000000000000000000000000000000000000000000000"));
+	pm_prog_fn = NULL;
 
 	pm_rand_mix(&rnd, a, 32, NULL, 0);
 	mbedtls_ecp_group_init(&grp);

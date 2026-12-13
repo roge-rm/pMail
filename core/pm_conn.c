@@ -2,6 +2,7 @@
 
 #include "pm_conn.h"
 #include "pm_plat.h"
+#include "pm_prog.h"
 
 void
 pm_conn_cfg_default(pm_conn_cfg *cfg)
@@ -279,15 +280,22 @@ open_helper(pm_conn *c, const char *host, unsigned short port)
 	}
 	c->err = PM_OK;
 	c->rpos = c->rlen = 0;
+	if (pm_prog(PM_PROG_CONNECT, 0, 0)) {
+		return c->err = PM_ERR_CANCEL;
+	}
 	t0 = pm_plat_msec();
 	sock = pm_plat_connect(c->cfg.helper_host, c->cfg.helper_port,
 		c->timeout_ms);
 	if (sock < 0) {
-		c->err = sock == PM_ERR_NOMEM ? PM_ERR_NOMEM : PM_ERR_H_REACH;
+		c->err = sock == PM_ERR_NOMEM || sock == PM_ERR_CANCEL ? (int)sock
+			: PM_ERR_H_REACH;
 		return c->err;
 	}
 	c->sock = sock;
 	c->connect_ms = pm_plat_msec() - t0;
+	if (pm_prog(PM_PROG_SERVER, 0, 0)) {
+		return fail(c, PM_ERR_CANCEL);
+	}
 
 	t0 = pm_plat_msec();
 	err = send_all(c, line, (unsigned long)n);
@@ -366,17 +374,26 @@ open_psk(pm_conn *c, const char *host, unsigned short port)
 		full = 1;
 	}
 
+	if (pm_prog(PM_PROG_CONNECT, 0, 0)) {
+		pm_wipe(&ps->offer, sizeof ps->offer);
+		return c->err = PM_ERR_CANCEL;
+	}
 	t0 = pm_plat_msec();
 	sock = pm_plat_connect(c->cfg.helper_host, c->cfg.helper_port,
 		c->timeout_ms);
 	if (sock < 0) {
 		pm_wipe(&ps->offer, sizeof ps->offer);
-		c->err = sock == PM_ERR_NOMEM ? PM_ERR_NOMEM : PM_ERR_H_REACH;
+		c->err = sock == PM_ERR_NOMEM || sock == PM_ERR_CANCEL ? (int)sock
+			: PM_ERR_H_REACH;
 		return c->err;
 	}
 	c->sock = sock;
 	c->psk_on = 1;
 	c->connect_ms = pm_plat_msec() - t0;
+	if (pm_prog(PM_PROG_SECURE, (unsigned long)full, 0)) {
+		pm_wipe(&ps->offer, sizeof ps->offer);
+		return fail(c, PM_ERR_CANCEL);
+	}
 
 	t0 = pm_plat_msec();
 	/* Pollen drops a handshake not done 30 s after the connect. */
@@ -408,6 +425,9 @@ open_psk(pm_conn *c, const char *host, unsigned short port)
 	}
 
 	c->wait_ms = c->timeout_ms;
+	if (pm_prog(PM_PROG_SERVER, 0, 0)) {
+		return fail(c, PM_ERR_CANCEL);
+	}
 	err = pm_psk_write(&ps->psk, line, (unsigned long)n);
 	if (err == PM_OK) {
 		err = pm_psk_flush(&ps->psk);
@@ -453,6 +473,9 @@ pm_conn_open(pm_conn *c, const char *host, unsigned short port,
 #else
 	if (c->tls == NULL || c->rnd == NULL) {
 		return PM_ERR_PARAM;
+	}
+	if (pm_prog(PM_PROG_CONNECT, 1, 0)) {
+		return PM_ERR_CANCEL;
 	}
 	err = pm_tls_open(c->tls, c->rnd, host, port, NULL, timeout_ms);
 	c->connect_ms = c->tls->connect_ms;

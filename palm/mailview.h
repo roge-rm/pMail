@@ -16,14 +16,13 @@ Boolean mail_start(UInt16 first);
 UInt16 mail_account(void);
 
 /*
- * Connect, greeting, LOGIN and logout with the account, for setup. note
- * gets progress lines. PM_OK, or the error; server gets the server's own
- * words for a refusal (max bytes). Escape, or the pen held on the
- * TestForm's Cancel, stops it (PM_ERR_CANCEL). A full handshake on a
+ * Connect, greeting, LOGIN and logout with the account, for setup, in
+ * the caller's progress dialog. PM_OK, or the error; server gets the
+ * server's own words for a refusal (max bytes). Escape, or the pen on
+ * the dialog's Cancel, stops it (PM_ERR_CANCEL). A full handshake on a
  * paired account sets a->last_dhe.
  */
-int mail_test_login(pm_account *a, void (*note)(const char *),
-	char *server, UInt16 max);
+int mail_test_login(pm_account *a, char *server, UInt16 max);
 
 /* The account shown, with its app password: for compose, which must not keep or show it. */
 const pm_account *mail_acct(void);
@@ -58,8 +57,24 @@ Boolean mail_active(void);
 
 Boolean mail_key(EventPtr e);
 
+/*
+ * How long EvtGetEvent should wait: evtWaitForever, or the ticks left for
+ * the key after G. mail_tick on a nilEvent takes the G away once it's up.
+ */
+Int32 mail_wait(void);
+void mail_tick(void);
+
 /* A pen tap; true if it was used. */
 Boolean mail_pen(Coord x, Coord y);
+
+/* A button or menu item on MainForm (pMailRsc.h); true if it was one of ours. */
+Boolean mail_cmd(UInt16 id);
+
+/*
+ * Hides the menu items that don't apply here: on menuOpenEvent, and on the
+ * Menu key for a menu bar that's already set up.
+ */
+void mail_menu_open(void);
 void mail_draw(void);
 
 /* Logs out and frees everything, at app exit. */

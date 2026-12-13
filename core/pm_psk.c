@@ -814,6 +814,10 @@ hs_keys(pm_psk *t, const unsigned char spub[32], int sel)
 	}
 	if (t->dhe) {
 		rc = pm_x25519(shared, t->x_priv, spub);
+		if (rc == PM_ERR_CANCEL) {
+			pm_wipe(tmp, sizeof tmp);
+			return fail(t, rc, "stopped");
+		}
 		if (rc != PM_OK) {
 			pm_wipe(tmp, sizeof tmp);
 			return abort_hs(t, AL_ILLEGAL, PM_ERR_TLS, "bad X25519 share");

@@ -20,6 +20,9 @@
 /* Fake clock for tests, 0 for the real one. */
 unsigned long pm_host_fake_time;
 
+/* Set by tests to make pm_plat_link_up say the link has gone. */
+int pm_host_link_down;
+
 static int
 wait_fd(int fd, short events, unsigned long timeout_ms)
 {
@@ -162,6 +165,12 @@ pm_plat_time(void)
 		return pm_host_fake_time;
 	}
 	return (unsigned long)time(NULL);
+}
+
+int
+pm_plat_link_up(void)
+{
+	return !pm_host_link_down;
 }
 
 unsigned long

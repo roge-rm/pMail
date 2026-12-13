@@ -6,6 +6,7 @@
 #include "account.h"
 #include "applog.h"
 #include "mailview.h"
+#include "progress.h"
 #include "pm_cache.h"
 #include "pm_err.h"
 
@@ -1026,36 +1027,28 @@ delete_account(UInt16 idx)
 
 /* The login test */
 
-static void
-test_note(const char *msg)
-{
-	erase(6, 28, 288, 11);
-	FntSetFont(stdFont);
-	WinDrawTruncChars(msg, (Int16)StrLen(msg), 6, 28, 288);
-}
-
-/* Tries the login in a dialog over the account form; Escape or Cancel stops it. */
+/*
+ * Tries the login in the progress dialog over the account form; Escape
+ * or Cancel stops it. A failure shows in the dialog with OK.
+ */
 static int
 run_test(pm_account *t)
 {
-	FormPtr back, d;
+	char s[sizeof st->msg + PM_IMAP_TEXT + 24];
 	int err;
 
-	back = FrmGetActiveForm();
-	d = FrmInitForm(TestForm);
-	FrmSetTitle(d, st->editing ? "Checking the login" : "Logging in");
-	FrmSetActiveForm(d);
-	FrmDrawForm(d);
-	StrPrintF(st->msg, "Trying %s", t->address);
-	FntSetFont(stdFont);
-	WinDrawTruncChars(st->msg, (Int16)StrLen(st->msg), 6, 16, 288);
+	prog_begin(st->editing ? "Checking the login" : "Logging in");
 	heap_mark();
-	err = mail_test_login(t, test_note, st->server, sizeof st->server);
-	FrmEraseForm(d);
-	FrmDeleteForm(d);
-	FrmSetActiveForm(back);
-	/* A tap on Cancel mustn't land on the form below. */
-	EvtFlushPenQueue();
+	err = mail_test_login(t, st->server, sizeof st->server);
+	if (err != PM_OK && err != PM_ERR_CANCEL) {
+		if (st->server[0] != 0) {
+			StrPrintF(s, "%s\nThe server says: %s", pm_err_text(err), st->server);
+		} else {
+			StrCopy(s, pm_err_text(err));
+		}
+		prog_fail(s);
+	}
+	prog_end();
 	return err;
 }
 
@@ -1143,12 +1136,8 @@ save_entry(FormPtr f)
 		a.last_dhe = t.last_dhe;
 		account_wipe(&t);
 		if (err != PM_OK) {
-			StrPrintF(st->msg, "%s", pm_err_text(err));
-			if (err == PM_ERR_CANCEL) {
-				st->server[0] = 0;
-			}
+			/* Shown in the progress dialog; nothing to show for a stop. */
 			account_wipe(&a);
-			show_fail();
 			return;
 		}
 	}

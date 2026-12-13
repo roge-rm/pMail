@@ -1,38 +1,42 @@
 /*
  * The message list and message view (see mailview.h), over the cache
  * (core/pm_cache): the list and opened messages come from it without
- * connecting, and the list syncs once at launch and on R.
+ * connecting, and the list syncs once at launch and on Shift-N.
  *
- * List: Up and Down move, Fn with them (or Page Up and Down) a page,
- * Enter or a tap opens, R syncs, A or Tab switches account, G opens the
- * label screen, S opens settings (setup.c, which stops this and starts it
- * again after). Labels: Up, Down and pages move, Enter opens that folder
- * (its cached list at once, then a sync), R lists them again, Escape goes
- * back. The folder open is kept per account across launches. Message:
- * Up and Down scroll, Space and Fn with the arrows a page, M loads the
- * rest of a cut-off body, N and P the next (older) and previous message,
- * R replies, L replies to all, F forwards (compose.c), Escape or Backspace
- * goes back to the list. On both, E archives and # (or Delete) deletes,
- * as in Gmail; the view then shows the next message. A server with no
- * archive folder has no archive, and one with no Trash deletes for good. Escape
- * while a fetch is running stops it (and drops the connection; the next
- * action reconnects).
+ * The keys (Gmail's) and the pen and menu are in mailkeys.c; this file
+ * has the screens and what the keys do. The list, the label screen (its
+ * folder opened with its cached list at once, then a sync) and the view
+ * of a message, with reply, reply all and forward in compose.c. E
+ * archives and # deletes on the list and in the view, which then shows
+ * the next message. A server with no archive folder has no archive, and
+ * one with no Trash deletes for good. Escape while a fetch is running
+ * stops it (and drops the connection; the next action reconnects). The
+ * folder open is kept per account across launches.
  *
- * Archive, delete and \Seen go through the account's queue (core/pm_queue):
- * the cache changes at once, and they're sent at once if connected, else
- * when a connection is next opened, before the sync.
+ * Archive, delete, read and unread go through the account's queue
+ * (core/pm_queue): the cache changes at once, and they're sent at once if
+ * connected, else when a connection is next opened, before the sync.
  *
- * Errors show on the header row, in the cache's and pm_err's words; the
+ * All of it is drawn on MainForm, under its title tab (the folder, "Labels"
+ * or "pMail"), with the buttons for the screen it's on along the bottom and
+ * scroll arrows on the right: Get Mail, New and Labels on the list; Done,
+ * Reply and the previous and next message on the view; Open and Cancel on
+ * the labels. A tap on a row opens it. The menu (the Menu key or a tap on
+ * the title) has the same commands, with the ones that don't apply hidden.
+ *
+ * Errors show on the title row, in the cache's and pm_err's words; the
  * details go to the "pMail Log" database. With no list yet they show on a
  * log screen. The password is never shown or logged.
  */
 #include <PalmOS.h>
 #include "mailview.h"
+#include "mailview_int.h"
 #include "pMailRsc.h"
 #include "account.h"
 #include "applog.h"
 #include "compose.h"
 #include "plat_palm.h"
+#include "progress.h"
 #include "setup.h"
 #include "pm_cache.h"
 #include "pm_folders.h"
@@ -52,12 +56,10 @@
 #define TEXT_MAX     32000UL   /* decoded text kept for one message */
 #define LINES_MAX    2000
 
-/* Screen: a header row, a rule, then rows of text. */
+/* Screen: the title row (the form's tab and our notes), rows of text, the buttons. */
 #define SCR_W     560
-#define HEAD_H    12
-#define ROW_TOP   14
-#define ROW_H     11
-#define ROWS      ((160 - ROW_TOP) / ROW_H)
+#define HEAD_H    13           /* the form's title line is under it */
+#define TITLE_W   200          /* longest title tab text */
 #define TEXT_X    3
 #define TEXT_W    (SCR_W - 2 * TEXT_X)
 #define HEAD_SPLIT 300           /* left part of the header row ends here */
@@ -69,19 +71,6 @@
 #define COL_SUBJ  170
 #define W_SUBJ    316
 #define W_DATE    68
-
-/* Dana keyboard events: chr AS_VIRTUAL_KEY, keyCode an icode with modifiers. */
-#define AS_VIRTUAL_KEY    0x2000
-#define ICODE_DOWN_ARROW  0x0D
-#define ICODE_UP_ARROW    0x4B
-#define ICODE_RETURN      0x40
-#define ICODE_ESC         0x48
-#define ICODE_FUNCTION    0x2000
-
-enum { SCR_LOG, SCR_LIST, SCR_VIEW, SCR_LABELS };
-enum { K_NONE, K_UP, K_DOWN, K_PGUP, K_PGDN, K_ENTER, K_BACK, K_MORE, K_RELOAD,
-	K_NEXT, K_PREV, K_ACCT, K_SETUP, K_COMPOSE, K_DRAFT, K_REPLYALL, K_FORWARD,
-	K_ARCHIVE, K_DELETE, K_LABELS };
 
 typedef struct {
 	pm_account acct;
@@ -119,28 +108,34 @@ static Boolean cache_ok;        /* the cache is open */
 static Boolean body_restart;    /* the cached text has to be fetched again to go on */
 static Boolean loading;         /* a body fetch is running: the view's last row says so */
 static unsigned long exists;    /* messages in the folder as of the last sync, 0 if none yet */
-static Boolean ready;   /* buffers allocated and the account loaded */
-static int screen;
-static int nhdr, sel, ltop;     /* list */
+Boolean ready;                  /* buffers allocated and the account loaded */
+int screen;
+int nhdr, sel, ltop;            /* list */
 static int cur;                 /* message open, index into hdr */
-static int lsel, lltop;         /* label screen */
+int lsel, lltop;                /* label screen */
 static UInt32 textlen;
 static UInt16 nlines, vtop;     /* view */
 #define ERR_LINE 160   /* a log line with a folder name, an error text and its number */
 static char att[160];           /* attachment line, "" if none */
-static char status[100];        /* right side of the list's header row */
+char status[100];               /* right side of the list's header row */
 static const char *prog_what;
 static Boolean was_online;
-static Boolean status_err;      /* status is an error, shown across the header row */
-static UInt16 acct_idx, acct_n; /* account shown, accounts there are */
+Boolean status_err;             /* status is an error, shown across the header row */
+static UInt16 acct_idx;         /* account shown */
+UInt16 acct_n;                  /* accounts there are */
 static UInt16 ndrafts;          /* drafts of the account shown */
 static pm_imap_io conn_io;      /* pm_conn's own io, under timed_read */
 static UInt32 read_ms;          /* time spent waiting in reads */
+static char form_title[40];     /* the title tab's text; FrmSetTitle keeps the pointer */
+static int drawn_for = -1;      /* the screen the form's title and buttons are drawn for */
+static UInt8 arrows_now;        /* scroll arrows shown: 1 up, 2 down, 0x80 set */
+Boolean head_due;               /* the title row has a status cleared but still shown */
 
 static void draw_list(void);
 static void draw_labels(void);
 static void draw_view(void);
-static void head_refresh(void);
+static void rows_update(int otop, int top, int osel, int at, UInt16 more);
+static UInt16 rows_scroll(int from, int to, int by);
 static void fmt_size(char *s, UInt32 n);
 static UInt32 shown_bytes(void);
 
@@ -173,25 +168,36 @@ draw_right(const char *s, Coord x, Coord y, Coord w)
 	}
 }
 
-/* Header row: left in bold, right in plain, and the rule under it. */
+/* Where the notes on the title row start, past the tab. */
+static Coord
+head_x(void)
+{
+	FntSetFont(boldFont);
+	return (Coord)(FntCharsWidth(form_title, (Int16)StrLen(form_title)) + 16);
+}
+
+/* The title row past the tab: left and right in plain, or an error in bold across it. */
 static void
 draw_head(const char *left, const char *right)
 {
-	erase(0, 0, SCR_W, HEAD_H + 1);
+	Coord x;
+
+	head_due = false;
+	x = head_x();
+	erase(x, 0, SCR_W - x, HEAD_H);
 	if (status_err && screen != SCR_LOG) {
-		/* An error takes the whole row. */
 		FntSetFont(boldFont);
-		WinDrawTruncChars(status, (Int16)StrLen(status), 2, 0, SCR_W - 4);
+		WinDrawTruncChars(status, (Int16)StrLen(status), x, 0, SCR_W - 2 - x);
 	} else {
-		FntSetFont(boldFont);
-		WinDrawTruncChars(left, (Int16)StrLen(left), 2, 0, HEAD_SPLIT - 6);
 		FntSetFont(stdFont);
+		if (x < HEAD_SPLIT - 6) {
+			WinDrawTruncChars(left, (Int16)StrLen(left), x, 0, HEAD_SPLIT - 6 - x);
+		}
 		draw_right(right, HEAD_SPLIT, 0, SCR_W - HEAD_SPLIT - 2);
 	}
-	WinDrawLine(0, HEAD_H, SCR_W - 1, HEAD_H);
 }
 
-/* A progress or status note over the right of the header row. */
+/* A progress or status note over the right of the title row. */
 static void
 draw_status(const char *s)
 {
@@ -200,7 +206,7 @@ draw_status(const char *s)
 	draw_right(s, HEAD_SPLIT, 0, SCR_W - HEAD_SPLIT - 2);
 }
 
-/* pm_palm_status lines ("Looking up ..."): logged, and shown somewhere. */
+/* pm_palm_status lines ("Looking up ..."): logged, and on the log screen when it's up. */
 static void
 net_status(const char *msg)
 {
@@ -208,38 +214,23 @@ net_status(const char *msg)
 		say(msg);
 	} else {
 		applog(msg);
-		draw_status(msg);
 	}
 }
 
-static Boolean
-is_escape(WChar c, UInt16 code)
-{
-	return c == chrEscape || (c == AS_VIRTUAL_KEY && (code & 0xFF) == ICODE_ESC);
-}
-
-/*
- * Called as pm_imap reads; Escape stops the command. It only peeks at
- * the key queue: running the event loop here would let other work
- * (Frond's console calls, for one) run inside the fetch.
- */
+/* Called as pm_imap reads; the progress dialog's Escape or Cancel stops the command. */
 static int
 progress(void *ctx, unsigned long bytes)
 {
-	char s[64];
-	SysEventType e;
-
 	(void)ctx;
-	StrPrintF(s, "%s: %lu bytes, Esc stops", prog_what, bytes);
-	draw_status(s);
 	pm_palm_stir((UInt32)bytes);
-	if (!EvtKeyQueueEmpty() && EvtDequeueKeyEvent(&e, 1) == errNone
-		&& is_escape(e.data.keyDown.chr, e.data.keyDown.keyCode))
-	{
-		EvtDequeueKeyEvent(&e, 0);
-		return 1;
-	}
-	return 0;
+	return prog_alive() ? 1 : 0;
+}
+
+/* The progress dialog for work that waits on the network. */
+static void
+busy(const char *title)
+{
+	prog_begin(title);
 }
 
 /* Connection */
@@ -408,6 +399,7 @@ sess_close(pm_sess *s, int logout)
 	(void)s;
 	if (logout && ms->im.err == PM_OK) {
 		prog_what = "Logout";
+		prog_stage("Logging out");
 		pm_imap_logout(&ms->im);
 	}
 	pm_conn_close(&ms->conn);
@@ -473,6 +465,12 @@ fail(const char *what, int err)
 	say_heap("after error");
 	say_stack();
 	applog("Failed");
+	if (err != PM_ERR_CANCEL) {
+		if (log) {
+			StrPrintF(s, "%s: %s", what, pm_err_text(err));
+		}
+		prog_fail(log ? s : status);
+	}
 	if (log) {
 		draw_status(nhdr > 0 ? "Enter connects again, Esc back to the list"
 			: "Enter connects again");
@@ -508,6 +506,7 @@ queue_send(unsigned long uid, int *sent)
 		return PM_OK;
 	}
 	prog_what = "Changes";
+	prog_stage("Sending changes");
 	t0 = pm_plat_msec();
 	err = pm_queue_send(&ms->queue, &ms->im, &ms->cache, ms->folder, uid, sent);
 	fmt_ms(a, pm_plat_msec() - t0);
@@ -553,7 +552,9 @@ queue_now(unsigned long uid)
 		return false;
 	}
 	quiet = true;
+	busy("Sending changes");
 	err = pm_sess_run(&sess, op_queue, &uid, 1);
+	prog_end();
 	quiet = false;
 	if (err != PM_OK && !sess.in_open && sess.online && ms->im.err != PM_OK) {
 		session_close(false);
@@ -632,6 +633,7 @@ list_folders(void)
 	int err;
 
 	prog_what = "Labels";
+	prog_stage("Getting the labels");
 	t0 = pm_plat_msec();
 	account_labels_name(ms->acct.address, db);
 	err = pm_imap_list(&ms->im, ms->folders.b, PM_FOLDERS_MAX, &ms->folders.n,
@@ -660,6 +662,7 @@ select_folder(void)
 	int err;
 
 	prog_what = "Select";
+	prog_stage("Opening the folder");
 	t0 = pm_plat_msec();
 	err = pm_imap_select(&ms->im, ms->folder);
 	if (err == PM_ERR_NOMAILBOX && StrCompare(ms->folder, "INBOX") != 0) {
@@ -697,7 +700,6 @@ sess_open(pm_sess *ss)
 	im = &ms->im;
 	if (screen != SCR_LOG) {
 		say_on_screen = false;
-		draw_status("Connecting");
 	}
 	if (ss->why == PM_SESS_IDLE) {
 		StrPrintF(s, "Session gone after %lu s idle, connecting again",
@@ -705,6 +707,10 @@ sess_open(pm_sess *ss)
 		applog(s);
 	} else if (ss->why == PM_SESS_DROPPED) {
 		applog("Connection dropped mid-way, connecting again");
+	} else if (ss->why == PM_SESS_SLEPT) {
+		applog("Woke from sleep, connecting again");
+	} else if (ss->why == PM_SESS_LINK) {
+		applog("Link down, connecting again");
 	} else if (was_online) {
 		applog("Connecting again");
 	}
@@ -718,6 +724,7 @@ sess_open(pm_sess *ss)
 	}
 	tls_reset();
 
+	prog_stage("Connecting");
 	t0 = pm_plat_msec();
 	nerr = pm_palm_net_open();
 	net_ms = pm_plat_msec() - t0;
@@ -777,6 +784,7 @@ sess_open(pm_sess *ss)
 	im->progress = progress;
 
 	prog_what = "Greeting";
+	prog_stage("Logging in");
 	t0 = pm_plat_msec();
 	err = pm_imap_greeting(im);
 	if (err != PM_OK) {
@@ -812,6 +820,7 @@ sess_open(pm_sess *ss)
 	}
 	if (pm_queue_count(&ms->queue, NULL) > pm_queue_count(&ms->queue, ms->folder)) {
 		prog_what = "Changes";
+		prog_stage("Sending changes");
 		t0 = pm_plat_msec();
 		err = pm_queue_send_others(&ms->queue, im, &ms->cache, ms->folder, &n);
 		fmt_ms(a, pm_plat_msec() - t0);
@@ -847,6 +856,9 @@ static Boolean
 ensure_online(void)
 {
 	prog_what = "Check";
+	if (sess.online) {
+		prog_stage("Checking the connection");
+	}
 	return pm_sess_ready(&sess) == PM_OK;
 }
 
@@ -873,30 +885,145 @@ sess_run(int (*op)(pm_sess *s, void *arg), void *arg, Boolean safe)
 
 /* List */
 
-/* "address, folder" (or what's given for folder), with "(1 of 2)" when there are more accounts. */
+/* The address, with "(1 of 2)" when there are more accounts. */
 static void
-title_left(char *l, const char *what)
+title_left(char *l)
+{
+	if (acct_n > 1) {
+		StrPrintF(l, "%s (%lu of %lu)", ms->acct.address,
+			(unsigned long)acct_idx + 1, (unsigned long)acct_n);
+	} else {
+		StrCopy(l, ms->acct.address);
+	}
+}
+
+/* The title tab's text for screen scr: the folder, "Labels" or "pMail", cut to TITLE_W. */
+static void
+title_for(int scr, char *t)
 {
 	char f[PM_IMAP_BOX];
+	Int16 w, n;
+	Boolean fits;
 
-	if (what == NULL) {
-		pm_folders_show(ms->folder, folder_flags(), ms->folders.delim, f, sizeof f);
-		what = f;
+	if (!ready || scr == SCR_LOG) {
+		StrCopy(t, "pMail");
+		return;
 	}
-	if (acct_n > 1) {
-		StrPrintF(l, "%s (%lu of %lu), %s", ms->acct.address,
-			(unsigned long)acct_idx + 1, (unsigned long)acct_n, what);
-	} else {
-		StrPrintF(l, "%s, %s", ms->acct.address, what);
+	if (scr == SCR_LABELS) {
+		StrCopy(t, "Labels");
+		return;
 	}
+	pm_folders_show(ms->folder, folder_flags(), ms->folders.delim, f, sizeof f);
+	FntSetFont(boldFont);
+	w = TITLE_W;
+	n = (Int16)StrLen(f);
+	FntCharsInWidth(f, &w, &n, &fits);
+	if (n > (Int16)sizeof form_title - 4) {
+		n = (Int16)sizeof form_title - 4;
+	}
+	MemMove(t, f, n);
+	t[n] = 0;
+	if (n < (Int16)StrLen(f)) {
+		StrCat(t, "...");
+	}
+}
+
+/* The buttons each screen shows; the scroll arrows go with all but the log. */
+static const UInt16 btn_ids[] = {
+	BtnGetMail, BtnNew, BtnLabels, BtnDone, BtnReply, BtnPrev, BtnNext,
+	BtnLblOpen, BtnLblCancel, BtnScrUp, BtnScrDown
+};
+
+static Boolean
+btn_on(int scr, UInt16 id)
+{
+	switch (scr) {
+	case SCR_LIST:
+		return id == BtnGetMail || id == BtnNew || id == BtnLabels || id >= BtnScrUp;
+	case SCR_VIEW:
+		return (id >= BtnDone && id <= BtnNext) || id >= BtnScrUp;
+	case SCR_LABELS:
+		return id >= BtnLblOpen;
+	default:
+		return false;
+	}
+}
+
+/*
+ * Would chrome(scr) change the title or buttons, erasing the screen?
+ * Partial drawing draws the whole screen instead when it would.
+ */
+static Boolean
+chrome_due(int scr)
+{
+	FormPtr f;
+	char t[sizeof form_title];
+
+	f = FrmGetActiveForm();
+	if (f == NULL || FrmGetFormId(f) != MainForm) {
+		return false;
+	}
+	title_for(scr, t);
+	return scr != drawn_for || StrCompare(t, form_title) != 0;
+}
+
+/*
+ * The form's title and buttons for screen scr, erasing the screen when
+ * they change. Only while MainForm is the active form.
+ */
+static void
+chrome(int scr)
+{
+	FormPtr f;
+	char t[sizeof form_title];
+	UInt16 i;
+
+	if (!chrome_due(scr)) {
+		return;
+	}
+	f = FrmGetActiveForm();
+	title_for(scr, t);
+	for (i = 0; i < sizeof btn_ids / sizeof btn_ids[0]; i ++) {
+		CtlSetUsable((ControlType *)FrmGetObjectPtr(f, FrmGetObjectIndex(f, btn_ids[i])),
+			btn_on(scr, btn_ids[i]));
+	}
+	StrCopy(form_title, t);
+	FrmSetTitle(f, form_title);
+	WinEraseWindow();
+	FrmDrawForm(f);
+	drawn_for = scr;
+	arrows_now = 0;
+}
+
+/* The scroll arrows, black when there's more that way and grey and off when not. */
+static void
+arrows(Boolean up, Boolean down)
+{
+	FormPtr f;
+	ControlType *c;
+	UInt8 now;
+
+	now = (UInt8)(0x80 | (up ? 1 : 0) | (down ? 2 : 0));
+	f = FrmGetActiveForm();
+	if (now == arrows_now || f == NULL || FrmGetFormId(f) != MainForm) {
+		return;
+	}
+	arrows_now = now;
+	c = (ControlType *)FrmGetObjectPtr(f, FrmGetObjectIndex(f, BtnScrUp));
+	CtlSetLabel(c, up ? "\001" : "\003");
+	CtlSetEnabled(c, up);
+	c = (ControlType *)FrmGetObjectPtr(f, FrmGetObjectIndex(f, BtnScrDown));
+	CtlSetLabel(c, down ? "\002" : "\004");
+	CtlSetEnabled(c, down);
 }
 
 static void
 list_head(void)
 {
-	char l[PM_IMAP_USER_MAX + 40 + PM_IMAP_BOX], r[48];
+	char l[PM_IMAP_USER_MAX + 40], r[48];
 
-	title_left(l, NULL);
+	chrome(SCR_LIST);
+	title_left(l);
 	r[0] = 0;
 	if (status[0] != 0) {
 		StrNCopy(r, status, sizeof r - 1);
@@ -917,9 +1044,10 @@ list_head(void)
 static void
 view_head(void)
 {
-	char l[PM_IMAP_USER_MAX + 40 + PM_IMAP_BOX], r[64], a[16], b[16];
+	char l[PM_IMAP_USER_MAX + 40], r[64], a[16], b[16];
 
-	title_left(l, NULL);
+	chrome(SCR_VIEW);
+	title_left(l);
 	if (status[0] != 0) {
 		StrNCopy(r, status, sizeof r - 1);
 		r[sizeof r - 1] = 0;
@@ -936,15 +1064,28 @@ view_head(void)
 
 static void labels_head(void);
 
-static void
+/* The title row, or the whole screen when the form's title has to change. */
+void
 head_refresh(void)
 {
 	if (screen == SCR_LIST) {
-		list_head();
+		if (chrome_due(SCR_LIST)) {
+			draw_list();
+		} else {
+			list_head();
+		}
 	} else if (screen == SCR_VIEW) {
-		view_head();
+		if (chrome_due(SCR_VIEW)) {
+			draw_view();
+		} else {
+			view_head();
+		}
 	} else if (screen == SCR_LABELS) {
-		labels_head();
+		if (chrome_due(SCR_LABELS)) {
+			draw_labels();
+		} else {
+			labels_head();
+		}
 	}
 }
 
@@ -985,7 +1126,8 @@ draw_list(void)
 	int i;
 
 	list_head();
-	erase(0, ROW_TOP, SCR_W, 160 - ROW_TOP);
+	erase(0, ROW_TOP, SCR_W, ROWS * ROW_H);
+	arrows(ltop > 0, ltop + ROWS < nhdr);
 	if (nhdr == 0) {
 		FntSetFont(stdFont);
 		WinDrawChars("No messages", 11, TEXT_X, ROW_TOP);
@@ -1014,14 +1156,31 @@ list_select(int to)
 	}
 }
 
-static void
+/* The list after the top was otop and the selection osel: only the rows that change. */
+void
+list_shown(int otop, int osel)
+{
+	if (drawn_for != SCR_LIST || chrome_due(SCR_LIST)) {
+		draw_list();
+		return;
+	}
+	list_head();
+	arrows(ltop > 0, ltop + ROWS < nhdr);
+	rows_update(otop, ltop, osel, sel, 0);
+}
+
+void
 list_move(int to)
 {
+	int otop, osel;
+
 	if (nhdr == 0) {
 		return;
 	}
+	otop = ltop;
+	osel = sel;
 	list_select(to);
-	draw_list();
+	list_shown(otop, osel);
 }
 
 /*
@@ -1049,20 +1208,23 @@ op_sync(pm_sess *ss, void *arg)
 	}
 	op_what = "Sync";
 	prog_what = "Sync";
+	prog_stage("Getting new mail");
 	read_ms = 0;
 	sync_t0 = pm_plat_msec();
 	return pm_cache_sync(&ms->cache, &ms->im, ms->hdr, PAGE_HDRS, &op_new);
 }
 
 /* Connects if needed, then fetches what's new into the cache and shows the list. */
-static void
+void
 reload(void)
 {
 	char s[100], a[16], b[16];
 	Boolean was_list;
 	int err, n;
 
+	busy("Getting mail");
 	err = sess_run(op_sync, NULL, true);
+	prog_end();
 	if (err != PM_OK) {
 		return;
 	}
@@ -1304,7 +1466,7 @@ view_row(UInt16 i, Coord y)
 	} else {
 		fmt_size(a, shown_bytes());
 		fmt_size(b, ms->body.size);
-		StrPrintF(s, "%s of %s loaded. M loads the rest", a, b);
+		StrPrintF(s, "%s of %s loaded. Space loads the rest", a, b);
 	}
 	WinDrawTruncChars(s, (Int16)StrLen(s), TEXT_X, y, TEXT_W);
 }
@@ -1315,17 +1477,18 @@ draw_view(void)
 	UInt16 i, n;
 
 	view_head();
-	erase(0, ROW_TOP, SCR_W, 160 - ROW_TOP);
+	erase(0, ROW_TOP, SCR_W, ROWS * ROW_H);
 	n = view_rows();
+	arrows(vtop > 0, vtop + ROWS < n);
 	for (i = 0; i < ROWS && vtop + i < n; i ++) {
 		view_row((UInt16)(vtop + i), (Coord)(ROW_TOP + i * ROW_H));
 	}
 }
 
-static void
+void
 view_scroll(int by)
 {
-	int top, max;
+	int top, max, otop;
 
 	max = (int)view_rows() - ROWS;
 	if (max < 0) {
@@ -1338,9 +1501,19 @@ view_scroll(int by)
 	if (top < 0) {
 		top = 0;
 	}
-	if (top != vtop) {
+	if (drawn_for != SCR_VIEW || chrome_due(SCR_VIEW)) {
 		vtop = (UInt16)top;
 		draw_view();
+		return;
+	}
+	if (head_due) {
+		view_head();
+	}
+	if (top != vtop) {
+		otop = vtop;
+		vtop = (UInt16)top;
+		arrows(vtop > 0, vtop + ROWS < view_rows());
+		rows_update(otop, vtop, -1, -1, 0);
 	}
 }
 
@@ -1416,7 +1589,7 @@ cache_body(void)
 }
 
 /* Shows the list again, at the row last on screen. */
-static void
+void
 back_to_list(void)
 {
 	screen = SCR_LIST;
@@ -1485,6 +1658,7 @@ op_open(pm_sess *ss, void *arg)
 	MemSet(&ms->body, sizeof ms->body, 0);
 	op_what = "Structure";
 	prog_what = "Structure";
+	prog_stage("Opening the message");
 	t0 = pm_plat_msec();
 	err = pm_imap_structure(&ms->im, ms->curh.uid, &ms->msg);
 	ms_struct = pm_plat_msec() - t0;
@@ -1500,7 +1674,7 @@ op_open(pm_sess *ss, void *arg)
 	return PM_OK;
 }
 
-static void
+void
 open_msg(int i)
 {
 	pm_imap_part *p;
@@ -1547,9 +1721,6 @@ open_msg(int i)
 	}
 	textlen = 0;
 	text[0] = 0;
-	if (!ensure_online()) {
-		return;
-	}
 	MemSet(&ms->msg, sizeof ms->msg, 0);
 	ms->msg.text = -1;
 	MemSet(&ms->body, sizeof ms->body, 0);
@@ -1558,8 +1729,10 @@ open_msg(int i)
 	loading = true;
 	draw_view();
 
+	busy("Opening the message");
 	t0 = pm_plat_msec();
-	err = sess_run(op_open, NULL, true);
+	err = ensure_online() ? sess_run(op_open, NULL, true) : PM_ERR_CONNECT;
+	prog_end();
 	loading = false;
 	if (err != PM_OK) {
 		ms->msg.text = -1;
@@ -1602,11 +1775,12 @@ op_rest(pm_sess *ss, void *arg)
 	textlen = rest_from;
 	text[textlen] = 0;
 	op_what = "Rest";
+	prog_stage("Loading the rest");
 	return fetch_body(TEXT_MAX - 1 - textlen, "Rest");
 }
 
 /* Loads the rest of the body, as much as text has room for. */
-static void
+void
 load_rest(void)
 {
 	int err;
@@ -1618,7 +1792,9 @@ load_rest(void)
 		draw_status("No room for more");
 		return;
 	}
+	busy("Loading the rest");
 	if (!ensure_online()) {
+		prog_end();
 		return;
 	}
 	if (body_restart) {
@@ -1632,7 +1808,9 @@ load_rest(void)
 	rest_from = textlen;
 	loading = true;
 	draw_view();
+	prog_redraw();
 	err = sess_run(op_rest, NULL, true);
+	prog_end();
 	loading = false;
 	if (err != PM_OK) {
 		ms->body = ms->body0;
@@ -1651,7 +1829,7 @@ load_rest(void)
 }
 
 /* The next (older, by 1) or previous message in the list. */
-static void
+void
 view_step(int by)
 {
 	int to;
@@ -1660,10 +1838,21 @@ view_step(int by)
 	if (to < 0 || to >= nhdr) {
 		StrCopy(status, by > 0 ? "No older messages" : "No newer messages");
 		status_err = false;
-		view_head();
+		head_refresh();
 		return;
 	}
 	open_msg(to);
+}
+
+/* Space in the view: a page, or at the end of a cut message the rest. */
+void
+view_space(void)
+{
+	if (vtop + ROWS >= view_rows() && ms->msg.text >= 0 && ms->body.more) {
+		load_rest();
+	} else {
+		view_scroll(ROWS - 1);
+	}
 }
 
 /* Archive and delete */
@@ -1672,7 +1861,7 @@ view_step(int by)
  * Can the server archive? What the session found, else the kept list:
  * \Archive or All Mail, or not listed yet (the queue gives it up if not).
  */
-static Boolean
+Boolean
 can_archive(void)
 {
 	int i;
@@ -1724,7 +1913,7 @@ remove_msg(int op, unsigned long uid)
 		StrPrintF(s, "%s uid %lu not queued: %s (%ld)", what, uid, pm_err_text(err),
 			(long)err);
 		say(s);
-		StrCopy(status, err == PM_ERR_NOMEM ? "Too many changes waiting, sync with R first"
+		StrCopy(status, err == PM_ERR_NOMEM ? "Too many changes waiting, get mail first"
 			: op == PM_Q_TRASH ? "Storage full, not deleted. Make the cache smaller in Settings"
 			: "Storage full, not archived. Make the cache smaller in Settings");
 		status_err = true;
@@ -1752,14 +1941,19 @@ remove_msg(int op, unsigned long uid)
 }
 
 /* E or # on the list: the selected message. */
-static void
+void
 list_remove(int op)
 {
+	int otop, r;
+	UInt16 m;
+
 	if (nhdr == 0 || pm_cache_hdr(&ms->cache, sel, &ms->rowh) != PM_OK
 		|| !remove_msg(op, ms->rowh.uid))
 	{
 		return;
 	}
+	otop = ltop;
+	r = sel - ltop;
 	if (nhdr == 0) {
 		sel = ltop = 0;
 	} else {
@@ -1768,7 +1962,17 @@ list_remove(int op)
 			ltop = nhdr > ROWS ? nhdr - ROWS : 0;
 		}
 	}
-	draw_list();
+	/* The rows below the gap move up into it, or those above it down. */
+	if (nhdr == 0 || drawn_for != SCR_LIST || chrome_due(SCR_LIST)
+		|| (ltop != otop && ltop != otop - 1))
+	{
+		draw_list();
+		return;
+	}
+	m = ltop == otop ? rows_scroll(r, ROWS, 1) : rows_scroll(0, r + 1, -1);
+	list_head();
+	arrows(ltop > 0, ltop + ROWS < nhdr);
+	rows_update(ltop, ltop, -1, -1, (UInt16)(m | (1 << (sel - ltop))));
 }
 
 /*
@@ -1776,7 +1980,7 @@ list_remove(int op)
  * to the list when there's none, or when it isn't cached and there's no
  * connection.
  */
-static void
+void
 view_remove(int op)
 {
 	if (!remove_msg(op, ms->curh.uid)) {
@@ -1797,6 +2001,54 @@ view_remove(int op)
 	back_to_list();
 }
 
+/*
+ * Shift-I and Shift-U: the selected message on the list, or the open one,
+ * read or unread, through the queue like reading it.
+ */
+void
+mark_read(Boolean read)
+{
+	pm_imap_hdr *h;
+	char s[ERR_LINE];
+	unsigned long uid;
+	int err;
+
+	if (screen == SCR_VIEW) {
+		h = &ms->curh;
+	} else if (screen == SCR_LIST && nhdr > 0
+		&& pm_cache_hdr(&ms->cache, sel, &ms->rowh) == PM_OK)
+	{
+		h = &ms->rowh;
+	} else {
+		return;
+	}
+	uid = h->uid;
+	if (((h->flags & PM_IMAP_SEEN) != 0) != read) {
+		err = queue_add(read ? PM_Q_SEEN : PM_Q_UNSEEN, uid);
+		if (err != PM_OK) {
+			StrPrintF(s, "Mark %s not kept: %s (%ld)", read ? "read" : "unread",
+				pm_err_text(err), (long)err);
+			say(s);
+			StrCopy(status, err == PM_ERR_NOMEM ? "Too many changes waiting, get mail first"
+				: "Storage full, not marked. Make the cache smaller in Settings");
+			status_err = true;
+			head_refresh();
+			return;
+		}
+		h->flags ^= PM_IMAP_SEEN;
+		pm_cache_hdr_flags(&ms->cache, uid, h->flags);
+		if (screen == SCR_LIST && drawn_for == SCR_LIST) {
+			rows_update(ltop, ltop, -1, -1, (UInt16)(1 << (sel - ltop)));
+		}
+		StrPrintF(s, "Marked uid %lu %s", uid, read ? "read" : "unread");
+		applog(s);
+		queue_now(uid);
+	}
+	StrCopy(status, read ? "Marked read" : "Marked unread");
+	status_err = false;
+	head_refresh();
+}
+
 /* Label screen */
 
 static void
@@ -1804,7 +2056,8 @@ labels_head(void)
 {
 	char l[PM_IMAP_USER_MAX + 40], r[48];
 
-	title_left(l, "Labels");
+	chrome(SCR_LABELS);
+	title_left(l);
 	if (status[0] != 0) {
 		StrNCopy(r, status, sizeof r - 1);
 		r[sizeof r - 1] = 0;
@@ -1856,15 +2109,32 @@ draw_labels(void)
 	int i;
 
 	labels_head();
-	erase(0, ROW_TOP, SCR_W, 160 - ROW_TOP);
+	erase(0, ROW_TOP, SCR_W, ROWS * ROW_H);
+	arrows(lltop > 0, lltop + ROWS < ms->folders.n);
 	for (i = lltop; i < ms->folders.n && i < lltop + ROWS; i ++) {
 		draw_label(i);
 	}
 }
 
-static void
+void
+labels_shown(int otop, int osel)
+{
+	if (drawn_for != SCR_LABELS || chrome_due(SCR_LABELS)) {
+		draw_labels();
+		return;
+	}
+	labels_head();
+	arrows(lltop > 0, lltop + ROWS < ms->folders.n);
+	rows_update(otop, lltop, osel, lsel, 0);
+}
+
+void
 labels_move(int to)
 {
+	int otop, osel;
+
+	otop = lltop;
+	osel = lsel;
 	if (to >= ms->folders.n) {
 		to = ms->folders.n - 1;
 	}
@@ -1877,11 +2147,155 @@ labels_move(int to)
 	} else if (lsel >= lltop + ROWS) {
 		lltop = lsel - ROWS + 1;
 	}
-	draw_labels();
+	labels_shown(otop, osel);
 }
 
-/* G on the list: the labels, with the open folder selected. */
+/* Partial drawing */
+
+/* Screen row r of the screen shown, erased past its end. */
 static void
+draw_at(int r)
+{
+	Coord y;
+
+	y = (Coord)(ROW_TOP + r * ROW_H);
+	if (screen == SCR_LIST && ltop + r < nhdr) {
+		draw_row(ltop + r);
+	} else if (screen == SCR_LABELS && lltop + r < ms->folders.n) {
+		draw_label(lltop + r);
+	} else if (screen == SCR_VIEW && vtop + r < view_rows()) {
+		view_row((UInt16)(vtop + r), y);
+	} else {
+		erase(0, y, SCR_W, ROW_H);
+	}
+}
+
+static void
+invert_at(int r)
+{
+	RectangleType b;
+
+	b.topLeft.x = 0;
+	b.topLeft.y = (Coord)(ROW_TOP + r * ROW_H);
+	b.extent.x = SCR_W;
+	b.extent.y = ROW_H;
+	WinInvertRectangle(&b, 0);
+}
+
+/*
+ * Moves screen rows from to to - 1 up by rows (down when by is negative)
+ * with WinScrollRectangle. Gives the rows left empty, one bit a row.
+ */
+static UInt16
+rows_scroll(int from, int to, int by)
+{
+	RectangleType r, v;
+	int a, n;
+
+	a = by < 0 ? -by : by;
+	n = to - from;
+	if (a == 0 || n <= 0) {
+		return 0;
+	}
+	if (a >= n) {
+		return (UInt16)(((1 << n) - 1) << from);
+	}
+	r.topLeft.x = 0;
+	r.topLeft.y = (Coord)(ROW_TOP + from * ROW_H);
+	r.extent.x = SCR_W;
+	r.extent.y = (Coord)(n * ROW_H);
+	WinScrollRectangle(&r, by > 0 ? winUp : winDown, (Coord)(a * ROW_H), &v);
+	return (UInt16)(((1 << a) - 1) << (by > 0 ? to - a : from));
+}
+
+/*
+ * The rows after the top went from otop to top and the highlight from
+ * osel to at (-1 for none): scrolls the rows still in view, draws those
+ * that came into view and the rows in more, and inverts the old and new
+ * highlight where they weren't drawn.
+ */
+static void
+rows_update(int otop, int top, int osel, int at, UInt16 more)
+{
+	UInt16 m;
+	int r;
+
+	m = (UInt16)(more | rows_scroll(0, ROWS, top - otop));
+	if (osel != at) {
+		r = osel - top;
+		if (osel >= 0 && r >= 0 && r < ROWS && !(m & (1 << r))) {
+			invert_at(r);
+		}
+		r = at - top;
+		if (at >= 0 && r >= 0 && r < ROWS && !(m & (1 << r))) {
+			invert_at(r);
+		}
+	}
+	for (r = 0; r < ROWS; r ++) {
+		if (m & (1 << r)) {
+			draw_at(r);
+		}
+	}
+}
+
+/*
+ * Test only (the debug record's PM_PALM_DEBUG_DRAW, key Z): times 10 whole
+ * redraws of the rows against 10 one-row moves, then puts the rows back
+ * where they were and draws the screen whole, so a test can compare it
+ * with what was on the screen before.
+ */
+void
+draw_test(void)
+{
+	UInt32 t0, t1, t2, tps;
+	int k, by, at[4];
+	UInt16 vt;
+	char s[80];
+
+	if (!ready || screen == SCR_LOG) {
+		return;
+	}
+	at[0] = sel;
+	at[1] = ltop;
+	at[2] = lsel;
+	at[3] = lltop;
+	vt = vtop;
+	t0 = TimGetTicks();
+	for (k = 0; k < 10; k ++) {
+		if (screen == SCR_LIST) {
+			draw_list();
+		} else if (screen == SCR_VIEW) {
+			draw_view();
+		} else {
+			draw_labels();
+		}
+	}
+	t1 = TimGetTicks();
+	by = (screen == SCR_LIST ? sel : screen == SCR_VIEW ? vtop : lsel) > 0 ? -1 : 1;
+	for (k = 0; k < 10; k ++, by = -by) {
+		if (screen == SCR_LIST) {
+			list_move(sel + by);
+		} else if (screen == SCR_VIEW) {
+			view_scroll(by);
+		} else {
+			labels_move(lsel + by);
+		}
+	}
+	t2 = TimGetTicks();
+	tps = SysTicksPerSecond();
+	StrPrintF(s, "Draw test: 10 whole %lu ms, 10 moves %lu ms",
+		(unsigned long)((t1 - t0) * 1000UL / tps), (unsigned long)((t2 - t1) * 1000UL / tps));
+	applog(s);
+	sel = at[0];
+	ltop = at[1];
+	lsel = at[2];
+	lltop = at[3];
+	vtop = vt;
+	mail_draw();
+}
+
+/* G then L: the labels, with the open folder selected. */
+void
 labels_show(void)
 {
 	int i;
@@ -1904,29 +2318,31 @@ op_list(pm_sess *ss, void *arg)
 	return labels_due ? list_folders() : PM_OK;
 }
 
-/* R on the labels: LIST again (connecting if need be, which lists too). */
-static void
+/* Shift-N on the labels: LIST again (connecting if need be, which lists too). */
+void
 labels_refresh(void)
 {
 	labels_due = true;
+	busy("Getting the labels");
 	sess_run(op_list, NULL, true);
+	prog_end();
 	if (screen == SCR_LABELS) {
 		labels_move(lsel);
 	}
 }
 
-/* Enter on the labels: that folder's cached list at once, then a sync. */
+/* The folder's cached list at once, then a sync. */
 static void
-labels_open(void)
+open_folder(const char *name)
 {
-	if (StrCompare(ms->folders.b[lsel].name, ms->folder) == 0) {
+	if (StrCompare(name, ms->folder) == 0) {
 		back_to_list();
 		return;
 	}
-	if (set_folder(ms->folders.b[lsel].name) != PM_OK) {
+	if (set_folder(name) != PM_OK) {
 		StrCopy(status, "Cache can't be opened");
 		status_err = true;
-		labels_head();
+		head_refresh();
 		return;
 	}
 	/* Whatever the session has selected isn't this folder. */
@@ -1937,9 +2353,52 @@ labels_open(void)
 	reload();
 }
 
+/* Enter on the labels: the one selected. */
+/* Folders on the label screen. */
+int
+labels_n(void)
+{
+	return ms->folders.n;
+}
+
+void
+labels_open(void)
+{
+	open_folder(ms->folders.b[lsel].name);
+}
+
+/*
+ * G then I, T or A: Inbox (which 0), or the folder with the SPECIAL-USE
+ * flag which (PM_BOX_SENT, PM_BOX_ALL) in the label list.
+ */
+void
+go_folder(int which)
+{
+	int i;
+
+	if (which == 0) {
+		open_folder("INBOX");
+		return;
+	}
+	for (i = 0; i < ms->folders.n; i ++) {
+		if (ms->folders.b[i].flags & which) {
+			open_folder(ms->folders.b[i].name);
+			return;
+		}
+	}
+	if (ms->folders.n <= 1) {
+		StrCopy(status, "No labels yet, get mail first");
+	} else {
+		StrCopy(status, which == PM_BOX_SENT ? "This server has no Sent folder"
+			: "This server has no All Mail folder");
+	}
+	status_err = false;
+	applog(status);
+	head_refresh();
+}
+
 /* Reply, reply all and forward */
 
-enum { RE_REPLY, RE_ALL, RE_FWD };
 
 static int
 op_env(pm_sess *ss, void *arg)
@@ -1947,6 +2406,7 @@ op_env(pm_sess *ss, void *arg)
 	(void)ss;
 	(void)arg;
 	prog_what = "Reply fields";
+	prog_stage("Getting the reply fields");
 	return pm_imap_envelope(&ms->im, ms->curh.uid, &ms->msg.env);
 }
 
@@ -1966,7 +2426,9 @@ reply_fields(void)
 	}
 	t0 = pm_plat_msec();
 	quiet = true;
+	busy("Getting ready to reply");
 	err = pm_sess_run(&sess, op_env, NULL, 1);
+	prog_end();
 	quiet = false;
 	if (err != PM_OK) {
 		MemSet(&ms->msg.env, sizeof ms->msg.env, 0);
@@ -1985,7 +2447,7 @@ reply_fields(void)
 	}
 }
 
-static void
+void
 reply(int kind)
 {
 	pm_imap_env *e;
@@ -2046,17 +2508,19 @@ reply(int kind)
 	}
 }
 
-/* Switch to the next account: its cached list at once, then a sync. */
+/* Switch to the next account (by 1) or the one before (by -1): its cached list at once, then a sync. */
 static Boolean open_account(UInt16 idx);
 
-static void
-switch_account(void)
+void
+switch_account(int by)
 {
 	if (acct_n < 2 || !ready) {
 		return;
 	}
 	prog_what = "Logout";
+	busy("Logging out");
 	session_close(true);
+	prog_end();
 	if (cache_ok) {
 		pm_cache_close(&ms->cache);
 		cache_ok = false;
@@ -2072,10 +2536,10 @@ switch_account(void)
 	status_err = false;
 	screen = SCR_LOG;
 	say_on_screen = true;
-	WinEraseWindow();
-	draw_head("pMail", "Switching account");
+	chrome(SCR_LOG);
+	draw_head("", "Switching account");
 	say_clear();
-	if (!open_account((UInt16)((acct_idx + 1) % acct_n))) {
+	if (!open_account((UInt16)((acct_idx + acct_n + by) % acct_n))) {
 		return;
 	}
 	if (nhdr == 0) {
@@ -2086,241 +2550,11 @@ switch_account(void)
 	reload();
 }
 
-/* Keys */
-
-static int
-map_key(EventPtr e)
-{
-	WChar c;
-	UInt16 code;
-
-	c = e->data.keyDown.chr;
-	code = e->data.keyDown.keyCode;
-	if (c == AS_VIRTUAL_KEY) {
-		switch (code & 0xFF) {
-		case ICODE_UP_ARROW:
-			return (code & ICODE_FUNCTION) ? K_PGUP : K_UP;
-		case ICODE_DOWN_ARROW:
-			return (code & ICODE_FUNCTION) ? K_PGDN : K_DOWN;
-		case ICODE_RETURN:
-			return K_ENTER;
-		case ICODE_ESC:
-			return K_BACK;
-		default:
-			return K_NONE;
-		}
-	}
-	switch (c) {
-	case chrUpArrow:
-	case vchrPrevField:
-		return K_UP;
-	case chrDownArrow:
-	case vchrNextField:
-		return K_DOWN;
-	case vchrPageUp:
-		return K_PGUP;
-	case vchrPageDown:
-	case ' ':
-		return K_PGDN;
-	case chrLineFeed:
-	case chrCarriageReturn:
-		return K_ENTER;
-	case chrEscape:
-	case chrBackspace:
-		return K_BACK;
-	case 'm':
-	case 'M':
-		return K_MORE;
-	case 'r':
-	case 'R':
-		return K_RELOAD;
-	case 'n':
-	case 'N':
-		return K_NEXT;
-	case 'p':
-	case 'P':
-		return K_PREV;
-	case 'a':
-	case 'A':
-	case chrHorizontalTabulation:
-		return K_ACCT;
-	case 's':
-	case 'S':
-		return K_SETUP;
-	case 'c':
-	case 'C':
-		return K_COMPOSE;
-	case 'd':
-	case 'D':
-		return K_DRAFT;
-	case 'l':
-	case 'L':
-		return K_REPLYALL;
-	case 'f':
-	case 'F':
-		return K_FORWARD;
-	case 'e':
-	case 'E':
-		return K_ARCHIVE;
-	case '#':
-	case chrDelete:
-		return K_DELETE;
-	case 'g':
-	case 'G':
-		return K_LABELS;
-	default:
-		return K_NONE;
-	}
-}
-
-Boolean
-mail_key(EventPtr e)
-{
-	char s[48];
-	int k;
-
-	k = map_key(e);
-	if (k != K_NONE && screen != SCR_LOG && status[0] != 0) {
-		status[0] = 0;
-		status_err = false;
-	}
-	if (k == K_NONE) {
-		/* System keys (Home, Find and so on) go on to Palm OS. */
-		if (e->data.keyDown.modifiers & commandKeyMask) {
-			return false;
-		}
-		StrPrintF(s, "Key 0x%lx code 0x%lx mods 0x%lx",
-			(unsigned long)e->data.keyDown.chr,
-			(unsigned long)e->data.keyDown.keyCode,
-			(unsigned long)e->data.keyDown.modifiers);
-		applog(s);
-		return true;
-	}
-	switch (screen) {
-	case SCR_LIST:
-		if (k == K_UP) {
-			list_move(sel - 1);
-		} else if (k == K_DOWN) {
-			list_move(sel + 1);
-		} else if (k == K_PGUP) {
-			list_move(sel - (ROWS - 1));
-		} else if (k == K_PGDN) {
-			list_move(sel + (ROWS - 1));
-		} else if (k == K_ENTER) {
-			open_msg(sel);
-		} else if (k == K_RELOAD) {
-			say_on_screen = false;
-			reload();
-		} else if (k == K_ACCT) {
-			switch_account();
-		} else if (k == K_SETUP) {
-			setup_settings();
-		} else if (k == K_COMPOSE) {
-			compose_new();
-		} else if (k == K_DRAFT) {
-			compose_draft();
-			head_refresh();
-		} else if (k == K_ARCHIVE) {
-			list_remove(PM_Q_ARCHIVE);
-		} else if (k == K_DELETE) {
-			list_remove(PM_Q_TRASH);
-		} else if (k == K_LABELS) {
-			labels_show();
-		}
-		break;
-	case SCR_LABELS:
-		if (k == K_UP) {
-			labels_move(lsel - 1);
-		} else if (k == K_DOWN) {
-			labels_move(lsel + 1);
-		} else if (k == K_PGUP) {
-			labels_move(lsel - (ROWS - 1));
-		} else if (k == K_PGDN) {
-			labels_move(lsel + (ROWS - 1));
-		} else if (k == K_ENTER) {
-			labels_open();
-		} else if (k == K_RELOAD) {
-			labels_refresh();
-		} else if (k == K_BACK) {
-			back_to_list();
-		}
-		break;
-	case SCR_VIEW:
-		if (k == K_UP) {
-			view_scroll(-1);
-		} else if (k == K_DOWN) {
-			view_scroll(1);
-		} else if (k == K_PGUP) {
-			view_scroll(-(ROWS - 1));
-		} else if (k == K_PGDN) {
-			view_scroll(ROWS - 1);
-		} else if (k == K_MORE) {
-			load_rest();
-		} else if (k == K_NEXT) {
-			view_step(1);
-		} else if (k == K_PREV) {
-			view_step(-1);
-		} else if (k == K_RELOAD) {
-			reply(RE_REPLY);
-		} else if (k == K_REPLYALL) {
-			reply(RE_ALL);
-		} else if (k == K_FORWARD) {
-			reply(RE_FWD);
-		} else if (k == K_ARCHIVE) {
-			view_remove(PM_Q_ARCHIVE);
-		} else if (k == K_DELETE) {
-			view_remove(PM_Q_TRASH);
-		} else if (k == K_BACK) {
-			back_to_list();
-		}
-		break;
-	default:
-		if (k == K_SETUP) {
-			setup_settings();
-			break;
-		}
-		if (!ready) {
-			break;
-		}
-		if (k == K_ENTER || k == K_RELOAD) {
-			say_clear();
-			reload();
-		} else if (k == K_BACK && nhdr > 0) {
-			back_to_list();
-		} else if (k == K_ACCT) {
-			switch_account();
-		}
-		break;
-	}
-	return true;
-}
-
-Boolean
-mail_pen(Coord x, Coord y)
-{
-	int row;
-
-	(void)x;
-	if (screen != SCR_LIST || y < ROW_TOP || nhdr == 0) {
-		return false;
-	}
-	row = ltop + (y - ROW_TOP) / ROW_H;
-	if (row >= nhdr || row >= ltop + ROWS) {
-		return true;
-	}
-	status[0] = 0;
-	status_err = false;
-	if (row == sel) {
-		open_msg(row);
-	} else {
-		list_move(row);
-	}
-	return true;
-}
-
 void
 mail_draw(void)
 {
+	drawn_for = -1;
+	keys_menu_reset();   /* a form opened again has a new menu bar */
 	switch (screen) {
 	case SCR_LIST:
 		ndrafts = compose_drafts(ms->acct.address);
@@ -2333,6 +2567,7 @@ mail_draw(void)
 		draw_labels();
 		break;
 	default:
+		chrome(SCR_LOG);
 		break;
 	}
 }
@@ -2354,7 +2589,7 @@ open_account(UInt16 idx)
 		StrPrintF(s, "Account %lu of %lu can't be read (0x%lx)",
 			(unsigned long)idx + 1, (unsigned long)acct_n, (unsigned long)err);
 		say(s);
-		draw_head("pMail", "Account can't be read");
+		draw_head("", "Account can't be read");
 		return false;
 	}
 	if (ms->acct.via == PM_VIA_DIRECT) {
@@ -2396,7 +2631,7 @@ open_account(UInt16 idx)
 	if (perr != PM_OK) {
 		StrPrintF(s, "Cache: %s (%ld)", pm_err_text(perr), (long)perr);
 		say(s);
-		draw_head("pMail", "Cache can't be opened");
+		draw_head("", "Cache can't be opened");
 		return false;
 	}
 	cache_ok = true;
@@ -2457,7 +2692,9 @@ mail_send_prepare(pm_tls **t, pm_rand **r)
 		return PM_OK;
 	}
 	prog_what = "Logout";
+	busy("Logging out");
 	session_close(true);
+	prog_end();
 	if (tls == NULL) {
 		err = tls_alloc();
 		if (err != PM_OK) {
@@ -2539,8 +2776,9 @@ mail_start(UInt16 first)
 	applog_open();
 	screen = SCR_LOG;
 	say_on_screen = true;
-	WinEraseWindow();
-	draw_head("pMail", "Enter connects again");
+	drawn_for = -1;
+	chrome(SCR_LOG);
+	draw_head("", "Enter connects again");
 	say_clear();
 	pm_palm_status = net_status;
 
@@ -2549,7 +2787,7 @@ mail_start(UInt16 first)
 	lines = (UInt16 *)pm_palm_new(LINES_MAX * sizeof *lines);
 	if (ms == NULL || text == NULL || lines == NULL) {
 		say("Not enough memory to start");
-		draw_head("pMail", "Not enough memory to start");
+		draw_head("", "Not enough memory to start");
 		return true;
 	}
 	MemSet(ms, sizeof *ms, 0);
@@ -2599,7 +2837,9 @@ mail_stop(void)
 			logout = pm_plat_msec() - sess.last < sess.idle_ms;
 			pm_conn_set_timeout(&ms->conn, EXIT_MS);
 			pm_palm_close_ms = 1000;
+			prog_begin("Logging out");
 			session_close(logout);
+			prog_end();
 			pm_palm_close_ms = 5000;
 			StrPrintF(s, "Closed %s in %lu ms", logout ? "with LOGOUT" : "without LOGOUT",
 				(unsigned long)(pm_plat_msec() - t0));
@@ -2631,43 +2871,8 @@ mail_stop(void)
 
 /* Login test */
 
-static Boolean test_esc;
-
-static int
-test_progress(void *ctx, unsigned long bytes)
-{
-	SysEventType e;
-	RectangleType r;
-	FormPtr f;
-	Int16 x, y;
-	Boolean down;
-
-	(void)ctx;
-	pm_palm_stir((UInt32)bytes);
-	if (!EvtKeyQueueEmpty() && EvtDequeueKeyEvent(&e, 1) == errNone
-		&& is_escape(e.data.keyDown.chr, e.data.keyDown.keyCode))
-	{
-		EvtDequeueKeyEvent(&e, 0);
-		test_esc = true;
-		return 1;
-	}
-	/* The pen held on setup's Cancel button stops it too. */
-	EvtGetPen(&x, &y, &down);
-	f = FrmGetActiveForm();
-	/* EvtGetPen gives the point in the draw window, TestForm's here. */
-	if (down && f != NULL && FrmGetFormId(f) == TestForm) {
-		FrmGetObjectBounds(f, FrmGetObjectIndex(f, BtnTestStop), &r);
-		if (RctPtInRectangle(x, y, &r)) {
-			test_esc = true;
-			return 1;
-		}
-	}
-	return 0;
-}
-
 int
-mail_test_login(pm_account *a, void (*note)(const char *), char *server,
-	UInt16 max)
+mail_test_login(pm_account *a, char *server, UInt16 max)
 {
 	struct { pm_conn conn; pm_imap im; } *t;
 	pm_conn_psk *ps;
@@ -2684,7 +2889,7 @@ mail_test_login(pm_account *a, void (*note)(const char *), char *server,
 	}
 	MemSet(t, sizeof *t, 0);
 	old = pm_palm_status;
-	pm_palm_status = note;
+	pm_palm_status = applog;
 	err = PM_OK;
 	ps = NULL;
 	account_conn_cfg(a, &cfg);
@@ -2716,9 +2921,8 @@ mail_test_login(pm_account *a, void (*note)(const char *), char *server,
 	if (opened) {
 		pm_imap_io_conn(&io, &t->conn);
 		pm_imap_init(&t->im, &io);
-		t->im.progress = test_progress;
-		test_esc = false;
-		note("Logging in");
+		t->im.progress = progress;
+		prog_stage("Logging in");
 		err = pm_imap_greeting(&t->im);
 		if (err == PM_OK) {
 			err = pm_imap_login(&t->im, a->address, a->password);

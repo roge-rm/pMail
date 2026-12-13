@@ -3,6 +3,7 @@
 
 #include "pm_queue.h"
 #include "pm_plat.h"
+#include "pm_prog.h"
 
 /*
  * Record 0: "pMQ2", entry count (2 bytes), then each entry: uid 4,
@@ -75,7 +76,7 @@ pm_queue_open(pm_queue *q, const char *store)
 		e->tries = p[9];
 		memcpy(e->folder, p + 10, name);
 		e->folder[name - 1] = 0;
-		if (e->op >= PM_Q_SEEN && e->op <= PM_Q_ARCHIVE && e->uid != 0) {
+		if (e->op >= PM_Q_SEEN && e->op <= PM_Q_UNSEEN && e->uid != 0) {
 			q->n ++;
 		}
 	}
@@ -118,20 +119,33 @@ int
 pm_queue_add(pm_queue *q, int op, const char *folder,
 	unsigned long uidvalidity, unsigned long uid)
 {
-	pm_queue_ent *e;
-	int i;
+	pm_queue_ent *e, old;
+	int i, other, at;
 
-	if (uid == 0 || op < PM_Q_SEEN || op > PM_Q_ARCHIVE
+	if (uid == 0 || op < PM_Q_SEEN || op > PM_Q_UNSEEN
 		|| strlen(folder) >= PM_CACHE_NAME)
 	{
 		return PM_ERR_PARAM;
 	}
+	other = op == PM_Q_SEEN ? PM_Q_UNSEEN : op == PM_Q_UNSEEN ? PM_Q_SEEN : 0;
+	at = -1;
 	for (i = 0; i < q->n; i ++) {
 		e = &q->e[i];
-		if (e->uid == uid && e->op == op && e->uidvalidity == uidvalidity
-			&& strcmp(e->folder, folder) == 0)
+		if (e->uid != uid || e->uidvalidity != uidvalidity
+			|| strcmp(e->folder, folder) != 0)
 		{
+			continue;
+		}
+		if (e->op == op) {
 			return PM_OK;
+		}
+		if (e->op == other) {
+			/* Read then unread (or the other way): only the last goes. */
+			old = *e;
+			at = i;
+			memmove(e, e + 1, sizeof *e * (unsigned long)(q->n - i - 1));
+			q->n --;
+			break;
 		}
 	}
 	if (q->n >= PM_QUEUE_MAX) {
@@ -144,7 +158,14 @@ pm_queue_add(pm_queue *q, int op, const char *folder,
 	e->op = (unsigned char)op;
 	strcpy(e->folder, folder);
 	if (save(q) != PM_OK) {
+		/* Back as it was, with the entry this one replaced in its place. */
 		q->n --;
+		if (at >= 0) {
+			memmove(&q->e[at + 1], &q->e[at],
+				sizeof *e * (unsigned long)(q->n - at));
+			q->e[at] = old;
+			q->n ++;
+		}
 		return PM_ERR_STORE;
 	}
 	return PM_OK;
@@ -182,11 +203,13 @@ pm_queue_apply(const pm_queue *q, pm_cache *c, const char *folder)
 		if (k < 0) {
 			continue;
 		}
-		if (e->op == PM_Q_SEEN) {
+		if (e->op == PM_Q_SEEN || e->op == PM_Q_UNSEEN) {
+			int want = e->op == PM_Q_SEEN ? PM_IMAP_SEEN : 0;
+
 			err = pm_cache_hdr(c, k, &h);
-			if (err == PM_OK && !(h.flags & PM_IMAP_SEEN)) {
+			if (err == PM_OK && (h.flags & PM_IMAP_SEEN) != want) {
 				err = pm_cache_hdr_flags(c, e->uid, (unsigned char)(h.flags
-					| PM_IMAP_SEEN));
+					^ PM_IMAP_SEEN));
 			}
 		} else {
 			err = pm_cache_drop(c, e->uid);
@@ -247,12 +270,19 @@ pm_queue_send(pm_queue *q, pm_imap *im, pm_cache *c, const char *folder,
 	unsigned long uid, int *sent)
 {
 	pm_queue_ent *e;
-	int i, err, there, drop, changed, gave;
+	int i, err, there, drop, changed, gave, total, done;
 
 	*sent = 0;
 	changed = 0;
 	gave = 0;
 	err = PM_OK;
+	total = 0;
+	for (i = 0; i < q->n; i ++) {
+		if (strcmp(q->e[i].folder, folder) == 0 && (uid == 0 || q->e[i].uid == uid)) {
+			total ++;
+		}
+	}
+	done = 0;
 	i = 0;
 	while (i < q->n) {
 		e = &q->e[i];
@@ -260,9 +290,14 @@ pm_queue_send(pm_queue *q, pm_imap *im, pm_cache *c, const char *folder,
 			i ++;
 			continue;
 		}
+		done ++;
+		if (pm_prog(PM_PROG_COUNT, (unsigned long)done, (unsigned long)total)) {
+			err = PM_ERR_CANCEL;
+			break;
+		}
 		drop = 1;
 		err = PM_OK;
-		if (e->op != PM_Q_SEEN) {
+		if (e->op == PM_Q_TRASH || e->op == PM_Q_ARCHIVE) {
 			err = pm_imap_specials(im);
 			if (err != PM_OK && err != PM_ERR_IMAP_NO && err != PM_ERR_IMAP_BAD) {
 				break;
@@ -272,6 +307,7 @@ pm_queue_send(pm_queue *q, pm_imap *im, pm_cache *c, const char *folder,
 			/* The server has nowhere to archive to: back in the list. */
 			gave = 1;
 		} else if (e->uidvalidity == im->uidvalidity && (e->op == PM_Q_SEEN
+			|| e->op == PM_Q_UNSEEN
 			|| strcmp(folder, e->op == PM_Q_TRASH ? im->trash : im->allmail) != 0))
 		{
 			/* Above, nothing to do for archive in the archive or delete in Trash. */
@@ -279,6 +315,8 @@ pm_queue_send(pm_queue *q, pm_imap *im, pm_cache *c, const char *folder,
 				/* A refused LIST counts as a refusal of this one. */
 			} else if (e->op == PM_Q_SEEN) {
 				err = pm_imap_seen(im, e->uid);
+			} else if (e->op == PM_Q_UNSEEN) {
+				err = pm_imap_unseen(im, e->uid);
 			} else if (e->op == PM_Q_TRASH) {
 				err = pm_imap_trash(im, e->uid);
 			} else {

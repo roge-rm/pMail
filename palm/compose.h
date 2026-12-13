@@ -1,13 +1,13 @@
 /*
  * Compose and send: the To, Cc, Subject and body are Palm fields on the
- * ComposeForm. Ctrl-S sends through the account's connection path to its
+ * ComposeForm. Ctrl-Enter sends through the account's connection path to its
  * SMTP host. A failed send keeps a draft in the "pMail Drafts" database
  * (one record per draft, with the account's address), reopened from the
  * list.
  *
  * Keys: Tab and Shift-Tab (or Enter on the one line fields) move between
- * fields, Ctrl-S or Ctrl-Enter sends, Escape cancels (and asks whether to
- * keep what was typed as a draft).
+ * fields, Ctrl-Enter sends, Ctrl-S saves the draft and goes on, Escape
+ * cancels (and asks whether to keep what was typed as a draft).
  */
 #ifndef COMPOSE_H
 #define COMPOSE_H

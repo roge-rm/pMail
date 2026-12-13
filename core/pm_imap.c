@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include "pm_imap.h"
+#include "pm_prog.h"
 
 /* Token types */
 #define T_EOL   1
@@ -1365,6 +1366,12 @@ fetch_items(pm_imap *im, unsigned long seq)
 		} else {
 			im->n ++;
 		}
+		if (im->n + im->over > im->expect) {
+			im->expect = 0;   /* more than the guess: count without a total */
+		}
+		if (pm_prog(PM_PROG_COUNT, im->n + im->over, im->expect)) {
+			return im->err = PM_ERR_CANCEL;
+		}
 	} else if (h == NULL && any) {
 		im->n ++;
 	}
@@ -1929,6 +1936,8 @@ pm_imap_headers(pm_imap *im, unsigned long top, pm_imap_hdr *h, int max,
 	im->mode = M_HDRS;
 	im->dst = h;
 	im->n = 0;
+	im->over = 0;
+	im->expect = im->hi - im->lo + 1;
 	err = command(im);
 	if (err != PM_OK) {
 		return err;
@@ -1969,6 +1978,8 @@ pm_imap_headers_uid(pm_imap *im, unsigned long from_uid, pm_imap_hdr *h,
 	im->hi = (unsigned long)max;
 	im->n = 0;
 	im->over = 0;
+	/* UIDs can have gaps, so this is at most what comes. */
+	im->expect = im->uidnext > from_uid ? im->uidnext - from_uid : 0;
 	err = command(im);
 	if (err != PM_OK) {
 		return err;
@@ -2162,8 +2173,8 @@ pm_imap_body_fetch(pm_imap *im, pm_imap_body *b, unsigned long cap,
 	return PM_OK;
 }
 
-int
-pm_imap_seen(pm_imap *im, unsigned long uid)
+static int
+seen_store(pm_imap *im, unsigned long uid, const char *how)
 {
 	if (uid == 0) {
 		return PM_ERR_PARAM;
@@ -2171,8 +2182,20 @@ pm_imap_seen(pm_imap *im, unsigned long uid)
 	cmd_begin(im);
 	cmd_add(im, "UID STORE ");
 	cmd_num(im, uid);
-	cmd_add(im, " +FLAGS.SILENT (\\Seen)");
+	cmd_add(im, how);
 	return command(im);
+}
+
+int
+pm_imap_seen(pm_imap *im, unsigned long uid)
+{
+	return seen_store(im, uid, " +FLAGS.SILENT (\\Seen)");
+}
+
+int
+pm_imap_unseen(pm_imap *im, unsigned long uid)
+{
+	return seen_store(im, uid, " -FLAGS.SILENT (\\Seen)");
 }
 
 /* Before a LIST that finds Trash and the archive. */

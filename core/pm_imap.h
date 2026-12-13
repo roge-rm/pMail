@@ -192,6 +192,7 @@ typedef struct {
 	unsigned long omax, olen, fed, litlen;
 	int stopped;
 	unsigned long over;            /* entries past the room given */
+	unsigned long expect;          /* headers a fetch should bring, for pm_prog; 0 if not known */
 	pm_imap_hdr oh;                /* the entry being read past it */
 	/* Trash and where archive goes, once pm_imap_specials has run; "" for none */
 	int specials;
@@ -276,6 +277,9 @@ int pm_imap_body_fetch(pm_imap *im, pm_imap_body *b, unsigned long cap,
 
 /* Set \Seen on a message (UID STORE), as opening it should. */
 int pm_imap_seen(pm_imap *im, unsigned long uid);
+
+/* Clear \Seen, to mark it unread. */
+int pm_imap_unseen(pm_imap *im, unsigned long uid);
 
 /*
  * Find Trash and the archive with one LIST, into im->trash and im->allmail.

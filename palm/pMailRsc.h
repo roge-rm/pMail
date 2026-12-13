@@ -1,4 +1,36 @@
 #define MainForm 1000
+
+/* The list, view and labels on MainForm (mailview.c) */
+#define BtnGetMail 1020
+#define BtnNew 1021
+#define BtnLabels 1022
+#define BtnDone 1023
+#define BtnReply 1024
+#define BtnPrev 1025
+#define BtnNext 1026
+#define BtnLblOpen 1027
+#define BtnLblCancel 1028
+#define BtnScrUp 1029
+#define BtnScrDown 1030
+#define MainMenu 1200
+#define MnNew 1201
+#define MnReply 1202
+#define MnReplyAll 1203
+#define MnForward 1204
+#define MnArchive 1205
+#define MnDelete 1206
+#define MnRead 1207
+#define MnUnread 1208
+#define MnGetMail 1210
+#define MnLabels 1211
+#define MnNextAcct 1212
+#define MnPrevAcct 1213
+#define MnSettings 1220
+#define MnAbout 1221
+#define MnKeys 1222
+#define AboutAlert 1300
+#define KeysForm 1310
+#define BtnKeysOk 1311
 #define ComposeForm 1001
 #define FldTo 1010
 #define FldCc 1011
@@ -56,9 +88,6 @@
 #define FldHelpHost 1155
 #define FldHelpPort 1156
 #define BtnSrvDone 1157
-
-#define TestForm 1160
-#define BtnTestStop 1161
 
 #define FailForm 1170
 #define FldFailText 1171

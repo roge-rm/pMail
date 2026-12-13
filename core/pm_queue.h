@@ -2,7 +2,8 @@
  * Changes waiting for the server, one queue per account: delete (move to
  * Trash, or expunge without one), archive (move to the archive folder,
  * All Mail on Gmail, which takes it out of the Inbox or off the label
- * it's in) and \Seen from reading, each in the folder it was made in.
+ * it's in), \Seen set from reading or marking read and \Seen cleared
+ * from marking unread, each in the folder it was made in.
  * Archive in the archive and delete in Trash do nothing.
  *
  * The queue is one record in its own pm_plat store, read whole when it's
@@ -27,6 +28,7 @@
 #define PM_Q_SEEN     1
 #define PM_Q_TRASH    2
 #define PM_Q_ARCHIVE  3
+#define PM_Q_UNSEEN   4     /* \Seen cleared */
 
 typedef struct {
 	unsigned long uid, uidvalidity;
@@ -45,7 +47,8 @@ int pm_queue_open(pm_queue *q, const char *store);
 
 /*
  * Add a change and write the queue. The same change twice is kept once.
- * PM_ERR_NOMEM if the queue is full.
+ * PM_Q_SEEN takes out a waiting PM_Q_UNSEEN of the same message and the
+ * other way round, so the last one counts. PM_ERR_NOMEM if the queue is full.
  */
 int pm_queue_add(pm_queue *q, int op, const char *folder,
 	unsigned long uidvalidity, unsigned long uid);
@@ -55,7 +58,7 @@ int pm_queue_count(const pm_queue *q, const char *folder);
 
 /*
  * Show what's waiting in the cache's current folder (named folder): deleted
- * and archived messages dropped, \Seen set. Only entries with the cache's
+ * and archived messages dropped, \Seen set or cleared. Only entries with the cache's
  * UIDVALIDITY count.
  */
 int pm_queue_apply(const pm_queue *q, pm_cache *c, const char *folder);
@@ -71,7 +74,8 @@ int pm_queue_apply(const pm_queue *q, pm_cache *c, const char *folder);
  * the last time, or from another UIDVALIDITY) has its message cached
  * again by the next sync, as c's pm_cache_refetch does; c may be NULL.
  * An archive on a server with no archive folder is given up on too, and
- * a refused LIST for Trash and the archive counts as a refusal.
+ * a refused LIST for Trash and the archive counts as a refusal. Each
+ * entry is counted to pm_prog first, which can stop it (PM_ERR_CANCEL).
  */
 int pm_queue_send(pm_queue *q, pm_imap *im, pm_cache *c, const char *folder,
 	unsigned long uid, int *sent);

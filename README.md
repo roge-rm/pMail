@@ -19,26 +19,26 @@ Install pMail.prc from the release with HotSync, or beam it from another Palm. S
 
 The first time you open pMail it walks you through adding an account: the mail service (Gmail or Other), your address and password (an app password for Gmail), the IMAP and SMTP hosts and ports for Other, then Pollen's pairing identity and key and the forward secrecy setting. It tries to log in and says what went wrong if it can't. Everything is done with the keyboard.
 
-On the list:
-- Up and Down move, Fn with Up or Down moves a page, Enter opens a message.
-- R syncs, C writes a new message, D opens your newest draft.
+The keys follow Gmail's:
+- J or N and K or P move to the older and newer message: the selection on the list, the next or previous message when one is open. Up and Down do the same on the list and scroll a message, Fn with them moves a page.
+- O or Enter opens, U or Escape goes back to the list.
+- Space pages; at the end of a message that was cut off it loads the rest.
+- C writes a new message, R replies, A replies to all, F forwards (without its attachments).
 - E archives, # deletes (moves to Trash).
-- G opens your folders or labels: Inbox, then the special ones (Gmail's by their short names), then yours.
-- A or Tab switches account, S opens Settings.
+- Shift-I and Shift-U mark read and unread, Shift-N gets new mail.
+- G then I goes to the Inbox, G then L to your folders or labels, G then T to Sent, G then A to All Mail, G then D opens your newest draft.
+- Tab switches to the next account, Shift-Tab the one before.
+- ? shows the keys.
 
-In a message:
-- Up and Down scroll, Space pages, N and P go to the next and previous message, Escape goes back.
-- M loads the rest of a message that was cut off.
-- R replies, L replies to all, F forwards (without its attachments).
-- E archives, # deletes.
+Settings and the rest are on the menu (the Menu key or a tap on the title).
 
-In compose, Tab or Enter moves to the next field, Ctrl-S sends and Escape asks whether to keep a draft. If a send fails, pMail keeps a draft and shows why.
+In compose, Tab or Enter moves to the next field, Ctrl-Enter sends, Ctrl-S saves a draft and Escape asks whether to keep one. If a send fails, pMail keeps a draft and shows why.
 
 Archive moves a message to the server's archive folder (All Mail on Gmail). A server with no archive folder has no archive. Delete moves it to Trash, or deletes it for good on a server with no Trash folder.
 
-Archives, deletes and messages marked read while you're offline wait in a queue and go to the server the next time pMail connects.
+Archives, deletes and messages marked read or unread while you're offline wait in a queue and go to the server the next time pMail connects.
 
-Settings has your accounts (add, edit, delete), how much of each message to fetch (2 to 16 KB, M fetches more), the cache size (100 KB, 300 KB or 1 MB) and how much of it is used.
+Settings has your accounts (add, edit, delete), how much of each message to fetch (2 to 16 KB, Space at the end fetches more), the cache size (100 KB, 300 KB or 1 MB) and how much of it is used.
 
 Attachments stay on the server; pMail shows their names and sizes.
 
