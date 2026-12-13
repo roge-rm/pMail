@@ -1,6 +1,6 @@
 #include "pMailRsc.h"
 
-VERSION ID 1 "0.9.1"
+VERSION ID 1 "0.9.2"
 
 // The message list, view and labels (mailview.c draws the rows and the
 // notes on the title row, and shows the buttons for the screen it's on).
