@@ -120,7 +120,10 @@ FORM ID ListForm AT (0 0 160 160) NOFRAME
 USABLE
 BEGIN
   TITLE "Accounts"
-  LIST "" ID LstAccounts AT (0 16 160 77) USABLE VISIBLEITEMS 7
+  LIST "" ID LstAccounts AT (0 16 160 66) USABLE VISIBLEITEMS 6
+  POPUPTRIGGER "Two lines" ID TrgListRows AT (68 84 60 12) LEFTANCHOR
+  LIST "One line" "Two lines" ID LstListRows AT (68 84 50 22) NONUSABLE VISIBLEITEMS 2
+  POPUPLIST ID TrgListRows LstListRows
   CHECKBOX "Encrypt the cache" ID ChkListCache AT (2 97 AUTO 12)
   BUTTON "Change" ID BtnListPass AT (68 111 36 12)
   BUTTON "Remove" ID BtnListRemove AT (108 111 40 12)

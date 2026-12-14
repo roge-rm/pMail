@@ -12,12 +12,18 @@
 /*
  * Rows of the list, labels and view between the title row and the
  * buttons, in row units (layout.h): on the Dana rows from 16 to 144 of
- * 11 each.
+ * 11 each. A list row is one or two text rows (LIST_H), the view's one.
  */
 #define ROW_TOP   (16 * LAY_S)
 #define ROW_H     LAY_ROW_H
 #define BTN_Y     ((LAY_H - 16) * LAY_S)   /* buttons and scroll arrows from here down */
 #define ROWS      ((BTN_Y - ROW_TOP) / ROW_H)
+#define LIST_H    LAY_LIST_H
+#define LIST_ROWS ((BTN_Y - ROW_TOP) / LIST_H)
+
+/* Rows of the screen shown. */
+#define SCR_ROW_H (screen == SCR_LIST ? LIST_H : ROW_H)
+#define SCR_ROWS  (screen == SCR_LIST ? LIST_ROWS : ROWS)
 
 /* Screen rows as bits, one a row. */
 typedef UInt32 rowmask;

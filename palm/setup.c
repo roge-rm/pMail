@@ -1759,6 +1759,7 @@ list_item(Int16 i, RectangleType *b, Char **text)
 
 static const char *const idle_names[] = { "Off", "5 min", "15 min", "30 min" };
 static const UInt8 idle_mins[] = { 0, 5, 15, 30 };
+static const char *const rows_names[] = { "One line", "Two lines" };   /* OS 5: List rows */
 
 static void
 list_draw(FormPtr f)
@@ -1774,8 +1775,17 @@ list_draw(FormPtr f)
 	for (i = 3; i > 0 && idle_mins[i] != lock_idle(); i --) {
 	}
 	pop_set(f, TrgListIdle, LstListIdle, idle_names, 4, i);
+	if (LAY_OS5) {
+		pop_set(f, TrgListRows, LstListRows, rows_names, 2, LAY_TWO ? 1 : 0);
+	}
 	WinEraseWindow();
 	FrmDrawForm(f);
+	if (LAY_OS5) {
+		obj_bounds(f, TrgListRows, &r);
+		FntSetFont(boldFont);
+		WinDrawChars("List rows:", 10, (Coord)(r.topLeft.x - 3 - FntCharsWidth("List rows:", 10)),
+			r.topLeft.y);
+	}
 	obj_bounds(f, BtnListPass, &r);
 	FntSetFont(boldFont);
 	WinDrawChars("Passphrase:", 11, (Coord)(r.topLeft.x - 5 - FntCharsWidth("Passphrase:", 11)),
@@ -1922,11 +1932,14 @@ list_event(FormPtr f, EventPtr e)
 		case BtnListRemove: list_pass(f, true); break;
 		case ChkListCache: list_cache(f, !lock_cache_on()); break;
 		case TrgListIdle: return false;   /* the form shows the list */
+		case TrgListRows: return false;
 		default: return false;
 		}
 		return true;
 	case popSelectEvent:
-		if (e->data.popSelect.selection >= 0 && e->data.popSelect.selection < 4) {
+		if (LAY_OS5 && e->data.popSelect.controlID == TrgListRows) {
+			lay_two_set(e->data.popSelect.selection == 1);
+		} else if (e->data.popSelect.selection >= 0 && e->data.popSelect.selection < 4) {
 			lock_idle_set(idle_mins[e->data.popSelect.selection]);
 		}
 		list_draw(f);

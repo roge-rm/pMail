@@ -577,8 +577,8 @@ draw_row(int i)
 	char date[PM_IMAP_DATE];
 	Coord y;
 
-	y = (Coord)(ROW_TOP + (i - ltop) * ROW_H);
-	erase(0, y, SCR_W, ROW_H);
+	y = (Coord)(ROW_TOP + (i - ltop) * LIST_H);
+	erase(0, y, SCR_W, LIST_H);
 	h = &ms->rowh;
 	if (px_hdr(i, h) != PM_OK) {
 		return;
@@ -587,15 +587,24 @@ draw_row(int i)
 	if (!(h->flags & PM_IMAP_SEEN)) {
 		lay_char(0x95, COL_MARK, y);   /* bullet */
 	}
-	lay_trunc(h->from, (Int16)StrLen(h->from), COL_FROM, y, W_FROM);
 	subj = h->subject[0] != 0 ? h->subject : "(no subject)";
-	lay_trunc(subj, (Int16)StrLen(subj), COL_SUBJ, y, W_SUBJ);
+	if (LAY_TWO) {
+		/* From and the date, the subject under them, a faint line along the bottom. */
+		lay_trunc(h->from, (Int16)StrLen(h->from), COL_FROM, y,
+			(Coord)(SCR_W - COL_FROM - W_DATE - 6 * LAY_S));
+		lay_trunc(subj, (Int16)StrLen(subj), COL_FROM, (Coord)(y + ROW_H),
+			(Coord)(SCR_W - COL_FROM - 3 * LAY_S));
+		lay_sep(0, (Coord)(SCR_W - 1), (Coord)(y + LIST_H - 1));
+	} else {
+		lay_trunc(h->from, (Int16)StrLen(h->from), COL_FROM, y, W_FROM);
+		lay_trunc(subj, (Int16)StrLen(subj), COL_SUBJ, y, W_SUBJ);
+	}
 	draw_right(date_fit(h->date, date), SCR_W - W_DATE - 3 * LAY_S, y, W_DATE);
 	if (i == sel) {
 		r.topLeft.x = 0;
 		r.topLeft.y = y;
 		r.extent.x = SCR_W;
-		r.extent.y = ROW_H;
+		r.extent.y = LIST_H;
 		lay_invert(&r);
 	}
 }
@@ -606,14 +615,14 @@ draw_list(void)
 	int i;
 
 	list_head();
-	erase(0, ROW_TOP, SCR_W, ROWS * ROW_H);
-	arrows(ltop > 0, ltop + ROWS < nhdr);
+	erase(0, ROW_TOP, SCR_W, LIST_ROWS * LIST_H);
+	arrows(ltop > 0, ltop + LIST_ROWS < nhdr);
 	if (nhdr == 0) {
 		FntSetFont(stdFont);
 		lay_chars("No messages", 11, TEXT_X, ROW_TOP);
 		return;
 	}
-	for (i = ltop; i < nhdr && i < ltop + ROWS; i ++) {
+	for (i = ltop; i < nhdr && i < ltop + LIST_ROWS; i ++) {
 		draw_row(i);
 	}
 }
@@ -631,8 +640,8 @@ list_select(int to)
 	sel = to;
 	if (sel < ltop) {
 		ltop = sel;
-	} else if (sel >= ltop + ROWS) {
-		ltop = sel - ROWS + 1;
+	} else if (sel >= ltop + LIST_ROWS) {
+		ltop = sel - LIST_ROWS + 1;
 	}
 }
 
@@ -645,7 +654,7 @@ list_shown(int otop, int osel)
 		return;
 	}
 	list_head();
-	arrows(ltop > 0, ltop + ROWS < nhdr);
+	arrows(ltop > 0, ltop + LIST_ROWS < nhdr);
 	rows_update(otop, ltop, osel, sel, 0);
 }
 
@@ -1180,8 +1189,8 @@ list_remove(int op)
 		sel = ltop = 0;
 	} else {
 		list_select(sel);
-		if (ltop > 0 && ltop + ROWS > nhdr) {
-			ltop = nhdr > ROWS ? nhdr - ROWS : 0;
+		if (ltop > 0 && ltop + LIST_ROWS > nhdr) {
+			ltop = nhdr > LIST_ROWS ? nhdr - LIST_ROWS : 0;
 		}
 	}
 	/* The rows below the gap move up into it, or those above it down. */
@@ -1191,9 +1200,9 @@ list_remove(int op)
 		draw_list();
 		return;
 	}
-	m = ltop == otop ? rows_scroll(r, ROWS, 1) : rows_scroll(0, r + 1, -1);
+	m = ltop == otop ? rows_scroll(r, LIST_ROWS, 1) : rows_scroll(0, r + 1, -1);
 	list_head();
-	arrows(ltop > 0, ltop + ROWS < nhdr);
+	arrows(ltop > 0, ltop + LIST_ROWS < nhdr);
 	rows_update(ltop, ltop, -1, -1, m | ((rowmask)1 << (sel - ltop)));
 }
 
@@ -1308,13 +1317,13 @@ draw_at(int r)
 {
 	Coord y;
 
-	y = (Coord)(ROW_TOP + r * ROW_H);
+	y = (Coord)(ROW_TOP + r * SCR_ROW_H);
 	if (screen == SCR_LIST && ltop + r < nhdr) {
 		draw_row(ltop + r);
 	} else if (screen == SCR_VIEW && vtop + r < view_rows()) {
 		view_row((UInt16)(vtop + r), y);
 	} else {
-		erase(0, y, SCR_W, ROW_H);
+		erase(0, y, SCR_W, SCR_ROW_H);
 	}
 }
 
@@ -1324,9 +1333,9 @@ invert_at(int r)
 	RectangleType b;
 
 	b.topLeft.x = 0;
-	b.topLeft.y = (Coord)(ROW_TOP + r * ROW_H);
+	b.topLeft.y = (Coord)(ROW_TOP + r * SCR_ROW_H);
 	b.extent.x = SCR_W;
-	b.extent.y = ROW_H;
+	b.extent.y = SCR_ROW_H;
 	lay_invert(&b);
 }
 
@@ -1349,10 +1358,10 @@ rows_scroll(int from, int to, int by)
 		return (((rowmask)1 << n) - 1) << from;
 	}
 	r.topLeft.x = 0;
-	r.topLeft.y = (Coord)(ROW_TOP + from * ROW_H);
+	r.topLeft.y = (Coord)(ROW_TOP + from * SCR_ROW_H);
 	r.extent.x = SCR_W;
-	r.extent.y = (Coord)(n * ROW_H);
-	lay_scroll(&r, by > 0 ? winUp : winDown, (Coord)(a * ROW_H), &v);
+	r.extent.y = (Coord)(n * SCR_ROW_H);
+	lay_scroll(&r, by > 0 ? winUp : winDown, (Coord)(a * SCR_ROW_H), &v);
 	return (((rowmask)1 << a) - 1) << (by > 0 ? to - a : from);
 }
 
@@ -1368,18 +1377,18 @@ rows_update(int otop, int top, int osel, int at, rowmask more)
 	rowmask m;
 	int r;
 
-	m = more | rows_scroll(0, ROWS, top - otop);
+	m = more | rows_scroll(0, SCR_ROWS, top - otop);
 	if (osel != at) {
 		r = osel - top;
-		if (osel >= 0 && r >= 0 && r < ROWS && !(m & ((rowmask)1 << r))) {
+		if (osel >= 0 && r >= 0 && r < SCR_ROWS && !(m & ((rowmask)1 << r))) {
 			invert_at(r);
 		}
 		r = at - top;
-		if (at >= 0 && r >= 0 && r < ROWS && !(m & ((rowmask)1 << r))) {
+		if (at >= 0 && r >= 0 && r < SCR_ROWS && !(m & ((rowmask)1 << r))) {
 			invert_at(r);
 		}
 	}
-	for (r = 0; r < ROWS; r ++) {
+	for (r = 0; r < SCR_ROWS; r ++) {
 		if (m & ((rowmask)1 << r)) {
 			draw_at(r);
 		}

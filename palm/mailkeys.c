@@ -338,9 +338,9 @@ mail_key(EventPtr e)
 		} else if (k == K_DOWN || k == K_OLDER) {
 			list_move(sel + 1);
 		} else if (k == K_PGUP) {
-			list_move(sel - (ROWS - 1));
+			list_move(sel - (LIST_ROWS - 1));
 		} else if (k == K_PGDN || k == K_SPACE) {
-			list_move(sel + (ROWS - 1));
+			list_move(sel + (LIST_ROWS - 1));
 		} else if (k == K_OPEN) {
 			open_msg(sel);
 		} else if (k == K_SYNC) {
@@ -438,7 +438,7 @@ pen_up_on(int r)
 		EvtGetPen(&x, &y, &down);
 	} while (down);
 	y = (Coord)(y * LAY_S);
-	return y >= ROW_TOP + r * ROW_H && y < ROW_TOP + (r + 1) * ROW_H;
+	return y >= ROW_TOP + r * SCR_ROW_H && y < ROW_TOP + (r + 1) * SCR_ROW_H;
 }
 
 /*
@@ -456,10 +456,10 @@ mail_pen(Coord x, Coord y)
 	if (g_at != 0) {
 		g_done();
 	}
-	if (y < ROW_TOP || y >= ROW_TOP + ROWS * ROW_H || !ready || screen == SCR_LABELS) {
+	if (y < ROW_TOP || y >= ROW_TOP + SCR_ROWS * SCR_ROW_H || !ready || screen == SCR_LABELS) {
 		return false;
 	}
-	r = (y - ROW_TOP) / ROW_H;
+	r = (y - ROW_TOP) / SCR_ROW_H;
 	if (screen == SCR_LIST) {
 		i = ltop + r;
 		if (i >= nhdr) {
@@ -483,7 +483,7 @@ page(int *top, int *at, int n, int by)
 {
 	int t, max;
 
-	max = n > ROWS ? n - ROWS : 0;
+	max = n > LIST_ROWS ? n - LIST_ROWS : 0;
 	t = *top + by;
 	if (t > max) {
 		t = max;
@@ -632,7 +632,7 @@ mail_cmd(UInt16 id)
 		break;
 	case BtnScrUp:
 	case BtnScrDown:
-		k = id == BtnScrUp ? -(ROWS - 1) : ROWS - 1;
+		k = id == BtnScrUp ? -(SCR_ROWS - 1) : SCR_ROWS - 1;
 		if (screen == SCR_LIST) {
 			t = ltop;
 			at = sel;

@@ -26,6 +26,8 @@ typedef struct {
 	Coord w, h;          /* the display in standard pixels */
 	Coord s;             /* row units to a standard pixel, 1 or 2 */
 	Coord row_h;         /* a text row in row units */
+	Coord list_h;        /* a list row: one text row, or two and a separator */
+	Boolean two;         /* the list's rows are two lines (the List rows setting) */
 	Coord col_from, w_from, col_subj, w_subj, w_date;   /* list columns, row units */
 	Boolean hd;          /* the high-density calls are there */
 	Boolean pins;        /* the Pen Input Manager is there (a Dynamic Input Area) */
@@ -37,6 +39,8 @@ extern lay_t lay;
 #define LAY_H       lay.h
 #define LAY_S       lay.s
 #define LAY_ROW_H   lay.row_h
+#define LAY_LIST_H  lay.list_h
+#define LAY_TWO     lay.two
 #define LAY_COL_FROM lay.col_from
 #define LAY_W_FROM  lay.w_from
 #define LAY_COL_SUBJ lay.col_subj
@@ -45,8 +49,11 @@ extern lay_t lay;
 #define LAY_TITLE_W 64       /* the longest title tab text, standard pixels */
 #define LAY_HEAD_SPLIT 0     /* no room for the address on the title row */
 
-/* At launch: the screen's density, fonts and the input area. */
+/* At launch: the screen's density, fonts, the input area and the List rows setting. */
 void lay_init(void);
+
+/* List rows: two lines (true) or one, kept in the app's preferences. */
+void lay_two_set(Boolean two);
 
 /*
  * A form opening: lets the input area be lowered, then sizes the form to
@@ -70,6 +77,7 @@ void lay_trunc(const Char *s, Int16 n, Coord x, Coord y, Coord w);
 void lay_char(WChar c, Coord x, Coord y);
 void lay_erase(RectangleType *r);
 void lay_invert(RectangleType *r);
+void lay_sep(Coord x1, Coord x2, Coord y);   /* a faint line across a row */
 void lay_scroll(RectangleType *r, WinDirectionType dir, Coord by, RectangleType *v);
 Int16 lay_width(const Char *s, Int16 n);
 UInt16 lay_wrap(const Char *s, UInt16 w);
@@ -81,6 +89,8 @@ UInt16 lay_wrap(const Char *s, UInt16 w);
 #define LAY_H       160
 #define LAY_S       1
 #define LAY_ROW_H   11
+#define LAY_LIST_H  LAY_ROW_H
+#define LAY_TWO     0
 #define LAY_COL_FROM 12
 #define LAY_W_FROM  150
 #define LAY_COL_SUBJ 170
@@ -90,6 +100,7 @@ UInt16 lay_wrap(const Char *s, UInt16 w);
 #define LAY_HEAD_SPLIT 300
 
 #define lay_init()
+#define lay_two_set(t)
 #define lay_fill(f) lay_fill_plain(f)
 #define lay_changed(e) false
 #define lay_dialog(f)

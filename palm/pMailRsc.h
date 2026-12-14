@@ -57,6 +57,8 @@
 #define ChkListCache 1107
 #define TrgListIdle 1108
 #define LstListIdle 1109
+#define TrgListRows 1115   /* OS 5 only */
+#define LstListRows 1116
 
 #define IntroForm 1110
 #define BtnIntroNext 1111
