@@ -1,23 +1,23 @@
 # pMail
 
-A mail client for Palm OS, made first for the AlphaSmart Dana and its 560 x 160 screen and full keyboard. It works with Gmail or any other IMAP and SMTP server. It reads, writes, replies to and forwards mail, archives and deletes, and works through your folders and Gmail labels, with more than one account. What you've read stays on the Palm, so you can read it again without connecting.
+A mail client for Palm OS, made first for the AlphaSmart Dana and its 560 x 160 screen and full keyboard, with a build for Palm OS 5 devices like the T|X. It works with Gmail or any other IMAP and SMTP server. It reads, writes, replies to and forwards mail, archives and deletes, and works through your folders and Gmail labels, with more than one account. What you've read stays on the Palm, so you can read it again without connecting.
 
-Version 0.9.2 is a beta. It has been tested in the Frond emulator against fake mail servers and tried on a real Dana with Gmail through Pollen, but not much yet.
+Version 0.9.3 is a beta. It has been tested in the Frond emulator against fake mail servers and tried on a real Dana with Gmail through Pollen, but not much yet. The Palm OS 5 build has only been tried in Frond's T|X so far.
 
 ## What you need
 
-- A Palm with Palm OS 4.1 or later. pMail is laid out for the Dana's wide screen; other Palms aren't supported yet.
+- The Dana, with pMail.prc, or a Palm OS 5 device with pMail-os5.prc. It's laid out for 320 x 320 and 320 x 480 screens and the 5-way navigator, and tried on the T|X. Other 68k Palms aren't supported yet.
 - A mail account with IMAP and SMTP over TLS from the start, usually on ports 993 and 465. Ports 143 and 587 (STARTTLS) won't work.
 - For Gmail, 2-Step Verification on and an app password for pMail, made at myaccount.google.com/apppasswords. Your normal Gmail password won't work.
-- A way online, and something to do the TLS for it. The Dana is too slow to set up a TLS connection before the server gives up, so pMail hands that to Pollen, an IR to Wi-Fi bridge: the Dana dials Pollen over IR as a modem, and Pollen opens the TLS connection to the server. Turn on TLS offload in Pollen's settings first, and pair the Palm with Pollen (Settings > Pair a device) so the IR leg is encrypted too. Without a pairing the IR leg isn't encrypted, so your password passes through Pollen in the clear. The Dana has no lock of its own, so set a passphrase in pMail (Settings, Passphrase): it locks pMail at launch, when the Dana wakes and after some minutes idle if you like, and keeps the passwords, pairing keys and cached mail encrypted. Without one they can be read from a backup or by anyone holding the device. Use a long passphrase, 4 or more words, as the Dana is too slow to make a short one hard to guess. On 68k Palms like the Dana, Pollen is the only way; TLS on the Palm itself is planned for faster Palm OS 5 devices.
+- A way online, and something to do the TLS for it. The Dana is too slow to set up a TLS connection before the server gives up, so pMail hands that to Pollen, an IR to Wi-Fi bridge: the Dana dials Pollen over IR as a modem, and Pollen opens the TLS connection to the server. Turn on TLS offload in Pollen's settings first, and pair the Palm with Pollen (Settings > Pair a device) so the IR leg is encrypted too. Without a pairing the IR leg isn't encrypted, so your password passes through Pollen in the clear. The Dana has no lock of its own, so set a passphrase in pMail (Settings, Passphrase): it locks pMail at launch, when the Dana wakes and after some minutes idle if you like, and keeps the passwords, pairing keys and cached mail encrypted. Without one they can be read from a backup or by anyone holding the device. Use a long passphrase, 4 or more words, as the Dana is too slow to make a short one hard to guess. On 68k Palms like the Dana, Pollen is the only way. On Palm OS 5, pMail can do the TLS itself (TLS: On the device) and connect straight over the Palm's own Wi-Fi, with Pollen still an option. The passphrase works the same there too.
 
 ## Installing
 
-Install pMail.prc from the release with HotSync, or beam it from another Palm. Set up the IR to Phone connection and a PPP network service for Pollen in Prefs first.
+Install pMail.prc on the Dana, or pMail-os5.prc on a Palm OS 5 device, from the release with HotSync, or beam it from another Palm. Both are the same app, so installing one replaces the other. For Pollen, set up the IR to Phone connection and a PPP network service for it in Prefs first. On Palm OS 5 with TLS on the device, set up Wi-Fi in Prefs instead.
 
 ## Using it
 
-The first time you open pMail it walks you through adding an account: the mail service (Gmail or Other), your address and password (an app password for Gmail), the IMAP and SMTP hosts and ports for Other, then Pollen's pairing identity and key and the forward secrecy setting. It tries to log in and says what went wrong if it can't. Everything is done with the keyboard.
+The first time you open pMail it walks you through adding an account: the mail service (Gmail or Other), your address and password (an app password for Gmail), the IMAP and SMTP hosts and ports for Other, then Pollen's pairing identity and key and the forward secrecy setting. It tries to log in and says what went wrong if it can't. On the Dana everything can be done with the keyboard; on Palm OS 5 with the pen, the 5-way, and the same shortcut letters from Graffiti or a keyboard.
 
 The keys follow Gmail's:
 - J or N and K or P move to the older and newer message: the selection on the list, the next or previous message when one is open. Up and Down do the same on the list and scroll a message, Fn with them moves a page.
@@ -32,6 +32,8 @@ The keys follow Gmail's:
 
 Settings and the rest are on the menu (the Menu key or a tap on the title).
 
+On Palm OS 5 the 5-way's up and down move through the list or scroll a message, left and right go to the older and newer message, and the centre opens.
+
 In compose, Tab or Enter moves to the next field, Ctrl-Enter sends, Ctrl-S saves a draft and Escape asks whether to keep one. If a send fails, pMail keeps a draft and shows why.
 
 Archive moves a message to the server's archive folder (All Mail on Gmail). A server with no archive folder has no archive. Delete moves it to Trash, or deletes it for good on a server with no Trash folder.
@@ -44,7 +46,8 @@ Attachments stay on the server; pMail shows their names and sizes.
 
 ## Building
 
-- `make` builds build/pMail.prc
+- `make` builds build/pMail.prc for the Dana
+- `make OS5=1` builds build/os5/pMail-os5.prc for Palm OS 5: the same UI in 68k, with core/ and Mbed TLS built for ARM with arm-palmos-gcc and run through PceNativeCall
 - `make host` builds the Linux side in build/host: `tlsprobe` connects to imap.gmail.com:993 (or `tlsprobe HOST PORT`), prints the greeting, TLS version, cipher suite, key exchange group, handshake time and mbedTLS's memory use, then reconnects with the session ticket it got to try resumption. `--tls12` offers TLS 1.2 only, `--bufsize N` sets mbedTLS's memory pool. With `--via HOST:PORT` it goes through a TLS helper instead. It also checks core/ as C89.
 - `make host` also builds `imapcat`, which logs in with PMAIL_USER and PMAIL_PASS from the environment and lists the newest Inbox headers (`-n N`, `--top SEQ`), or prints a message with `--open UID` (`--cap BYTES` per fetch, `--all` for the rest). It connects to imap.gmail.com:993 with TLS here, through a helper with `--via HOST:PORT`, or plain with `--server HOST:PORT --plain`.
 - `make host-test` runs the offline tests of core/, including IMAP sessions replayed from host/testdata
