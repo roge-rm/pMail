@@ -2,14 +2,14 @@
 
 A mail client for Palm OS, made first for the AlphaSmart Dana and its 560 x 160 screen and full keyboard, with a build for Palm OS 5 devices like the T|X. It works with Gmail or any other IMAP and SMTP server. It reads, writes, replies to and forwards mail, archives and deletes, and works through your folders and Gmail labels, with more than one account. What you've read stays on the Palm, so you can read it again without connecting.
 
-Version 0.9.3 is a beta. It has been tested in the Frond emulator against fake mail servers and tried on a real Dana with Gmail through Pollen, but not much yet. The Palm OS 5 build has only been tried in Frond's T|X so far.
+Version 0.9.4 is a beta. It has been tested in the Frond emulator against fake mail servers and tried on a real Dana with Gmail through Pollen, but not much yet. The Palm OS 5 build has only been tried in Frond's T|X so far.
 
 ## What you need
 
 - The Dana, with pMail.prc, or a Palm OS 5 device with pMail-os5.prc. It's laid out for 320 x 320 and 320 x 480 screens and the 5-way navigator, and tried on the T|X. Other 68k Palms aren't supported yet.
 - A mail account with IMAP and SMTP over TLS from the start, usually on ports 993 and 465. Ports 143 and 587 (STARTTLS) won't work.
 - For Gmail, 2-Step Verification on and an app password for pMail, made at myaccount.google.com/apppasswords. Your normal Gmail password won't work.
-- A way online, and something to do the TLS for it. The Dana is too slow to set up a TLS connection before the server gives up, so pMail hands that to Pollen, an IR to Wi-Fi bridge: the Dana dials Pollen over IR as a modem, and Pollen opens the TLS connection to the server. Turn on TLS offload in Pollen's settings first, and pair the Palm with Pollen (Settings > Pair a device) so the IR leg is encrypted too. Without a pairing the IR leg isn't encrypted, so your password passes through Pollen in the clear. The Dana has no lock of its own, so set a passphrase in pMail (Settings, Passphrase): it locks pMail at launch, when the Dana wakes and after some minutes idle if you like, and keeps the passwords, pairing keys and cached mail encrypted. Without one they can be read from a backup or by anyone holding the device. Use a long passphrase, 4 or more words, as the Dana is too slow to make a short one hard to guess. On 68k Palms like the Dana, Pollen is the only way. On Palm OS 5, pMail can do the TLS itself (TLS: On the device) and connect straight over the Palm's own Wi-Fi, with Pollen still an option. The passphrase works the same there too.
+- A way online, and something to do the TLS for it. The Dana is too slow to set up a TLS connection before the server gives up, so pMail hands that to Pollen, an IR to Wi-Fi bridge: the Dana dials Pollen over IR as a modem, and Pollen opens the TLS connection to the server. Turn on TLS offload in Pollen's settings first, and pair the Palm with Pollen (Settings > Pair a device) so the IR leg is encrypted too. Without a pairing the IR leg isn't encrypted, so your password passes through Pollen in the clear. The Dana has no lock of its own, so set a passphrase in pMail (Preferences, Passphrase): it locks pMail at launch, when the Dana wakes and after some minutes idle if you like, and keeps the passwords, pairing keys and cached mail encrypted. Without one they can be read from a backup or by anyone holding the device. Use a long passphrase, 4 or more words, as the Dana is too slow to make a short one hard to guess. On 68k Palms like the Dana, Pollen is the only way. On Palm OS 5, pMail can do the TLS itself (TLS: On the device) and connect straight over the Palm's own Wi-Fi, with Pollen still an option. The passphrase works the same there too.
 
 ## Installing
 
@@ -30,7 +30,7 @@ The keys follow Gmail's:
 - Tab switches to the next account, Shift-Tab the one before.
 - ? shows the keys.
 
-Settings and the rest are on the menu (the Menu key or a tap on the title).
+Accounts, Preferences and the rest are on the menu (the Menu key or a tap on the title).
 
 On Palm OS 5 the 5-way's up and down move through the list or scroll a message, left and right go to the older and newer message, and the centre opens.
 
@@ -40,7 +40,9 @@ Archive moves a message to the server's archive folder (All Mail on Gmail). A se
 
 Archives, deletes and messages marked read or unread while you're offline wait in a queue and go to the server the next time pMail connects.
 
-Settings has your accounts (add, edit, delete), how much of each message to fetch (2 to 16 KB, Space at the end fetches more), the cache size (100 KB, 300 KB or 1 MB) and how much of it is used.
+Accounts has your accounts (add, edit, delete). Each has your name for outgoing mail and a signature for new messages, replies and forwards, and in Details how much of each message to fetch (2 to 16 KB, Space at the end fetches more), the cache size (100 KB, 300 KB or 1 MB) and how much of it is used.
+
+Preferences has whether to get mail at launch, checking for mail every 5, 15 or 30 minutes while pMail is open, marking messages read when you open them, asking before a delete, the message font, one or two lines per message in the list (Palm OS 5) and the passphrase.
 
 Attachments stay on the server; pMail shows their names and sizes.
 

@@ -4,6 +4,7 @@ PLAN.md
 HANDOFF.md
 NOTES.md
 CLAUDE.md
+AGENTS.md
 .claude/
 # Test scripts, kept locally only
 tools/frond-run.py
