@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Runs the full set of Frond checks one after another and times each.
 
-Usage: frond-all.py [--only NAME[,NAME...]] [--list] [--no-rerun]
+Usage: frond-all.py [--only NAME[,NAME...]] [--list] [--no-rerun] [--new-sessions]
 
 Each mode runs as `heavy build python3 tools/frond-run.py ARGS`, one at a time. A mode
 that fails is run once more before it counts as failed. Builds the .prc files
-first if they're missing. The log goes to build/frond-all/: NAME.log for each
-mode (every run) and summary.txt.
+first if they're missing, then the saved Frond sessions the modes load if they
+aren't current (frond-run.py --make-sessions; --new-sessions makes them again).
+The log goes to build/frond-all/: NAME.log for each mode (every run),
+sessions.log and summary.txt.
 
 --only runs the named modes (see --list), --list prints the table and exits.
 """
@@ -128,6 +130,20 @@ def main():
                 sys.exit(f'{" ".join(cmd)} failed, see {OUT / "build.log"}')
     build_time = time.time() - start
 
+    t = time.time()
+    cmd = ['heavy', 'build', 'python3', 'tools/frond-run.py', '--make-sessions']
+    if '--new-sessions' in argv:
+        cmd.append('--new-sessions')
+    with open(OUT / 'sessions.log', 'w') as sf:
+        sf.write(f'$ {" ".join(cmd)}\n')
+        code, out = run(cmd, sf)
+    if code != 0:
+        sys.exit(f'making the sessions failed, see {OUT / "sessions.log"}')
+    session_time = time.time() - t
+    made = [l for l in out.splitlines() if l.startswith('made ')]
+    print(f'sessions {fmt(session_time)}' + (f' ({"; ".join(made)})' if made else ', all current'),
+          flush=True)
+
     rows = []
     for name, args, sets in modes:
         ok, secs, note, tail = attempt(name, args)
@@ -149,7 +165,8 @@ def main():
         lines.append(f'{name:14} {"pass" if ok else "FAIL":6} {fmt(secs):>8} {tries}')
     failed = [r for r in rows if not r[1]]
     lines.append(f'{len(rows)} modes, {len(rows) - len(failed)} passed, {len(failed)} failed')
-    lines.append(f'builds {fmt(build_time)}, modes {fmt(sum(r[2] for r in rows))}, total {fmt(total)}')
+    lines.append(f'builds {fmt(build_time)}, sessions {fmt(session_time)}, '
+                 f'modes {fmt(sum(r[2] for r in rows))}, total {fmt(total)}')
     for name, ok, secs, tries, note, tail in failed:
         lines.append(f'\n{name} ({note}), last lines:\n{tail}')
     text = '\n'.join(lines)
