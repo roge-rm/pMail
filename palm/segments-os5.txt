@@ -1,0 +1,17 @@
+# Code sections for the Palm OS 5 build (make OS5=1, tools/palmseg.py).
+# Only the UI is 68k there, core/ runs in the ARM blob. Each section has
+# to stay under 32 KB. Files not listed go in the first one with the app:
+# main, plat_palm, px, pxarm, armlet, libc, core/'s name and error helpers
+# and libgcc.
+
+compose: compose
+
+ui:   mailview applog account
+
+setup: setup progress
+
+keys: mailkeys
+
+labels: labels
+
+lock: lock

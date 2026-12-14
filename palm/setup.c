@@ -8,7 +8,7 @@
 #include "mailview.h"
 #include "progress.h"
 #include "lock.h"
-#include "pm_cache.h"
+#include "px.h"
 #include "pm_err.h"
 
 #define ROW_TOP   16
@@ -475,12 +475,11 @@ choice_count(int it)
 	if (it == I_SVC) {
 		return 2;
 	}
-#ifdef PM_NO_DIRECT_TLS
-	/* Pollen only on 68k: TLS on the device isn't built. */
-	return it == I_VIA ? 1 : it == I_BODY || it == I_FS ? 4 : 3;
-#else
-	return it == I_VIA ? 2 : it == I_BODY || it == I_FS ? 4 : 3;
-#endif
+	/* TLS on the device only in the OS 5 build; Pollen only on 68k. */
+	if (it == I_VIA) {
+		return px_arm() ? 2 : 1;
+	}
+	return it == I_BODY || it == I_FS ? 4 : 3;
 }
 
 static UInt8 *
@@ -567,24 +566,12 @@ static void
 cache_stat(const pm_account *a, UInt32 *used)
 {
 	char name[32];
-	pm_cache *c;
-	unsigned long u, b;
 
 	*used = 0;
 	account_cache_name(a->address, name);
-	if (DmFindDatabase(0, name) == 0) {
-		return;
+	if (DmFindDatabase(0, name) != 0) {
+		px_cache_op(name, PM_ENG_CACHE_USAGE, 0, 0, used, NULL);
 	}
-	c = (pm_cache *)pm_palm_new(sizeof *c);
-	if (c == NULL) {
-		return;
-	}
-	if (pm_cache_open(c, name, 0, 0) == PM_OK) {
-		pm_cache_usage(c, &u, &b);
-		*used = u;
-		pm_cache_close(c);
-	}
-	MemPtrFree(c);
 }
 
 /* Applies a new cache size to what's kept. False if there was no memory for it. */
@@ -592,22 +579,11 @@ static Boolean
 cache_resize(const pm_account *a)
 {
 	char name[32];
-	pm_cache *c;
 
 	account_cache_name(a->address, name);
-	if (DmFindDatabase(0, name) == 0) {
-		return true;
-	}
-	c = (pm_cache *)pm_palm_new(sizeof *c);
-	if (c == NULL) {
-		return false;
-	}
-	if (pm_cache_open(c, name, account_cache_budget(a), account_body_cap(a)) == PM_OK) {
-		pm_cache_set_budget(c, account_cache_budget(a));
-		pm_cache_close(c);
-	}
-	MemPtrFree(c);
-	return true;
+	return DmFindDatabase(0, name) == 0
+		|| px_cache_op(name, PM_ENG_CACHE_BUDGET, account_cache_budget(a),
+			account_body_cap(a), NULL, NULL) != PM_ERR_NOMEM;
 }
 
 /* False if there was no memory for it. */
@@ -615,22 +591,11 @@ static Boolean
 cache_clear(const pm_account *a)
 {
 	char name[32];
-	pm_cache *c;
 
 	account_cache_name(a->address, name);
-	if (DmFindDatabase(0, name) == 0) {
-		return true;
-	}
-	c = (pm_cache *)pm_palm_new(sizeof *c);
-	if (c == NULL) {
-		return false;
-	}
-	if (pm_cache_open(c, name, account_cache_budget(a), account_body_cap(a)) == PM_OK) {
-		pm_cache_clear(c);
-		pm_cache_close(c);
-	}
-	MemPtrFree(c);
-	return true;
+	return DmFindDatabase(0, name) == 0
+		|| px_cache_op(name, PM_ENG_CACHE_CLEAR, account_cache_budget(a),
+			account_body_cap(a), NULL, NULL) != PM_ERR_NOMEM;
 }
 
 
@@ -1143,7 +1108,7 @@ save_entry(FormPtr f)
 		char name[32];
 
 		account_tickets_name(a.address, name);
-		pm_pair_wipe(name);
+		px_pair_wipe(name);
 	}
 	if (!st->editing || !same_conn(&a, &st->orig)) {
 		t = a;

@@ -65,8 +65,8 @@ const pm_lock_key *lock_open_key(int n);
 /* True while locked: nothing with secrets may be written. */
 Boolean lock_blocked(void);
 
-/* Random numbers for sealing, NULL if they can't be had. */
-pm_rand *lock_rnd(void);
+/* True if the engine's random numbers for sealing are ready. */
+Boolean lock_rnd(void);
 
 /*
  * From Settings: set or change the passphrase, or remove it, in a form

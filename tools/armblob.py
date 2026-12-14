@@ -3,7 +3,6 @@
 for palm/armlet.c.
 
 Usage: armblob.py blob.elf blob-high.elf OUTDIR
-       armblob.py --filler FILE.c
 
 blob.elf is linked from 0 and blob-high.elf the same from 0x10000000.
 The words that differ by that much are the absolute addresses that
@@ -18,25 +17,12 @@ the absolute words, big-endian).
 
 Header, big-endian 32-bit words: magic "pmA1", image bytes, bss bytes,
 entry offset, image pieces, relocations, relocation pieces.
-
---filler writes the C file of the over-64 KB test table (arm/pm_arm.h).
 """
 import pathlib, struct, sys
 
 PIECE = 60000
 SHT_NOBITS = 8
 SHF_ALLOC = 2
-
-
-def filler(path):
-    n = 80000
-    data = bytes(((i * 7 + (i >> 8)) & 0xff) for i in range(n))
-    rows = ',\n'.join(','.join(str(b) for b in data[i:i + 32]) for i in range(0, n, 32))
-    pathlib.Path(path).write_text(
-        '/* Made by tools/armblob.py --filler: the over-64 KB test table. */\n'
-        f'const unsigned char pm_arm_big[{n}] = {{\n{rows}\n}};\n'
-        'const unsigned char *const pm_arm_big_at[3] = {\n'
-        f'\tpm_arm_big, pm_arm_big + 40000, pm_arm_big + {n - 1}\n}};\n')
 
 
 HIGH = 0x10000000
@@ -75,9 +61,6 @@ def load(path, base):
 
 
 def main():
-    if sys.argv[1] == '--filler':
-        filler(sys.argv[2])
-        return
     image, bss, entry = load(sys.argv[1], 0)
     high, hbss, hentry = load(sys.argv[2], HIGH)
     out = pathlib.Path(sys.argv[3])

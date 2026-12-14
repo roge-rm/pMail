@@ -86,6 +86,10 @@ typedef struct {
 	int psk_full;           /* 1: this connection did a full DHE handshake with the paired key */
 	int psk_resumed;        /* 1: the server took the ticket */
 	int psk_offered;        /* 1: a ticket was offered */
+
+	/* Direct path */
+	void *tls_sess;         /* a pm_tls_session to offer and keep, or NULL */
+	int tls_resumed;        /* 1: the server resumed it */
 } pm_conn;
 
 /* Default settings: through the helper at PM_HELPER_HOST:PM_HELPER_PORT. */
@@ -104,6 +108,9 @@ void pm_conn_init(pm_conn *c, const pm_conn_cfg *cfg, pm_tls *tls,
  * pm_conn_close, which wipes it.
  */
 void pm_conn_set_psk(pm_conn *c, pm_conn_psk *ps);
+
+/* Direct path: the last session with the host (a pm_tls_session), offered and kept; NULL for none. */
+void pm_conn_set_session(pm_conn *c, void *sess);
 
 /*
  * Open a connection to host port. On the paired path, a full handshake

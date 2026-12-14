@@ -1,4 +1,5 @@
-# Code sections for the 68k build (tools/palmseg.py). Each is a code
+# Code sections for the 68k build (tools/palmseg.py); the OS 5 build
+# uses segments-os5.txt. Each is a code
 # resource and has to stay under 32 KB. Files not listed go in the
 # first one with the app: main, plat_palm, libc, core/ and libgcc.
 
@@ -21,3 +22,5 @@ keys: mailkeys
 labels: labels
 
 lock: lock
+
+eng: pm_eng

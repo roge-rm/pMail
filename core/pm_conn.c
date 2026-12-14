@@ -25,6 +25,12 @@ pm_conn_init(pm_conn *c, const pm_conn_cfg *cfg, pm_tls *tls,
 }
 
 void
+pm_conn_set_session(pm_conn *c, void *sess)
+{
+	c->tls_sess = sess;
+}
+
+void
 pm_conn_set_psk(pm_conn *c, pm_conn_psk *ps)
 {
 	c->ps = ps;
@@ -477,10 +483,12 @@ pm_conn_open(pm_conn *c, const char *host, unsigned short port,
 	if (pm_prog(PM_PROG_CONNECT, 1, 0)) {
 		return PM_ERR_CANCEL;
 	}
-	err = pm_tls_open(c->tls, c->rnd, host, port, NULL, timeout_ms);
+	err = pm_tls_open(c->tls, c->rnd, host, port, (pm_tls_session *)c->tls_sess,
+		timeout_ms);
 	c->connect_ms = c->tls->connect_ms;
 	if (err == PM_OK) {
 		c->ready_ms = c->tls->handshake_ms;
+		c->tls_resumed = c->tls->resumed;
 		c->open = 1;
 	}
 	return err;

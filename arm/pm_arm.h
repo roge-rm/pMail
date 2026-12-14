@@ -21,31 +21,49 @@ typedef struct pm_arm_call {
 
 /* Ops and their arguments. */
 #define PM_ARM_OP_HELLO   1  /* -> PM_ARM_HELLO + the number of calls so far, globals checked */
-#define PM_ARM_OP_PBKDF2  2  /* pass, passlen, salt, saltlen, iter, out, outlen -> pm_pbkdf2_sha256's result */
-#define PM_ARM_OP_CHACHA  3  /* key, counter, nonce, in, out, len, times -> 0; pm_chacha20_xor times over */
-#define PM_ARM_OP_BIG     4  /* -> the sum of the filler table, or 0 without one */
-#define PM_ARM_OP_TLS     5  /* host, port, out, outlen, res, flags -> PM_OK or an error; see below */
 #define PM_ARM_OP_STACK   6  /* -> the most of the blob's own stack any call has used, in bytes */
 
 /*
- * PM_ARM_OP_TLS, a test: TLS to host:port, read one line (the IMAP
- * greeting), LOGOUT and close. out gets "version suite group" and the
- * line after a newline, NUL-terminated. res gets PM_ARM_TLS_WORDS
- * big-endian words. The session is kept in the blob and offered the
- * next time unless flags has PM_ARM_TLS_NEW.
+ * The engine (core/pm_eng.h), called by palm/px.c. Numbers go as they
+ * are, structs through pm_wire in a 68k buffer (buffer, length). A
+ * value the blob writes back through a pointer is 4 bytes big-endian.
  */
-#define PM_ARM_TLS_NEW    1
-#define PM_ARM_TLS_ERR       0   /* PM_ERR_* (as unsigned) */
-#define PM_ARM_TLS_CONNECT   1   /* ms, TCP connect */
-#define PM_ARM_TLS_HANDSHAKE 2   /* ms */
-#define PM_ARM_TLS_TOTAL     3   /* ms, from before the connect to the line read */
-#define PM_ARM_TLS_RESUMED   4
-#define PM_ARM_TLS_TICKETS   5
-#define PM_ARM_TLS_SESSION   6   /* saved session bytes, 0 if none */
-#define PM_ARM_TLS_MBEDTLS   7   /* last mbedTLS error, negative */
-#define PM_ARM_TLS_VFLAGS    8   /* certificate check flags */
-#define PM_ARM_TLS_RAND      9   /* ms for pm_rand_init, 0 if it was ready */
-#define PM_ARM_TLS_WORDS     10
+#define PM_ARM_OP_ENG_VIEW        16  /* buf, max -> bytes of pm_eng_v written, 0 if it didn't fit */
+#define PM_ARM_OP_ENG_START       17  /* text, idle_ms */
+#define PM_ARM_OP_ENG_STOP        18  /* logout, timeout_ms */
+#define PM_ARM_OP_ENG_ACCOUNT     19  /* acct buf, len */
+#define PM_ARM_OP_ENG_SECRETS     20  /* acct buf or 0, len */
+#define PM_ARM_OP_ENG_CLOSE       21  /* logout, timeout_ms */
+#define PM_ARM_OP_ENG_CACHE_CLOSE 22
+#define PM_ARM_OP_ENG_READY       23
+#define PM_ARM_OP_ENG_SYNC        24
+#define PM_ARM_OP_ENG_HDR         25  /* i, buf, max: the header through pm_wire */
+#define PM_ARM_OP_ENG_HAS_BODY    26  /* uid */
+#define PM_ARM_OP_ENG_OPEN        27  /* i */
+#define PM_ARM_OP_ENG_FETCH       28
+#define PM_ARM_OP_ENG_REST        29
+#define PM_ARM_OP_ENG_CHANGE      30  /* op, uid */
+#define PM_ARM_OP_ENG_QUEUE_NOW   31  /* uid */
+#define PM_ARM_OP_ENG_LABELS      32
+#define PM_ARM_OP_ENG_FOLDER      33  /* name */
+#define PM_ARM_OP_ENG_ENV         34
+#define PM_ARM_OP_ENG_REPLY       35  /* kind, out, body, max */
+#define PM_ARM_OP_ENG_SQUEEZE     36  /* need */
+#define PM_ARM_OP_ENG_SEND        37  /* to, cc, subj, body, irt, refs, tz */
+#define PM_ARM_OP_ENG_TEST        38  /* acct buf, len, server, max */
+#define PM_ARM_OP_ENG_CACHE_OP    39  /* name, op, budget, cap, &used, &budget */
+#define PM_ARM_OP_ENG_CONVERT     40  /* cache, labels, budget, cap, buf, folders */
+#define PM_ARM_OP_ENG_RAND        41
+#define PM_ARM_OP_ENG_UNLOCK      42  /* rec, pass, len, key */
+#define PM_ARM_OP_ENG_CREATE      43  /* rec, iter, pass, len, key */
+#define PM_ARM_OP_ENG_SEAL        44  /* key, kind, id, plain, len, out */
+#define PM_ARM_OP_ENG_UNSEAL      45  /* key, kind, id, in, inlen, out, &outlen */
+#define PM_ARM_OP_ENG_MAC         46  /* key, data, len, mac */
+#define PM_ARM_OP_ENG_MAC_OK      47  /* key, data, len, mac */
+#define PM_ARM_OP_ENG_STORES      48  /* secret, cache, open0, open1, strict */
+#define PM_ARM_OP_ENG_RESEAL      49  /* id, key, store, from */
+#define PM_ARM_OP_ENG_QUIT        50
+#define PM_ARM_OP_ENG_PAIR_WIPE   51  /* store */
 
 /*
  * Calls from the ARM blob to the 68k side (arm/plat_arm.c to
@@ -72,6 +90,11 @@ typedef struct pm_arm_call {
 #define PM_ARM_CB_STORE_CUT   17  /* h, n */
 #define PM_ARM_CB_ALLOC_FAILS 18
 #define PM_ARM_CB_FATAL       19  /* message; doesn't come back */
+#define PM_ARM_CB_LOG         20  /* show, line: pm_eng_log */
+#define PM_ARM_CB_STAGE       21  /* text: pm_eng_stage */
+#define PM_ARM_CB_ALIVE       22  /* sending, bytes: pm_eng_alive */
+#define PM_ARM_CB_NET_OPEN    23  /* pm_eng_net_open */
+#define PM_ARM_CB_DHE         24  /* t: pm_eng_dhe */
 #define PM_ARM_CB_ARGS        6
 
 #define PM_ARM_HELLO      0x41524d00UL  /* "ARM\0", the call count in the low byte */
@@ -83,9 +106,5 @@ typedef struct pm_arm_call {
 #define PM_ARM_REL_TYPE   'armr'   /* ids 1 to relchunks: offsets of words to add the base to */
 #define PM_ARM_MAGIC      0x706d4131UL  /* "pmA1" */
 #define PM_ARM_FLUSH_TYPE 'armf'   /* id 0: arm/cacheflush.s, run before the image's first call */
-
-/* Filler for the over-64 KB test build: byte i of the table is PM_ARM_BIG_BYTE(i). */
-#define PM_ARM_BIG_LEN    80000UL
-#define PM_ARM_BIG_BYTE(i) ((unsigned char)(((i) * 7 + ((i) >> 8)) & 0xff))
 
 #endif

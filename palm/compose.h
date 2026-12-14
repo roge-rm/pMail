@@ -42,4 +42,7 @@ Boolean compose_form_event(EventPtr e);
 /* App exit: free what's held. */
 void compose_stop(void);
 
+/* During a send: drops typed keys so an Esc behind them is still seen. */
+void compose_keys(void);
+
 #endif

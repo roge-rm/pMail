@@ -270,3 +270,11 @@ BEGIN
   BUTTON "Yes" ID BtnConfYes AT (6 40 40 12)
   BUTTON "No" ID BtnConfNo AT (51 40 40 12)
 END
+
+ALERT ID NeedOS5Alert
+ERROR
+BEGIN
+  TITLE "pMail"
+  MESSAGE "pMail for Palm OS 5 needs an OS 5 device"
+  BUTTONS "OK"
+END

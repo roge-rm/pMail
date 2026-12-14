@@ -12,12 +12,11 @@
 #include "account.h"
 #include "applog.h"
 #include "plat_palm.h"
-#include "pm_conn.h"
 #include "pm_err.h"
 #include "pm_plat.h"
 #include "pm_smtp.h"
+#include "px.h"
 
-#define TIMEOUT_MS   30000UL
 #define BODY_MAX     32000UL
 
 /* Screen: a header row and its rule, a row each for To, Cc and Subject, the body. */
@@ -554,25 +553,17 @@ is_escape(WChar c, UInt16 code)
 	return c == chrEscape || (c == AS_VIRTUAL_KEY && (code & 0xFF) == ICODE_ESC);
 }
 
-typedef struct {
-	pm_conn conn;
-	pm_smtp sm;
-} send_state;
-
-static int
-send_progress(void *ctx, unsigned long bytes)
+/* Keys typed during a send are dropped, so an Esc behind them is still seen. */
+void
+compose_keys(void)
 {
 	SysEventType e;
 
-	(void)ctx;
-	pm_palm_stir((UInt32)bytes);
-	/* Keys typed during a send are dropped, so an Esc behind them is still seen. */
 	while (!EvtKeyQueueEmpty() && EvtDequeueKeyEvent(&e, 1) == errNone
 		&& !is_escape(e.data.keyDown.chr, e.data.keyDown.keyCode))
 	{
 		EvtDequeueKeyEvent(&e, 0);
 	}
-	return prog_alive() ? 1 : 0;
 }
 
 /* The Palm's zone: minutes east of UTC, daylight saving included. */
@@ -608,23 +599,27 @@ err_add(const char *s)
 
 /* What went wrong, for the panel: the error, the address, the server's words. */
 static void
-error_text(int err, const pm_smtp *sm, Boolean reached)
+error_text(int err)
 {
 	errtext[0] = 0;
 	err_add("Not sent: ");
 	err_add(pm_err_text(err));
-	if (reached && sm->bad[0] != 0) {
+	if (!pm_eng_v.reached && pm_eng_v.s_bad[0] != 0 && err != PM_ERR_NORCPT) {
+		err_add(": ");
+		err_add(pm_eng_v.s_bad);
+	}
+	if (pm_eng_v.reached && pm_eng_v.s_bad[0] != 0) {
 		err_add(" (");
-		err_add(sm->bad);
+		err_add(pm_eng_v.s_bad);
 		err_add(")");
 	}
-	if (reached && sm->text[0] != 0) {
+	if (pm_eng_v.reached && pm_eng_v.s_text[0] != 0) {
 		err_add(". The server said: ");
-		if (sm->code[0] != 0) {
-			err_add(sm->code);
+		if (pm_eng_v.s_code[0] != 0) {
+			err_add(pm_eng_v.s_code);
 			err_add(" ");
 		}
-		err_add(sm->text);
+		err_add(pm_eng_v.s_text);
 	}
 }
 
@@ -634,152 +629,43 @@ do_send(FormPtr f)
 {
 	MemHandle h[F_COUNT];
 	const char *t[F_COUNT];
-	const pm_account *a;
-	pm_conn_cfg cfg;
-	pm_smtp_msg m;
-	pm_imap_io io;
-	send_state *st;
-	pm_conn_psk *ps;
-	pm_tls *tls;
-	pm_rand *rnd;
-	char s[100], bad[PM_SMTP_ADDR], x[16], y[16];
-	UInt32 t0, t1;
-	Boolean reached;
-	Err nerr;
-	int k, n, cc, err;
+	char s[100];
+	Boolean early;
+	int k, err;
 
-	bad[0] = 0;
-	n = cc = 0;
-	a = mail_acct();
 	for (k = 0; k < F_COUNT; k ++) {
 		t[k] = lock_text(fld(f, k), &h[k]);
 	}
-	err = pm_smtp_addr_check(t[F_TO], &n, bad);
-	if (err == PM_OK) {
-		err = pm_smtp_addr_check(t[F_CC], &cc, bad);
-	}
-	if (err == PM_OK && !account_ready(a)) {
-		err = PM_ERR_NOPASS;
-	}
-	if (err == PM_OK && n + cc == 0) {
-		err = PM_ERR_NORCPT;
-	}
-	if (err != PM_OK) {
-		errtext[0] = 0;
-		err_add("Not sent: ");
-		err_add(pm_err_text(err));
-		if (bad[0] != 0 && err != PM_ERR_NORCPT) {
-			err_add(": ");
-			err_add(bad);
-		}
-		goto done;
-	}
-
-	st = (send_state *)pm_palm_new(sizeof *st);
-	if (st == NULL) {
-		err = PM_ERR_NOMEM;
-		errtext[0] = 0;
-		err_add("Not sent: ");
-		err_add(pm_err_text(err));
-		goto done;
-	}
-	MemSet(st, sizeof *st, 0);
 	busy = true;
-	reached = false;
 	old_status = pm_palm_status;
 	pm_palm_status = applog;
 	prog_begin("Sending");
-	t0 = pm_plat_msec();
-	err = mail_send_prepare(&tls, &rnd);
-	if (err == PM_OK) {
-		nerr = pm_palm_net_open();
-		if (nerr != errNone) {
-			err = PM_ERR_CONNECT;
-		}
-	}
-	ps = NULL;
-	if (err == PM_OK) {
-		account_conn_cfg(a, &cfg);
-		if (cfg.pair.id[0] != 0) {
-			ps = mail_psk_new(&err);
-		}
-	}
-	if (err == PM_OK) {
-		pm_conn_init(&st->conn, &cfg, tls, rnd);
-		pm_conn_set_psk(&st->conn, ps);
-		err = pm_conn_open(&st->conn, a->smtp_host, a->smtp_port, TIMEOUT_MS);
-		if (err == PM_OK && st->conn.psk_full) {
-			mail_note_dhe();
-		}
-	}
-	MemSet(&cfg, sizeof cfg, 0);   /* the key */
-	if (err == PM_OK) {
-		fmt_ms(x, st->conn.connect_ms);
-		fmt_ms(y, st->conn.ready_ms);
-		StrPrintF(s, "Compose: connect %s s, ready %s s later", x, y);
-		applog(s);
-		pm_imap_io_conn(&io, &st->conn);
-		pm_smtp_init(&st->sm, &io);
-		st->sm.progress = send_progress;
-		reached = true;
-		prog_stage("Logging in");
-		err = pm_smtp_greeting(&st->sm);
-		if (err == PM_OK) {
-			err = pm_smtp_login(&st->sm, a->address, a->password);
-		}
-		if (err == PM_OK) {
-			MemSet(&m, sizeof m, 0);
-			m.from = a->address;
-			m.to = t[F_TO];
-			m.cc = t[F_CC][0] != 0 ? t[F_CC] : NULL;
-			m.subject = t[F_SUBJ];
-			m.body = t[F_BODY];
-			m.body_len = StrLen(t[F_BODY]);
-			m.tz = zone_minutes();
-			m.in_reply_to = irt[0] != 0 ? irt : NULL;
-			m.references = refs[0] != 0 ? refs : NULL;
-			prog_stage("Sending the message");
-			err = pm_smtp_send(&st->sm, &m);
-		}
-		if (err == PM_OK) {
-			pm_smtp_quit(&st->sm);
-		}
-	}
-	t1 = pm_plat_msec();
-	if (err == PM_OK) {
-		StrPrintF(s, "Compose: sent in %lu ms, %lu body bytes",
-			(unsigned long)(t1 - t0), StrLen(t[F_BODY]));
-		applog(s);
-		StrCopy(s, "Compose: id ");
-		StrNCopy(s + StrLen(s), st->sm.msgid, (Int16)(sizeof s - 1 - StrLen(s)));
-		s[sizeof s - 1] = 0;
-		applog(s);
-	} else {
-		error_text(err, &st->sm, reached);
-		if (err != PM_ERR_CANCEL) {
+	err = px_send(t[F_TO], t[F_CC], t[F_SUBJ], t[F_BODY], irt, refs, zone_minutes());
+	/* Refused before connecting: an address, no recipient or no password. */
+	early = !pm_eng_v.reached && (err == PM_ERR_NORCPT || err == PM_ERR_NOPASS
+		|| pm_eng_v.s_bad[0] != 0);
+	if (err != PM_OK) {
+		error_text(err);
+		if (err != PM_ERR_CANCEL && !early) {
 			prog_fail(errtext);
 		}
 		StrPrintF(s, "Compose: %s (%ld)", pm_err_text(err), (long)err);
 		applog(s);
-		if (reached && st->sm.text[0] != 0) {
-			StrPrintF(s, "Server: %s%s", st->sm.code[0] != 0 ? "[" : "", st->sm.code);
-			if (st->sm.code[0] != 0) {
+		if (pm_eng_v.reached && pm_eng_v.s_text[0] != 0) {
+			StrPrintF(s, "Server: %s%s", pm_eng_v.s_code[0] != 0 ? "[" : "",
+				pm_eng_v.s_code);
+			if (pm_eng_v.s_code[0] != 0) {
 				StrCopy(s + StrLen(s), "] ");
 			}
-			StrNCopy(s + StrLen(s), st->sm.text, (Int16)(sizeof s - 1 - StrLen(s)));
+			StrNCopy(s + StrLen(s), pm_eng_v.s_text, (Int16)(sizeof s - 1 - StrLen(s)));
 			s[sizeof s - 1] = 0;
 			applog(s);
 		}
 	}
-	pm_conn_close(&st->conn);
-	mail_psk_free(&ps);
-	MemSet(st, sizeof *st, 0);   /* the password was in the AUTH line */
-	MemPtrFree(st);
 	prog_end();
 	pm_palm_status = old_status;
 	busy = false;
 
-done:
 	for (k = 0; k < F_COUNT; k ++) {
 		unlock_text(h[k]);
 	}

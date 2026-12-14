@@ -35,6 +35,9 @@ void pm_folders_order(pm_folders *f);
 /* Index of the folder with this name, -1 if it isn't there. */
 int pm_folders_find(const pm_folders *f, const char *name);
 
+/* True for INBOX in any case. */
+int pm_folders_is_inbox(const char *s);
+
 /*
  * The name to show, Latin-1: "Inbox", the last part of one of Gmail's
  * specials ("Sent Mail"), or the whole name ("Work/Projects"). flags and

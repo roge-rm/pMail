@@ -47,6 +47,7 @@
 
 #include <PalmOS.h>
 #include "pm_conn.h"
+#include "pm_eng.h"
 #include "pm_imap.h"
 
 #define ACCOUNT_DB_NAME  "pMail Accounts"
@@ -104,8 +105,8 @@ UInt16 account_count(void);
 /* Load account index. errNone, or dmErrIndexOutOfRange, dmErrCorruptDatabase etc. */
 Err account_load(UInt16 index, pm_account *a);
 
-/* Connection settings for the account. */
-void account_conn_cfg(const pm_account *a, pm_conn_cfg *cfg);
+/* The account as the engine takes it (pm_eng_acct), with its store names. */
+void account_eng(const pm_account *a, pm_eng_acct *e);
 
 void account_wipe(pm_account *a);
 

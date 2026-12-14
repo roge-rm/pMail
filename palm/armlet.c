@@ -10,6 +10,7 @@
 
 #include <PalmOS.h>
 #include "armlet.h"
+#include "pm_eng.h"
 #include "pm_plat.h"
 
 /* Palm OS 5 calls not in the 4.0 SDK. */
@@ -261,6 +262,19 @@ plat_cb(UInt32 cb, UInt32 a1, UInt32 a2, UInt32 a3, UInt32 a4, UInt32 a5, UInt32
 		return (UInt32)pm_plat_alloc_fails();
 	case PM_ARM_CB_FATAL:
 		ErrDisplayFileLineMsg("pm_arm", 0, (const char *)a1);
+		return 0;
+	case PM_ARM_CB_LOG:
+		pm_eng_log((int)a1, (const char *)a2);
+		return 0;
+	case PM_ARM_CB_STAGE:
+		pm_eng_stage((const char *)a1);
+		return 0;
+	case PM_ARM_CB_ALIVE:
+		return (UInt32)pm_eng_alive((int)a1, a2);
+	case PM_ARM_CB_NET_OPEN:
+		return pm_eng_net_open();
+	case PM_ARM_CB_DHE:
+		pm_eng_dhe(a1);
 		return 0;
 	}
 	return (UInt32)PM_ERR_PARAM;

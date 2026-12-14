@@ -27,6 +27,10 @@
  * Errors show on the title row, in the cache's and pm_err's words; the
  * details go to the "pMail Log" database. With no list yet they show on a
  * log screen. The password is never shown or logged.
+ *
+ * The network, cache and queue work is the mail engine's (core/pm_eng),
+ * reached through px.h: in 68k on the Dana, in the ARM blob on OS 5.
+ * What the screens show of it is in pm_eng_v.
  */
 #include <PalmOS.h>
 #include "lock.h"
@@ -38,24 +42,18 @@
 #include "compose.h"
 #include "plat_palm.h"
 #include "progress.h"
+#include "px.h"
 #include "setup.h"
-#include "pm_cache.h"
 #include "pm_folders.h"
 #include "pm_imap.h"
 #include "pm_plat.h"
 #include "pm_queue.h"
 #include "pm_reply.h"
-#include "pm_sess.h"
 
-#define TIMEOUT_MS   30000UL
 #define EXIT_MS      2000UL    /* each LOGOUT read or write when leaving */
 #define SLEEP_MS     800UL     /* the close_notify, the far end's answer and the close before a sleep */
-#ifndef PM_NO_DIRECT_TLS
-#define TLS_BUFSIZE  PM_TLS_BUFSIZE   /* mbedTLS's pool */
-#endif
 
-#define PAGE_HDRS    40        /* headers fetched at a time, 168 bytes each */
-#define TEXT_MAX     32000UL   /* decoded text kept for one message */
+#define TEXT_MAX     PM_ENG_TEXT_MAX   /* decoded text kept for one message */
 #define LINES_MAX    2000
 
 /* Screen: the title row (the form's tab and our notes), rows of text, the buttons. */
@@ -74,60 +72,36 @@
 #define W_SUBJ    316
 #define W_DATE    68
 
+/* What the engine shows (core/pm_eng.h), as of the last px call. */
+#define V  pm_eng_v
+
 typedef struct {
 	pm_account acct;
-	pm_conn conn;
-	pm_imap im;
-	pm_cache cache;
-	pm_queue queue;                 /* changes waiting for the server */
-	pm_folders folders;             /* for the label screen */
-	char folder[PM_IMAP_BOX];       /* open, as the server names it */
-	pm_imap_hdr hdr[PAGE_HDRS];     /* scratch for a sync */
-	pm_imap_hdr rowh, curh;         /* a list row, the open message */
-	pm_imap_msg msg;
-	pm_imap_body body;
-	pm_imap_body body0;             /* body before "load the rest", to run it again */
+	pm_imap_hdr rowh;               /* a list row */
+	pm_eng_acct eacct;              /* the account as the engine takes it */
 } mail_state;
 
 static mail_state *ms;
-static char *text;              /* decoded body, Latin-1, LF line ends */
+static char *text;              /* decoded body, Latin-1, LF line ends; the engine fills it */
 static UInt16 *lines;           /* start of each wrapped line in text */
-static pm_tls *tls;             /* direct path only */
-static pm_rand *rnd;
-static pm_conn_psk *cps;        /* the IMAP connection's paired link, while it's open */
-#ifndef PM_NO_DIRECT_TLS
-static unsigned char *tlsbuf;
-#endif
 
-static Boolean active, net_logged;
-static pm_sess sess;            /* the IMAP session, kept open between actions */
-static Boolean labels_due;      /* LIST on the next session opened */
-static const char *op_what;     /* what an op was doing when it failed */
-static int op_new;              /* new headers from the last sync */
-static UInt32 sync_t0;          /* when it started, after any connecting */
+static Boolean active;
 static Boolean quiet;           /* a failed connect is only logged (a queued change waits) */
 static Boolean cache_ok;        /* the cache is open */
-static Boolean body_restart;    /* the cached text has to be fetched again to go on */
 static Boolean loading;         /* a body fetch is running: the view's last row says so */
-static unsigned long exists;    /* messages in the folder as of the last sync, 0 if none yet */
 Boolean ready;                  /* buffers allocated and the account loaded */
 int screen;
 int nhdr, sel, ltop;            /* list */
-static int cur;                 /* message open, index into hdr */
+static int cur;                 /* message open, index into the list */
 int lsel;                       /* label screen: the selected folder */
 static UInt32 textlen;
 static UInt16 nlines, vtop;     /* view */
 #define ERR_LINE 160   /* a log line with a folder name, an error text and its number */
-static char att[160];           /* attachment line, "" if none */
 char status[100];               /* right side of the list's header row */
-static const char *prog_what;
-static Boolean was_online;
 Boolean status_err;             /* status is an error, shown across the header row */
 static UInt16 acct_idx;         /* account shown */
 UInt16 acct_n;                  /* accounts there are */
 static UInt16 ndrafts;          /* drafts of the account shown */
-static pm_imap_io conn_io;      /* pm_conn's own io, under timed_read */
-static UInt32 read_ms;          /* time spent waiting in reads */
 static char form_title[40];     /* the title tab's text; FrmSetTitle keeps the pointer */
 static int drawn_for = -1;      /* the screen the form's title and buttons are drawn for */
 static UInt8 arrows_now;        /* scroll arrows shown: 1 up, 2 down, 0x80 set */
@@ -219,15 +193,6 @@ net_status(const char *msg)
 	}
 }
 
-/* Called as pm_imap reads; the progress dialog's Escape or Cancel stops the command. */
-static int
-progress(void *ctx, unsigned long bytes)
-{
-	(void)ctx;
-	pm_palm_stir((UInt32)bytes);
-	return prog_alive() ? 1 : 0;
-}
-
 /* The progress dialog for work that waits on the network. */
 static void
 busy(const char *title)
@@ -237,214 +202,33 @@ busy(const char *title)
 
 /* Connection */
 
-static void tls_free(void);
-
-/* The random generator for the direct and paired paths. PM_OK, or what failed. */
-static int
-rnd_alloc(void)
-{
-	int err;
-
-	if (rnd != NULL) {
-		return PM_OK;
-	}
-	rnd = (pm_rand *)pm_palm_new(sizeof *rnd);
-	if (rnd == NULL) {
-		return PM_ERR_NOMEM;
-	}
-	err = pm_rand_init(rnd);
-	if (err != PM_OK) {
-		MemSet(rnd, sizeof *rnd, 0);
-		MemPtrFree(rnd);
-		rnd = NULL;
-	}
-	return err;
-}
-
-static void
-rnd_free(void)
-{
-	if (rnd != NULL) {
-		MemSet(rnd, sizeof *rnd, 0);
-		MemPtrFree(rnd);
-		rnd = NULL;
-	}
-}
-
-/*
- * The PSK state for a paired connection, allocated with it (about
- * 6.5 KB) and freed when it closes. NULL if it can't be had.
- */
-static pm_conn_psk *
-psk_new(int *err)
-{
-	pm_conn_psk *ps;
-
-	*err = rnd_alloc();
-	if (*err != PM_OK) {
-		return NULL;
-	}
-	ps = (pm_conn_psk *)pm_palm_new(sizeof *ps);
-	if (ps == NULL) {
-		*err = PM_ERR_NOMEM;
-		return NULL;
-	}
-	MemSet(ps, sizeof *ps, 0);
-	return ps;
-}
-
-/* Frees what psk_new gave, after pm_conn_close has wiped it. */
-static void
-psk_free(pm_conn_psk **ps)
-{
-	if (*ps != NULL) {
-		MemSet(*ps, sizeof **ps, 0);
-		MemPtrFree(*ps);
-		*ps = NULL;
-	}
-}
-
-/* Logs how a paired connection went. */
-static void
-say_psk(const pm_conn *c)
-{
-	if (c->cfg.pair.id[0] == 0) {
-		return;
-	}
-	applog(c->psk_full ? "Secure link: full handshake"
-		: c->psk_resumed ? "Secure link: ticket"
-		: c->psk_offered ? "Secure link: ticket refused, paired key"
-		: "Secure link: paired key");
-}
-
-#ifdef PM_NO_DIRECT_TLS
-/* 68k builds go through Pollen only; account_load never gives the direct path. */
-static int
-tls_alloc(void)
-{
-	return PM_ERR_PARAM;
-}
-
-static void
-tls_free(void)
-{
-	rnd_free();
-}
-
-static void
-tls_reset(void)
-{
-}
-#else
-/* The TLS state for the direct path. PM_OK, or what failed, with nothing left allocated. */
-static int
-tls_alloc(void)
-{
-	int err;
-
-	tls = (pm_tls *)pm_palm_new(sizeof *tls);
-	tlsbuf = (unsigned char *)pm_palm_new(TLS_BUFSIZE);
-	if (tls == NULL || tlsbuf == NULL) {
-		tls_free();
-		return PM_ERR_NOMEM;
-	}
-	err = rnd_alloc();
-	if (err != PM_OK) {
-		tls_free();
-	}
-	return err;
-}
-
-static void
-tls_free(void)
-{
-	if (tlsbuf != NULL) {
-		MemSet(tlsbuf, TLS_BUFSIZE, 0);
-		MemPtrFree(tlsbuf);
-	}
-	rnd_free();
-	if (tls != NULL) {
-		MemSet(tls, sizeof *tls, 0);   /* holds the session keys */
-		MemPtrFree(tls);
-	}
-	tlsbuf = NULL;
-	tls = NULL;
-}
-
-/* Ready the TLS state for a new connection. */
-static void
-tls_reset(void)
-{
-	if (tls != NULL) {
-		pm_tls_init(tls, tlsbuf, TLS_BUFSIZE);
-	}
-}
-#endif
-
-/* pm_conn's read, timed, to tell waiting on the network from the rest. */
-static long
-timed_read(void *ctx, void *buf, unsigned long len)
-{
-	UInt32 t0;
-	long r;
-
-	t0 = pm_plat_msec();
-	r = conn_io.read(ctx, buf, len);
-	read_ms += pm_plat_msec() - t0;
-	return r;
-}
-
-/* pm_sess's close: LOGOUT if asked and the session is sound, then drop the connection. */
-static void
-sess_close(pm_sess *s, int logout)
-{
-	(void)s;
-	if (logout && ms->im.err == PM_OK) {
-		prog_what = "Logout";
-		prog_stage("Logging out");
-		pm_imap_logout(&ms->im);
-	}
-	pm_conn_close(&ms->conn);
-	psk_free(&cps);
-}
-
-static void
-session_close(Boolean logout)
-{
-	pm_sess_close(&sess, logout);
-}
-
 /*
  * Reports what failed. On the log screen it shows the error, the
  * server's text and any [ALERT]; with a list or message showing it goes
- * on the header row in plain words and the details to the log. Drops
- * the connection if it can't go on.
+ * on the header row in plain words and the details to the log. The
+ * engine has already dropped the connection if it can't go on.
  */
 static void
 fail(const char *what, int err)
 {
 	char s[40 + PM_IMAP_TEXT + PM_IMAP_CODE];
-	pm_imap *im;
-	Boolean log;
+	Boolean log, online;
 
-	im = &ms->im;
 	log = screen == SCR_LOG;
+	online = V.err_online != 0;
 	StrPrintF(s, "%s: %s (%ld)", what, pm_err_text(err), (long)err);
 	say(s);
 	if (quiet) {
 		/* Only a background send: what it was for is kept, and goes later. */
-		if (sess.online && (im->err != PM_OK || !im->selected)) {
-			session_close(false);
-		}
 		applog("Not connected, it waits");
 		return;
 	}
 	if (!log) {
 		StrPrintF(status, "%s: %s", what, pm_err_text(err));
-		if (sess.online && im->text[0] != 0 && err != PM_ERR_CANCEL) {
+		if (online && V.text[0] != 0 && err != PM_ERR_CANCEL) {
 			StrNCopy(status + StrLen(status), ": ",
 				(Int16)(sizeof status - 1 - StrLen(status)));
-			StrNCopy(status + StrLen(status), im->text,
+			StrNCopy(status + StrLen(status), V.text,
 				(Int16)(sizeof status - 1 - StrLen(status)));
 		}
 		status[sizeof status - 1] = 0;
@@ -452,17 +236,14 @@ fail(const char *what, int err)
 		StrPrintF(s, "Header: %s", status);
 		applog(s);
 	}
-	if (sess.online && (im->code[0] != 0 || im->text[0] != 0)) {
-		StrPrintF(s, "Server: %s%s%s%s", im->code[0] != 0 ? "[" : "", im->code,
-			im->code[0] != 0 ? "] " : "", im->text);
+	if (online && (V.code[0] != 0 || V.text[0] != 0)) {
+		StrPrintF(s, "Server: %s%s%s%s", V.code[0] != 0 ? "[" : "", V.code,
+			V.code[0] != 0 ? "] " : "", V.text);
 		say(s);
 	}
-	if (sess.online && im->alert[0] != 0) {
-		StrPrintF(s, "Alert: %s", im->alert);
+	if (online && V.alert[0] != 0) {
+		StrPrintF(s, "Alert: %s", V.alert);
 		say(s);
-	}
-	if (sess.online && (im->err != PM_OK || !im->selected)) {
-		session_close(false);
 	}
 	say_heap("after error");
 	say_stack();
@@ -481,63 +262,33 @@ fail(const char *what, int err)
 	}
 }
 
-static void
-say_took(const char *what, UInt32 t0, const char *more)
+/* Shows the error of an engine call that went to the network, if it has one to show. */
+static int
+shown(int err)
 {
-	char s[120], a[16];
-
-	fmt_ms(a, pm_plat_msec() - t0);
-	StrPrintF(s, "%s %s s%s", what, a, more);
-	say(s);
+	if (screen != SCR_LOG) {
+		say_on_screen = false;
+	}
+	if (err != PM_OK && (V.in_open || err != PM_ERR_CANCEL || V.what[0] != 0)) {
+		fail(V.what, err);
+	}
+	return err;
 }
 
-/*
- * Sends what's waiting in the queue (only uid's if not 0) on the open
- * session and logs it. A connection that failed is left to the caller,
- * with im.err set; a failed write of the queue only means it's sent again.
- */
-static int
-queue_send(unsigned long uid, int *sent)
+/* The list's place after the cache may have dropped headers. */
+static void
+list_fix(void)
 {
-	char s[ERR_LINE], a[16];
-	UInt32 t0;
-	int err;
-
-	*sent = 0;
-	if (!sess.online || pm_queue_count(&ms->queue, ms->folder) == 0) {
-		return PM_OK;
-	}
-	prog_what = "Changes";
-	prog_stage("Sending changes");
-	t0 = pm_plat_msec();
-	err = pm_queue_send(&ms->queue, &ms->im, &ms->cache, ms->folder, uid, sent);
-	fmt_ms(a, pm_plat_msec() - t0);
-	/* A given-up entry empties the folder for a refetch. */
-	nhdr = pm_cache_count(&ms->cache);
+	nhdr = V.nhdr;
 	if (sel >= nhdr) {
 		sel = nhdr > 0 ? nhdr - 1 : 0;
+	}
+	if (cur >= nhdr) {
+		cur = nhdr > 0 ? nhdr - 1 : 0;
 	}
 	if (ltop > sel) {
 		ltop = sel;
 	}
-	StrPrintF(s, "Changes %s s: %ld sent, %ld waiting", a, (long)*sent,
-		(long)pm_queue_count(&ms->queue, ms->folder));
-	if (err != PM_OK) {
-		StrPrintF(s + StrLen(s), ", %s (%ld)", pm_err_text(err), (long)err);
-	}
-	say(s);
-	return err == PM_ERR_STORE ? PM_OK : err;
-}
-
-/* Sending what's queued for one message (*(unsigned long *)arg) as a session op. */
-static int
-op_queue(pm_sess *ss, void *arg)
-{
-	int sent;
-
-	(void)ss;
-	op_what = "Changes";
-	return queue_send(*(unsigned long *)arg, &sent);
 }
 
 /*
@@ -550,22 +301,17 @@ queue_now(unsigned long uid)
 {
 	int err;
 
-	if (!sess.online) {
+	if (!V.online) {
 		return false;
 	}
-	quiet = true;
 	busy("Sending changes");
-	err = pm_sess_run(&sess, op_queue, &uid, 1);
+	err = px_queue_now(uid);
 	prog_end();
-	quiet = false;
-	if (err != PM_OK && !sess.in_open && sess.online && ms->im.err != PM_OK) {
-		session_close(false);
-	}
-	if (err != PM_OK && sess.in_open) {
-		/* sess_open showed it; the change waits for the next connection. */
+	list_fix();
+	if (err != PM_OK) {
 		return false;
 	}
-	return pm_queue_count(&ms->queue, ms->folder) == 0;
+	return V.qfolder == 0;
 }
 
 /* Flags of the open folder in the label list, 0 if it isn't there. */
@@ -574,320 +320,22 @@ folder_flags(void)
 {
 	int i;
 
-	i = pm_folders_find(&ms->folders, ms->folder);
-	return i >= 0 ? ms->folders.b[i].flags : 0;
+	i = pm_folders_find(&V.folders, V.folder);
+	return i >= 0 ? V.folders.b[i].flags : 0;
 }
 
 /* Is the open folder the archive (PM_BOX_ALL) or Trash (PM_BOX_TRASH)? Gmail's names if not listed yet. */
 static Boolean
 folder_is(int which)
 {
-	if (which == PM_BOX_ALL && ms->im.specials) {
-		return StrCompare(ms->folder, ms->im.allmail) == 0;
+	if (which == PM_BOX_ALL && V.specials) {
+		return StrCompare(V.folder, V.allmail) == 0;
 	}
 	if (folder_flags() & (which == PM_BOX_ALL ? PM_BOX_ALL | PM_BOX_ARCHIVE : which)) {
 		return true;
 	}
-	return StrCompare(ms->folder, which == PM_BOX_ALL ? "[Gmail]/All Mail"
+	return StrCompare(V.folder, which == PM_BOX_ALL ? "[Gmail]/All Mail"
 		: "[Gmail]/Trash") == 0;
-}
-
-/*
- * Makes name the open folder: its cache directory, kept as the one to
- * open next launch, with what's queued for it applied. PM_OK or the
- * cache's error, which leaves the folder as it was.
- */
-static int
-set_folder(const char *name)
-{
-	char s[ERR_LINE], db[32];
-	int err;
-
-	err = pm_cache_folder(&ms->cache, name);
-	if (err != PM_OK) {
-		StrPrintF(s, "Cache %s: %s (%ld)", name, pm_err_text(err), (long)err);
-		say(s);
-		pm_cache_folder(&ms->cache, ms->folder);
-		return err;
-	}
-	if (StrCompare(name, ms->folder) != 0) {
-		StrCopy(ms->folder, name);
-		account_labels_name(ms->acct.address, db);
-		pm_folders_save_cur(name, db);
-	}
-	pm_queue_apply(&ms->queue, &ms->cache, ms->folder);
-	nhdr = pm_cache_count(&ms->cache);
-	exists = 0;
-	sel = 0;
-	ltop = 0;
-	StrPrintF(s, "Folder %s: %ld headers, %ld bodies cached", name, (long)nhdr,
-		(long)pm_cache_body_count(&ms->cache));
-	say(s);
-	return PM_OK;
-}
-
-/* LIST the folders into the label list and keep it. A refused LIST keeps the old one. */
-static int
-list_folders(void)
-{
-	char s[ERR_LINE], a[16], db[32], cur[PM_IMAP_BOX];
-	UInt32 t0;
-	int err;
-
-	prog_what = "Labels";
-	prog_stage("Getting the labels");
-	t0 = pm_plat_msec();
-	account_labels_name(ms->acct.address, db);
-	err = pm_imap_list(&ms->im, ms->folders.b, PM_FOLDERS_MAX, &ms->folders.n,
-		&ms->folders.delim);
-	fmt_ms(a, pm_plat_msec() - t0);
-	if (err != PM_OK) {
-		pm_folders_load(&ms->folders, cur, db);
-		StrPrintF(s, "Labels %s s: %s (%ld)", a, pm_err_text(err), (long)err);
-		say(s);
-		return err == PM_ERR_IMAP_NO || err == PM_ERR_IMAP_BAD ? PM_OK : err;
-	}
-	pm_folders_order(&ms->folders);
-	pm_folders_save(&ms->folders, db);
-	labels_due = false;
-	StrPrintF(s, "Labels %s s: %ld", a, (long)ms->folders.n);
-	say(s);
-	return PM_OK;
-}
-
-/* SELECT the open folder. One that's gone falls back to INBOX. */
-static int
-select_folder(void)
-{
-	char s[60 + PM_IMAP_BOX];
-	UInt32 t0;
-	int err;
-
-	prog_what = "Select";
-	prog_stage("Opening the folder");
-	t0 = pm_plat_msec();
-	err = pm_imap_select(&ms->im, ms->folder);
-	if (err == PM_ERR_NOMAILBOX && StrCompare(ms->folder, "INBOX") != 0) {
-		StrPrintF(s, "Select %s: gone, back to INBOX", ms->folder);
-		say(s);
-		if (set_folder("INBOX") == PM_OK) {
-			err = pm_imap_select(&ms->im, ms->folder);
-		}
-	}
-	if (err != PM_OK) {
-		return err;
-	}
-	StrPrintF(s, "Select %s", ms->folder);
-	StrPrintF(s + 60, ": %lu messages, uidnext %lu", ms->im.exists, ms->im.uidnext);
-	say_took(s, t0, s + 60);
-	return PM_OK;
-}
-
-/*
- * pm_sess's open: connect, greeting, login, LIST (when the label list is
- * due), the queue of other folders, select, then the folder's queue.
- * PM_OK, or the error shown.
- */
-static int
-sess_open(pm_sess *ss)
-{
-	pm_conn_cfg cfg;
-	pm_imap_io io;
-	pm_imap *im;
-	char s[120], a[16], b[16];
-	UInt32 t0, net_ms;
-	Err nerr;
-	int err, n;
-
-	im = &ms->im;
-	if (screen != SCR_LOG) {
-		say_on_screen = false;
-	}
-	if (ss->why == PM_SESS_IDLE) {
-		StrPrintF(s, "Session gone after %lu s idle, connecting again",
-			(unsigned long)((pm_plat_msec() - ss->last) / 1000UL));
-		applog(s);
-	} else if (ss->why == PM_SESS_DROPPED) {
-		applog("Connection dropped mid-way, connecting again");
-	} else if (ss->why == PM_SESS_SLEPT) {
-		applog("Woke from sleep, connecting again");
-	} else if (ss->why == PM_SESS_LINK) {
-		applog("Link down, connecting again");
-	} else if (was_online) {
-		applog("Connecting again");
-	}
-	if (!account_ready(&ms->acct)) {
-		/* Start again on the lock form leaves accounts with no password. */
-		fail("Login", PM_ERR_NOPASS);
-		return PM_ERR_NOPASS;
-	}
-	account_conn_cfg(&ms->acct, &cfg);
-	if (cfg.via == PM_VIA_DIRECT && tls == NULL) {
-		err = tls_alloc();
-		if (err != PM_OK) {
-			fail(err == PM_ERR_NOMEM ? "Connect" : "Random", err);
-			return err;
-		}
-	}
-	tls_reset();
-
-	prog_stage("Connecting");
-	t0 = pm_plat_msec();
-	nerr = pm_palm_net_open();
-	net_ms = pm_plat_msec() - t0;
-	if (nerr != errNone) {
-		StrPrintF(s, "NetLib open failed: 0x%lx", (unsigned long)nerr);
-		say(s);
-		fail("Connect", PM_ERR_CONNECT);
-		return PM_ERR_CONNECT;
-	}
-	if (!net_logged) {
-		say_heap("NetLib open");
-		net_logged = true;
-	}
-
-	psk_free(&cps);
-	if (cfg.pair.id[0] != 0) {
-		cps = psk_new(&err);
-		if (cps == NULL) {
-			fail("Connect", err);
-			return err;
-		}
-	}
-	pm_conn_init(&ms->conn, &cfg, tls, rnd);
-	pm_conn_set_psk(&ms->conn, cps);
-	err = pm_conn_open(&ms->conn, ms->acct.imap_host, ms->acct.imap_port,
-		TIMEOUT_MS);
-	if (err != PM_OK) {
-		pm_conn_close(&ms->conn);
-		psk_free(&cps);
-		fail(cfg.via == PM_VIA_DIRECT ? "TLS" : "Connect", err);
-		return err;
-	}
-	say_psk(&ms->conn);
-	if (ms->conn.psk_full) {
-		mail_note_dhe();
-	}
-	fmt_ms(a, ms->conn.connect_ms);
-	fmt_ms(b, ms->conn.ready_ms);
-	StrPrintF(s, cfg.via == PM_VIA_DIRECT ? "Connect %s s, handshake %s s"
-		: "Connect %s s, OK %s s later", a, b);
-	say(s);
-	/* Where a connect's time goes, in ms: NetLib open (PPP up), TCP, the PSK handshake, OK. */
-	StrPrintF(s, "Connect ms: NetLib %lu, TCP %lu, handshake %lu (%s), OK %lu",
-		(unsigned long)net_ms, ms->conn.connect_ms, ms->conn.hs_ms,
-		cfg.pair.id[0] == 0 ? "none" : ms->conn.psk_full ? "full"
-		: ms->conn.psk_resumed ? "ticket" : "paired key",
-		ms->conn.ready_ms - ms->conn.hs_ms);
-	applog(s);
-	sess.online = true;
-	was_online = true;
-	pm_sess_used(&sess);
-
-	pm_imap_io_conn(&conn_io, &ms->conn);
-	io = conn_io;
-	io.read = timed_read;
-	pm_imap_init(im, &io);
-	im->progress = progress;
-
-	prog_what = "Greeting";
-	prog_stage("Logging in");
-	t0 = pm_plat_msec();
-	err = pm_imap_greeting(im);
-	if (err != PM_OK) {
-		fail("Greeting", err);
-		return err;
-	}
-	say_took("Greeting", t0, "");
-
-	prog_what = "Login";
-	t0 = pm_plat_msec();
-	err = pm_imap_login(im, ms->acct.address, ms->acct.password);
-	if (err != PM_OK) {
-		fail("Login", err);
-		return err;
-	}
-	say_took("Login", t0, "");
-	status[0] = 0;
-	if (im->alert[0] != 0) {
-		StrPrintF(s, "Alert: %s", im->alert);
-		say(s);
-		StrNCopy(status, s, sizeof status - 1);
-		status[sizeof status - 1] = 0;
-	}
-
-	if (labels_due) {
-		err = list_folders();
-		if (err != PM_OK) {
-			fail("Labels", err);
-			return err;
-		}
-	} else if (!pm_folders_specials(&ms->folders, im)) {
-		applog("No labels kept, or Gmail's lack Trash or All Mail");
-	}
-	if (pm_queue_count(&ms->queue, NULL) > pm_queue_count(&ms->queue, ms->folder)) {
-		prog_what = "Changes";
-		prog_stage("Sending changes");
-		t0 = pm_plat_msec();
-		err = pm_queue_send_others(&ms->queue, im, &ms->cache, ms->folder, &n);
-		fmt_ms(a, pm_plat_msec() - t0);
-		StrPrintF(s, "Other folders' changes %s s: %ld sent, %ld waiting", a, (long)n,
-			(long)(pm_queue_count(&ms->queue, NULL) - pm_queue_count(&ms->queue, ms->folder)));
-		say(s);
-		if (err != PM_OK && err != PM_ERR_STORE) {
-			fail("Changes", err);
-			return err;
-		}
-	}
-
-	err = select_folder();
-	if (err != PM_OK) {
-		fail("Select", err);
-		return err;
-	}
-
-	err = queue_send(0, &n);
-	if (err != PM_OK) {
-		fail("Changes", err);
-		return err;
-	}
-	return PM_OK;
-}
-
-/*
- * A session ready to use: connects if there's none, and checks one idle
- * a while with NOOP, connecting again quietly if it has gone. False if
- * it can't, with the error shown.
- */
-static Boolean
-ensure_online(void)
-{
-	prog_what = "Check";
-	if (sess.online) {
-		prog_stage("Checking the connection");
-	}
-	return pm_sess_ready(&sess) == PM_OK;
-}
-
-/*
- * Runs op on a ready session (see pm_sess_run; safe ops run again once
- * on a new session if the connection drops). Shows op's error under
- * op_what unless opening the session failed, which showed its own.
- */
-static int
-sess_run(int (*op)(pm_sess *s, void *arg), void *arg, Boolean safe)
-{
-	int err;
-
-	op_what = "Connect";
-	err = pm_sess_run(&sess, op, arg, safe);
-	if (sess.retries > 0 && sess.why == PM_SESS_DROPPED && err == PM_OK) {
-		applog("Done on the new connection");
-	}
-	if (err != PM_OK && !sess.in_open) {
-		fail(op_what, err);
-	}
-	return err;
 }
 
 /* List */
@@ -920,7 +368,7 @@ title_for(int scr, char *t)
 		StrCopy(t, "Labels");
 		return;
 	}
-	pm_folders_show(ms->folder, folder_flags(), ms->folders.delim, f, sizeof f);
+	pm_folders_show(V.folder, folder_flags(), V.folders.delim, f, sizeof f);
 	FntSetFont(boldFont);
 	w = TITLE_W;
 	n = (Int16)StrLen(f);
@@ -1035,8 +483,8 @@ list_head(void)
 		r[sizeof r - 1] = 0;
 	} else if (nhdr > 0) {
 		StrPrintF(r, "%ld of %ld", (long)sel + 1, (long)nhdr);
-		if (exists > (unsigned long)nhdr) {
-			StrPrintF(r + StrLen(r), ", %lu in all", exists);
+		if (V.exists > (unsigned long)nhdr) {
+			StrPrintF(r + StrLen(r), ", %lu in all", V.exists);
 		}
 		if (ndrafts > 0) {
 			StrPrintF(r + StrLen(r), ", %lu draft%s", (unsigned long)ndrafts,
@@ -1058,9 +506,9 @@ view_head(void)
 		r[sizeof r - 1] = 0;
 	} else {
 		StrPrintF(r, "%ld of %ld", (long)cur + 1, (long)nhdr);
-		if (ms->body.more) {
+		if (V.more) {
 			fmt_size(a, shown_bytes());
-			fmt_size(b, ms->body.size);
+			fmt_size(b, V.body_size);
 			StrPrintF(r + StrLen(r), ", %s of %s", a, b);
 		}
 	}
@@ -1099,7 +547,7 @@ draw_row(int i)
 	y = (Coord)(ROW_TOP + (i - ltop) * ROW_H);
 	erase(0, y, SCR_W, ROW_H);
 	h = &ms->rowh;
-	if (pm_cache_hdr(&ms->cache, i, h) != PM_OK) {
+	if (px_hdr(i, h) != PM_OK) {
 		return;
 	}
 	FntSetFont((h->flags & PM_IMAP_SEEN) ? stdFont : boldFont);
@@ -1182,74 +630,34 @@ list_move(int to)
 	list_shown(otop, osel);
 }
 
-/*
- * The sync as a session op: on a session that was already open, SELECT
- * again for a fresh count and send the queue (a new one has done both),
- * then fetch what's new. Safe to run again.
- */
-static int
-op_sync(pm_sess *ss, void *arg)
-{
-	int err, n;
-
-	(void)arg;
-	if (!ss->fresh) {
-		op_what = "Select";
-		err = select_folder();
-		if (err != PM_OK) {
-			return err;
-		}
-		op_what = "Changes";
-		err = queue_send(0, &n);
-		if (err != PM_OK) {
-			return err;
-		}
-	}
-	op_what = "Sync";
-	prog_what = "Sync";
-	prog_stage("Getting new mail");
-	read_ms = 0;
-	sync_t0 = pm_plat_msec();
-	return pm_cache_sync(&ms->cache, &ms->im, ms->hdr, PAGE_HDRS, &op_new);
-}
-
 /* Connects if needed, then fetches what's new into the cache and shows the list. */
 void
 reload(void)
 {
-	char s[100], a[16], b[16];
 	Boolean was_list;
 	int err, n;
 
 	busy("Getting mail");
-	err = sess_run(op_sync, NULL, true);
+	err = shown(px_sync());
 	prog_end();
+	list_fix();
 	if (err != PM_OK) {
 		return;
 	}
-	n = op_new;
-	/* What's still queued stays out of the list (or read) whatever the server said. */
-	pm_queue_apply(&ms->queue, &ms->cache, ms->folder);
-	exists = ms->im.exists;
-	nhdr = pm_cache_count(&ms->cache);
-	fmt_ms(a, pm_plat_msec() - sync_t0);
-	fmt_ms(b, read_ms);
-	StrPrintF(s, "Sync %s s (reading %s s), %ld new, %ld cached, %lu bytes", a, b,
-		(long)n, (long)nhdr, ms->im.rx);
-	say(s);
+	n = V.newn;
 	say_heap("with the list");
 	say_stack();
 
 	status[0] = 0;
 	status_err = false;
-	if (ms->im.alert[0] != 0) {
-		StrPrintF(status, "Alert: %s", ms->im.alert);
+	if (V.alert[0] != 0) {
+		StrPrintF(status, "Alert: %s", V.alert);
 	} else if (n > 0) {
 		StrPrintF(status, "%ld new", (long)n);
 	}
 	/* Keep the same message selected when new ones came in above it. */
 	was_list = screen == SCR_LIST;
-	if (was_list && sel > 0 && n > 0 && n < PAGE_HDRS) {
+	if (was_list && sel > 0 && n > 0 && n < PM_ENG_PAGE) {
 		ltop += n;
 		list_select(sel + n);
 	} else {
@@ -1264,17 +672,6 @@ reload(void)
 }
 
 /* Message view */
-
-/* Control characters (tabs and the like) as spaces. */
-static void
-clean_text(char *p, UInt32 n)
-{
-	for (; n > 0; p ++, n --) {
-		if ((UInt8)*p < 0x20 && *p != '\n') {
-			*p = ' ';
-		}
-	}
-}
 
 static void
 wrap(void)
@@ -1295,13 +692,6 @@ wrap(void)
 	}
 }
 
-/* Size as sent to roughly the file's own size. */
-static UInt32
-part_bytes(const pm_imap_part *p)
-{
-	return p->enc == PM_TE_BASE64 ? p->size / 4 * 3 : p->size;
-}
-
 static void
 fmt_size(char *s, UInt32 n)
 {
@@ -1312,60 +702,24 @@ fmt_size(char *s, UInt32 n)
 	}
 }
 
-static void
-make_att(void)
-{
-	pm_imap_part *p;
-	char s[PM_IMAP_NAME + 48], z[16];
-	UInt16 len;
-	int i, n;
-
-	att[0] = 0;
-	n = 0;
-	for (i = 0; i < ms->msg.nparts; i ++) {
-		p = &ms->msg.part[i];
-		if (!p->attach) {
-			continue;
-		}
-		fmt_size(z, part_bytes(p));
-		if (p->name[0] != 0) {
-			StrPrintF(s, "%s%s (%s)", n == 0 ? "Attached: " : ", ", p->name, z);
-		} else {
-			StrPrintF(s, "%s%s/%s (%s)", n == 0 ? "Attached: " : ", ", p->type,
-				p->subtype, z);
-		}
-		len = (UInt16)StrLen(att);
-		StrNCopy(att + len, s, (Int16)(sizeof att - 1 - len));
-		att[sizeof att - 1] = 0;
-		n ++;
-	}
-	if (ms->msg.dropped > 0) {
-		StrPrintF(s, "%s%ld more parts not listed", n == 0 ? "" : ", ",
-			(long)ms->msg.dropped);
-		len = (UInt16)StrLen(att);
-		StrNCopy(att + len, s, (Int16)(sizeof att - 1 - len));
-		att[sizeof att - 1] = 0;
-	}
-}
-
 static Boolean
 has_footer(void)
 {
-	return ms->msg.text < 0 || ms->body.more;
+	return !V.has_text || V.more;
 }
 
 /* To and Cc have a row, if the reply fields came. */
 static Boolean
 has_tocc(void)
 {
-	return ms->msg.env.have && (ms->msg.env.to[0] != 0 || ms->msg.env.cc[0] != 0);
+	return V.env_have && (V.to[0] != 0 || V.cc[0] != 0);
 }
 
 /* Rows above the text: from and date, To and Cc, subject, attachments if any. */
 static UInt16
 hdr_rows(void)
 {
-	return (UInt16)(2 + has_tocc() + (att[0] != 0));
+	return (UInt16)(2 + has_tocc() + (V.att[0] != 0));
 }
 
 /* "To: ..." or "Cc: ..." cut to w. */
@@ -1389,7 +743,7 @@ view_rows(void)
 static UInt32
 shown_bytes(void)
 {
-	return body_restart ? textlen : ms->body.offset;
+	return V.restart ? textlen : V.body_offset;
 }
 
 /* No room left for another fetch (the fetch needs PM_TEXTDEC_OUT + 1). */
@@ -1407,23 +761,21 @@ view_row(UInt16 i, Coord y)
 
 	erase(0, y, SCR_W, ROW_H);
 	if (i < hdr_rows()) {
-		pm_imap_hdr *h = &ms->curh;
+		pm_imap_hdr *h = &V.cur;
 		const char *v;
 
 		if (i > 0 && !has_tocc()) {
 			i ++;
 		}
 		if (i == 1) {
-			pm_imap_env *e = &ms->msg.env;
-
 			FntSetFont(stdFont);
-			if (e->to[0] != 0 && e->cc[0] != 0) {
-				draw_list_field("To", e->to, TEXT_X, y, TEXT_W / 2 - 8);
-				draw_list_field("Cc", e->cc, TEXT_X + TEXT_W / 2, y, TEXT_W / 2);
-			} else if (e->to[0] != 0) {
-				draw_list_field("To", e->to, TEXT_X, y, TEXT_W);
+			if (V.to[0] != 0 && V.cc[0] != 0) {
+				draw_list_field("To", V.to, TEXT_X, y, TEXT_W / 2 - 8);
+				draw_list_field("Cc", V.cc, TEXT_X + TEXT_W / 2, y, TEXT_W / 2);
+			} else if (V.to[0] != 0) {
+				draw_list_field("To", V.to, TEXT_X, y, TEXT_W);
 			} else {
-				draw_list_field("Cc", e->cc, TEXT_X, y, TEXT_W);
+				draw_list_field("Cc", V.cc, TEXT_X, y, TEXT_W);
 			}
 			return;
 		}
@@ -1440,7 +792,7 @@ view_row(UInt16 i, Coord y)
 			WinDrawTruncChars(s, (Int16)StrLen(s), TEXT_X, y, TEXT_W);
 		} else {
 			FntSetFont(boldFont);
-			WinDrawTruncChars(att, (Int16)StrLen(att), TEXT_X, y, TEXT_W);
+			WinDrawTruncChars(V.att, (Int16)StrLen(V.att), TEXT_X, y, TEXT_W);
 		}
 		return;
 	}
@@ -1458,14 +810,14 @@ view_row(UInt16 i, Coord y)
 	FntSetFont(boldFont);
 	if (loading) {
 		StrCopy(s, "Loading...");
-	} else if (ms->msg.text < 0) {
+	} else if (!V.has_text) {
 		StrCopy(s, "No text in this message");
 	} else if (text_full()) {
 		fmt_size(a, shown_bytes());
 		StrPrintF(s, "Cut off at %s, the limit for one message", a);
 	} else {
 		fmt_size(a, shown_bytes());
-		fmt_size(b, ms->body.size);
+		fmt_size(b, V.body_size);
 		StrPrintF(s, "%s of %s loaded. Space loads the rest", a, b);
 	}
 	WinDrawTruncChars(s, (Int16)StrLen(s), TEXT_X, y, TEXT_W);
@@ -1517,36 +869,6 @@ view_scroll(int by)
 	}
 }
 
-static char body_line[120];     /* the last body fetch, for the log */
-
-/* One body fetch of up to cap bytes onto the end of text. PM_OK or the error, not shown. */
-static int
-fetch_body(UInt32 cap, const char *what)
-{
-	char a[16], b[16];
-	unsigned long len, from;
-	UInt32 t0;
-	int err;
-
-	prog_what = what;
-	from = ms->body.offset;
-	t0 = pm_plat_msec();
-	read_ms = 0;
-	err = pm_imap_body_fetch(&ms->im, &ms->body, cap, text + textlen,
-		TEXT_MAX - textlen, &len);
-	if (err != PM_OK) {
-		return err;
-	}
-	clean_text(text + textlen, len);
-	textlen += len;
-	fmt_ms(a, pm_plat_msec() - t0);
-	fmt_ms(b, read_ms);
-	StrPrintF(body_line, "%s %lu of %lu bytes in %s s (reading %s s), %lu characters%s",
-		what, ms->body.offset - from, ms->body.size, a, b, len,
-		ms->body.more ? ", more" : "");
-	return PM_OK;
-}
-
 static void
 say_showing(void)
 {
@@ -1554,38 +876,9 @@ say_showing(void)
 
 	say_heap("with the message");
 	say_stack();
-	StrPrintF(s, "Showing uid %lu, %lu rows: %s", ms->curh.uid,
-		(unsigned long)view_rows(), ms->curh.subject);
+	StrPrintF(s, "Showing uid %lu, %lu rows: %s", V.cur.uid,
+		(unsigned long)view_rows(), V.cur.subject);
 	applog(s);
-}
-
-/* Keeps the open message in the cache; a failure is only logged. */
-static void
-cache_body(void)
-{
-	char s[ERR_LINE];
-	int err;
-
-	err = pm_cache_body_put(&ms->cache, &ms->msg, &ms->body, text, textlen);
-	if (err != PM_OK) {
-		StrPrintF(s, "Cache write: %s (%ld)", pm_err_text(err), (long)err);
-		say(s);
-		if (err == PM_ERR_STORE) {
-			StrCopy(status, "Storage full, not kept in the cache");
-			status_err = false;
-		}
-	}
-	/* Making room can drop the oldest headers. */
-	nhdr = pm_cache_count(&ms->cache);
-	if (sel >= nhdr) {
-		sel = nhdr > 0 ? nhdr - 1 : 0;
-	}
-	if (cur >= nhdr) {
-		cur = nhdr > 0 ? nhdr - 1 : 0;
-	}
-	if (ltop > sel) {
-		ltop = sel;
-	}
 }
 
 /* The form for the list, view and log screens, when the label form is up. */
@@ -1610,24 +903,6 @@ back_to_list(void)
 	applog("Showing list");
 }
 
-/*
- * Adds a change to the queue. When storage is full the cache gives way
- * (as its budget would) and it's tried once more.
- */
-static int
-queue_add(int op, unsigned long uid)
-{
-	int err;
-
-	err = pm_queue_add(&ms->queue, op, ms->folder, pm_cache_uidvalidity(&ms->cache), uid);
-	if (err == PM_ERR_STORE && pm_cache_squeeze(&ms->cache, 1024) == PM_OK) {
-		applog("Queue: storage full, cache trimmed");
-		err = pm_queue_add(&ms->queue, op, ms->folder, pm_cache_uidvalidity(&ms->cache), uid);
-		nhdr = pm_cache_count(&ms->cache);
-	}
-	return err;
-}
-
 /* The open message is read: in the list now, and on the server now or when next connected. */
 static void
 mark_seen(void)
@@ -1635,160 +910,71 @@ mark_seen(void)
 	char s[ERR_LINE];
 	int err;
 
-	if (ms->curh.flags & PM_IMAP_SEEN) {
+	if (V.cur.flags & PM_IMAP_SEEN) {
 		return;
 	}
-	ms->curh.flags |= PM_IMAP_SEEN;
-	pm_cache_hdr_flags(&ms->cache, ms->curh.uid, ms->curh.flags);
-	err = queue_add(PM_Q_SEEN, ms->curh.uid);
+	err = px_change(PM_Q_SEEN, V.cur.uid);
+	list_fix();
 	if (err != PM_OK) {
 		StrPrintF(s, "Mark read not kept: %s (%ld)", pm_err_text(err), (long)err);
 		say(s);
 		return;
 	}
-	queue_now(ms->curh.uid);
+	queue_now(V.cur.uid);
 }
 
-static UInt32 ms_struct;        /* the last structure fetch took */
-
-/*
- * Fetching a message as a session op: its structure, then the first
- * body_cap of the text part. Starts afresh each time, so it's safe to
- * run again.
- */
-static int
-op_open(pm_sess *ss, void *arg)
+/* The view of the message the engine has open, from the cache or just fetched. */
+static void
+show_msg(void)
 {
-	UInt32 t0;
-	int err;
-
-	(void)ss;
-	(void)arg;
-	textlen = 0;
-	text[0] = 0;
-	body_line[0] = 0;
-	MemSet(&ms->body, sizeof ms->body, 0);
-	op_what = "Structure";
-	prog_what = "Structure";
-	prog_stage("Opening the message");
-	t0 = pm_plat_msec();
-	err = pm_imap_structure(&ms->im, ms->curh.uid, &ms->msg);
-	ms_struct = pm_plat_msec() - t0;
-	if (err != PM_OK) {
-		return err;
-	}
-	if (ms->msg.text >= 0) {
-		pm_imap_body_init(&ms->body, &ms->msg, ms->msg.text);
-		op_what = "Body";
-		return fetch_body(account_body_cap(&ms->acct), "Body");
-	}
-	ms->body.uid = ms->curh.uid;   /* cached under its uid: attachments, empty complete body */
-	return PM_OK;
+	textlen = V.textlen;
+	screen = SCR_VIEW;
+	say_on_screen = false;
+	wrap();
+	mark_seen();
+	draw_view();
+	say_showing();
 }
 
 void
 open_msg(int i)
 {
-	pm_imap_part *p;
-	char s[ERR_LINE], a[16];
-	unsigned long len;
-	UInt32 t0;
-	int err, restart;
+	int err;
 
-	if (i < 0 || i >= nhdr || pm_cache_hdr(&ms->cache, i, &ms->curh) != PM_OK) {
+	if (i < 0 || i >= nhdr) {
 		return;
 	}
 	cur = i;
 	list_select(i);
-	textlen = 0;
-	text[0] = 0;
 	nlines = 0;
 	vtop = 0;
-	att[0] = 0;
-	body_restart = false;
 
 	/* Cached: no connection needed. */
-	t0 = pm_plat_msec();
-	err = pm_cache_body_get(&ms->cache, ms->curh.uid, &ms->msg, &ms->body, text,
-		TEXT_MAX, &len, &restart);
+	err = px_open(i);
 	if (err == PM_OK) {
-		textlen = len;
-		body_restart = restart != 0;
-		screen = SCR_VIEW;
-		say_on_screen = false;
-		make_att();
-		wrap();
-		mark_seen();
-		draw_view();
-		fmt_ms(a, pm_plat_msec() - t0);
-		StrPrintF(s, "Open uid %lu from the cache in %s s, %lu characters",
-			ms->curh.uid, a, len);
-		say(s);
-		say_showing();
+		show_msg();
 		return;
 	}
 	if (err != PM_ERR_NOENT) {
-		StrPrintF(s, "Cache read: %s (%ld)", pm_err_text(err), (long)err);
-		say(s);
+		return;
 	}
 	textlen = 0;
-	text[0] = 0;
-	MemSet(&ms->msg, sizeof ms->msg, 0);
-	ms->msg.text = -1;
-	MemSet(&ms->body, sizeof ms->body, 0);
 	screen = SCR_VIEW;
 	say_on_screen = false;
 	loading = true;
 	draw_view();
 
 	busy("Opening the message");
-	t0 = pm_plat_msec();
-	err = ensure_online() ? sess_run(op_open, NULL, true) : PM_ERR_CONNECT;
+	err = shown(px_fetch());
 	prog_end();
 	loading = false;
+	list_fix();
 	if (err != PM_OK) {
-		ms->msg.text = -1;
 		textlen = 0;
-		text[0] = 0;
 		back_to_list();
 		return;
 	}
-	fmt_ms(a, ms_struct);
-	if (ms->msg.text >= 0) {
-		p = &ms->msg.part[ms->msg.text];
-		StrPrintF(s, "Open uid %lu: structure %s s, %ld parts, text %s %s/%s",
-			ms->curh.uid, a, (long)ms->msg.nparts, p->section, p->type,
-			p->subtype);
-	} else {
-		StrPrintF(s, "Open uid %lu: structure %s s, %ld parts, no text",
-			ms->curh.uid, a, (long)ms->msg.nparts);
-	}
-	say(s);
-	if (body_line[0] != 0) {
-		say(body_line);
-	}
-	make_att();
-	wrap();
-	cache_body();
-	mark_seen();
-	draw_view();
-	say_showing();
-}
-
-static UInt32 rest_from;
-
-/* "Load the rest" as a session op, from where the text and decoder were. */
-static int
-op_rest(pm_sess *ss, void *arg)
-{
-	(void)ss;
-	(void)arg;
-	ms->body = ms->body0;
-	textlen = rest_from;
-	text[textlen] = 0;
-	op_what = "Rest";
-	prog_stage("Loading the rest");
-	return fetch_body(TEXT_MAX - 1 - textlen, "Rest");
+	show_msg();
 }
 
 /* Loads the rest of the body, as much as text has room for. */
@@ -1797,7 +983,7 @@ load_rest(void)
 {
 	int err;
 
-	if (ms->msg.text < 0 || !ms->body.more) {
+	if (!V.has_text || !V.more) {
 		return;
 	}
 	if (text_full()) {
@@ -1805,38 +991,22 @@ load_rest(void)
 		return;
 	}
 	busy("Loading the rest");
-	if (!ensure_online()) {
-		prog_end();
-		return;
-	}
-	if (body_restart) {
-		/* The cache cut the text and didn't keep the decoder: start the part again. */
-		textlen = 0;
-		text[0] = 0;
-		body_restart = false;
-	}
-	/* Where it starts from, so a run again after a drop starts there too. */
-	ms->body0 = ms->body;
-	rest_from = textlen;
 	loading = true;
 	draw_view();
 	prog_redraw();
-	err = sess_run(op_rest, NULL, true);
+	err = shown(px_rest());
 	prog_end();
 	loading = false;
+	list_fix();
+	textlen = V.textlen;
 	if (err != PM_OK) {
-		ms->body = ms->body0;
-		textlen = rest_from;
-		text[textlen] = 0;
 		if (screen == SCR_VIEW) {
 			draw_view();
 		}
 		return;
 	}
-	say(body_line);
 	wrap();
 	draw_view();
-	cache_body();
 	say_showing();
 }
 
@@ -1860,7 +1030,7 @@ view_step(int by)
 void
 view_space(void)
 {
-	if (vtop + ROWS >= view_rows() && ms->msg.text >= 0 && ms->body.more) {
+	if (vtop + ROWS >= view_rows() && V.has_text && V.more) {
 		load_rest();
 	} else {
 		view_scroll(ROWS - 1);
@@ -1878,14 +1048,14 @@ can_archive(void)
 {
 	int i;
 
-	if (ms->im.specials) {
-		return ms->im.allmail[0] != 0;
+	if (V.specials) {
+		return V.allmail[0] != 0;
 	}
-	if (ms->folders.n <= 1) {
+	if (V.folders.n <= 1) {
 		return true;
 	}
-	for (i = 0; i < ms->folders.n; i ++) {
-		if (ms->folders.b[i].flags & (PM_BOX_ARCHIVE | PM_BOX_ALL)) {
+	for (i = 0; i < V.folders.n; i ++) {
+		if (V.folders.b[i].flags & (PM_BOX_ARCHIVE | PM_BOX_ALL)) {
 			return true;
 		}
 	}
@@ -1920,7 +1090,8 @@ remove_msg(int op, unsigned long uid)
 		head_refresh();
 		return false;
 	}
-	err = queue_add(op, uid);
+	err = px_change(op, uid);
+	list_fix();
 	if (err != PM_OK) {
 		StrPrintF(s, "%s uid %lu not queued: %s (%ld)", what, uid, pm_err_text(err),
 			(long)err);
@@ -1932,13 +1103,8 @@ remove_msg(int op, unsigned long uid)
 		head_refresh();
 		return false;
 	}
-	pm_cache_drop(&ms->cache, uid);
-	nhdr = pm_cache_count(&ms->cache);
-	if (exists > 0) {
-		exists --;
-	}
 	sent = queue_now(uid);
-	waiting = pm_queue_count(&ms->queue, ms->folder);
+	waiting = V.qfolder;
 	StrPrintF(s, "%s uid %lu, %s, %ld waiting, %ld in the list", what, uid,
 		sent ? "sent" : "queued", (long)waiting, (long)nhdr);
 	say(s);
@@ -1959,7 +1125,7 @@ list_remove(int op)
 	int otop, r;
 	UInt16 m;
 
-	if (nhdr == 0 || pm_cache_hdr(&ms->cache, sel, &ms->rowh) != PM_OK
+	if (nhdr == 0 || px_hdr(sel, &ms->rowh) != PM_OK
 		|| !remove_msg(op, ms->rowh.uid))
 	{
 		return;
@@ -1995,11 +1161,11 @@ list_remove(int op)
 void
 view_remove(int op)
 {
-	if (!remove_msg(op, ms->curh.uid)) {
+	if (!remove_msg(op, V.cur.uid)) {
 		return;
 	}
-	if (cur < nhdr && pm_cache_hdr(&ms->cache, cur, &ms->rowh) == PM_OK
-		&& (sess.online || pm_cache_has_body(&ms->cache, ms->rowh.uid)))
+	if (cur < nhdr && px_hdr(cur, &ms->rowh) == PM_OK
+		&& (V.online || px_has_body(ms->rowh.uid)))
 	{
 		open_msg(cur);
 		return;
@@ -2026,9 +1192,9 @@ mark_read(Boolean read)
 	int err;
 
 	if (screen == SCR_VIEW) {
-		h = &ms->curh;
+		h = &V.cur;
 	} else if (screen == SCR_LIST && nhdr > 0
-		&& pm_cache_hdr(&ms->cache, sel, &ms->rowh) == PM_OK)
+		&& px_hdr(sel, &ms->rowh) == PM_OK)
 	{
 		h = &ms->rowh;
 	} else {
@@ -2036,7 +1202,8 @@ mark_read(Boolean read)
 	}
 	uid = h->uid;
 	if (((h->flags & PM_IMAP_SEEN) != 0) != read) {
-		err = queue_add(read ? PM_Q_SEEN : PM_Q_UNSEEN, uid);
+		err = px_change(read ? PM_Q_SEEN : PM_Q_UNSEEN, uid);
+		list_fix();
 		if (err != PM_OK) {
 			StrPrintF(s, "Mark %s not kept: %s (%ld)", read ? "read" : "unread",
 				pm_err_text(err), (long)err);
@@ -2047,8 +1214,6 @@ mark_read(Boolean read)
 			head_refresh();
 			return;
 		}
-		h->flags ^= PM_IMAP_SEEN;
-		pm_cache_hdr_flags(&ms->cache, uid, h->flags);
 		if (screen == SCR_LIST && drawn_for == SCR_LIST) {
 			rows_update(ltop, ltop, -1, -1, (UInt16)(1 << (sel - ltop)));
 		}
@@ -2074,7 +1239,7 @@ labels_head(void)
 		StrNCopy(r, status, sizeof r - 1);
 		r[sizeof r - 1] = 0;
 	} else {
-		StrPrintF(r, "%ld of %ld", (long)lsel + 1, (long)ms->folders.n);
+		StrPrintF(r, "%ld of %ld", (long)lsel + 1, (long)V.folders.n);
 	}
 	draw_head(l, r);
 }
@@ -2085,10 +1250,10 @@ labels_row(int i, char *name, UInt16 max, Boolean *is_open, int *waiting)
 {
 	const pm_imap_box *b;
 
-	b = &ms->folders.b[i];
-	pm_folders_show(b->name, b->flags, ms->folders.delim, name, max);
-	*is_open = StrCompare(b->name, ms->folder) == 0;
-	*waiting = pm_queue_count(&ms->queue, b->name);
+	b = &V.folders.b[i];
+	pm_folders_show(b->name, b->flags, V.folders.delim, name, max);
+	*is_open = StrCompare(b->name, V.folder) == 0;
+	*waiting = V.qwait[i];
 }
 
 /* Partial drawing */
@@ -2233,29 +1398,18 @@ labels_show(void)
 
 	screen = SCR_LABELS;
 	say_on_screen = false;
-	i = pm_folders_find(&ms->folders, ms->folder);
+	i = pm_folders_find(&V.folders, V.folder);
 	lsel = i >= 0 ? i : 0;
 	labels_enter();
 	applog("Showing labels");
-}
-
-/* LIST as a session op, unless the session just opened has listed. */
-static int
-op_list(pm_sess *ss, void *arg)
-{
-	(void)ss;
-	(void)arg;
-	op_what = "Labels";
-	return labels_due ? list_folders() : PM_OK;
 }
 
 /* Shift-N on the labels: LIST again (connecting if need be, which lists too). */
 void
 labels_refresh(void)
 {
-	labels_due = true;
 	busy("Getting the labels");
-	sess_run(op_list, NULL, true);
+	shown(px_labels());
 	prog_end();
 	if (screen == SCR_LABELS) {
 		labels_reset();
@@ -2266,18 +1420,22 @@ labels_refresh(void)
 static void
 open_folder(const char *name)
 {
-	if (StrCompare(name, ms->folder) == 0) {
+	int err;
+
+	if (StrCompare(name, V.folder) == 0) {
 		back_to_list();
 		return;
 	}
-	if (set_folder(name) != PM_OK) {
+	err = px_folder(name);
+	list_fix();
+	if (err != PM_OK) {
 		StrCopy(status, "Cache can't be opened");
 		status_err = true;
 		head_refresh();
 		return;
 	}
-	/* Whatever the session has selected isn't this folder. */
-	ms->im.selected = 0;
+	sel = 0;
+	ltop = 0;
 	status[0] = 0;
 	status_err = false;
 	back_to_list();
@@ -2289,13 +1447,13 @@ open_folder(const char *name)
 int
 labels_n(void)
 {
-	return ms->folders.n;
+	return V.folders.n;
 }
 
 void
 labels_open(void)
 {
-	open_folder(ms->folders.b[lsel].name);
+	open_folder(V.folders.b[lsel].name);
 }
 
 /*
@@ -2311,13 +1469,13 @@ go_folder(int which)
 		open_folder("INBOX");
 		return;
 	}
-	for (i = 0; i < ms->folders.n; i ++) {
-		if (ms->folders.b[i].flags & which) {
-			open_folder(ms->folders.b[i].name);
+	for (i = 0; i < V.folders.n; i ++) {
+		if (V.folders.b[i].flags & which) {
+			open_folder(V.folders.b[i].name);
 			return;
 		}
 	}
-	if (ms->folders.n <= 1) {
+	if (V.folders.n <= 1) {
 		StrCopy(status, "No labels yet, get mail first");
 	} else {
 		StrCopy(status, which == PM_BOX_SENT ? "This server has no Sent folder"
@@ -2331,83 +1489,30 @@ go_folder(int which)
 /* Reply, reply all and forward */
 
 
-static int
-op_env(pm_sess *ss, void *arg)
-{
-	(void)ss;
-	(void)arg;
-	prog_what = "Reply fields";
-	prog_stage("Getting the reply fields");
-	return pm_imap_envelope(&ms->im, ms->curh.uid, &ms->msg.env);
-}
-
-/*
- * The reply fields of a body cached before they were kept: fetched if
- * connected, else the reply goes ahead with From and Subject.
- */
-static void
-reply_fields(void)
-{
-	char s[ERR_LINE];
-	UInt32 t0;
-	int err;
-
-	if (ms->msg.env.have || !sess.online) {
-		return;
-	}
-	t0 = pm_plat_msec();
-	quiet = true;
-	busy("Getting ready to reply");
-	err = pm_sess_run(&sess, op_env, NULL, 1);
-	prog_end();
-	quiet = false;
-	if (err != PM_OK) {
-		MemSet(&ms->msg.env, sizeof ms->msg.env, 0);
-		StrPrintF(s, "Reply fields: %s (%ld)", pm_err_text(err), (long)err);
-		say(s);
-		if (sess.online && ms->im.err != PM_OK) {
-			session_close(false);
-		}
-		return;
-	}
-	StrPrintF(s, "Reply fields fetched in %lu ms", (unsigned long)(pm_plat_msec() - t0));
-	say(s);
-	/* A cut cached text without its decoder would be cached wrong; it gets them next time. */
-	if (!body_restart) {
-		cache_body();
-	}
-}
-
 void
 reply(int kind)
 {
-	pm_imap_env *e;
-	char to[PM_ENV_ADDR], cc[PM_ENV_LIST * 2], subj[PM_ENV_SUBJ + 8], refs[PM_ENV_REFS];
+	pm_eng_reply_out *o;
 	char s[100];
-	const char *t;
 	MemHandle h;
 	char *body;
 	UInt32 len;
-	Boolean cut;
 
-	reply_fields();
-	e = &ms->msg.env;
-	to[0] = cc[0] = refs[0] = 0;
-	t = e->have && e->subject[0] != 0 ? e->subject : ms->curh.subject;
-	pm_reply_subject(t, kind == RE_FWD ? "Fwd: " : "Re: ", subj, sizeof subj);
-	if (kind != RE_FWD) {
-		/* Without the reply fields the list's From is all there is; it may be only a name. */
-		t = e->have ? pm_reply_to(e, ms->acct.address)
-			: StrChr(ms->curh.from, '@') != NULL ? ms->curh.from : "";
-		StrNCopy(to, t, sizeof to - 1);
-		to[sizeof to - 1] = 0;
-		if (kind == RE_ALL && e->have) {
-			pm_reply_cc(e, to, ms->acct.address, cc, sizeof cc);
-		}
-		pm_reply_refs(e, refs, sizeof refs);
+	if (V.online && !V.env_have) {
+		/* The reply fields of a body cached before they were kept; else From and Subject. */
+		busy("Getting ready to reply");
+		px_env();
+		prog_end();
 	}
+	o = (pm_eng_reply_out *)pm_palm_new(sizeof *o);
 	h = pm_palm_hnew(PM_REPLY_BODY_MAX + 1);
-	if (h == NULL) {
+	if (h == NULL || o == NULL) {
+		if (h != NULL) {
+			MemHandleFree(h);
+		}
+		if (o != NULL) {
+			MemPtrFree(o);
+		}
 		applog("Reply: no memory for the body");
 		StrCopy(status, "Not enough memory to write a reply");
 		status_err = true;
@@ -2415,28 +1520,23 @@ reply(int kind)
 		return;
 	}
 	body = (char *)MemHandleLock(h);
-	cut = ms->msg.text >= 0 && ms->body.more;
-	if (kind == RE_FWD) {
-		len = pm_reply_forward(body, PM_REPLY_BODY_MAX + 1, &ms->msg, &ms->curh, text,
-			textlen, cut);
-	} else {
-		len = pm_reply_quote(body, PM_REPLY_BODY_MAX + 1, ms->curh.date, ms->curh.from,
-			text, textlen, cut);
-	}
+	len = px_reply(kind == RE_FWD ? PM_ENG_RE_FWD : kind == RE_ALL ? PM_ENG_RE_ALL
+		: PM_ENG_RE_REPLY, o, body, PM_REPLY_BODY_MAX + 1);
 	MemHandleUnlock(h);
 	pm_palm_hresize(h, len + 1);
 	StrPrintF(s, "%s uid %lu: %lu characters, reply fields %s", kind == RE_FWD ? "Forward"
-		: kind == RE_ALL ? "Reply all" : "Reply", ms->curh.uid, (unsigned long)len,
-		e->have ? "kept" : "none");
+		: kind == RE_ALL ? "Reply all" : "Reply", V.cur.uid, (unsigned long)len,
+		V.env_have ? "kept" : "none");
 	applog(s);
 	if (!compose_open(kind == RE_FWD ? "Forward" : kind == RE_ALL ? "Reply all" : "Reply",
-		to, cc, subj, h, kind == RE_FWD ? "" : e->msgid, refs))
+		o->to, o->cc, o->subj, h, kind == RE_FWD ? "" : o->msgid, o->refs))
 	{
 		applog("Reply: no memory for the fields");
 		StrCopy(status, "Not enough memory to write a reply");
 		status_err = true;
 		head_refresh();
 	}
+	MemPtrFree(o);
 }
 
 /* Switch to the next account (by 1) or the one before (by -1): its cached list at once, then a sync. */
@@ -2448,21 +1548,19 @@ switch_account(int by)
 	if (acct_n < 2 || !ready) {
 		return;
 	}
-	prog_what = "Logout";
 	busy("Logging out");
-	session_close(true);
+	px_close(1, 0);
 	prog_end();
 	if (cache_ok) {
-		pm_cache_close(&ms->cache);
+		px_cache_close();
 		cache_ok = false;
 	}
 	account_wipe(&ms->acct);
+	MemSet(&ms->eacct, sizeof ms->eacct, 0);
 	ready = false;
-	exists = 0;
 	nhdr = 0;
 	sel = 0;
 	ltop = 0;
-	was_online = false;
 	status[0] = 0;
 	status_err = false;
 	screen = SCR_LOG;
@@ -2513,12 +1611,10 @@ open_account(UInt16 idx)
 {
 	/* Longest status line: address, three hosts' worth of text and ports. */
 	char s[96 + PM_IMAP_USER_MAX + 2 * PM_TLS_HOST_MAX + 40];
-	char name[32];
 	Err err;
 	int perr;
 
 	acct_idx = idx;
-	ms->im.specials = 0;   /* the last account's Trash and archive */
 	err = account_load(idx, &ms->acct);
 	if (err != errNone) {
 		StrPrintF(s, "Account %lu of %lu can't be read (0x%lx)",
@@ -2527,75 +1623,44 @@ open_account(UInt16 idx)
 		draw_head("", "Account can't be read");
 		return false;
 	}
+	account_eng(&ms->acct, &ms->eacct);
 	if (ms->acct.via == PM_VIA_DIRECT) {
 		StrPrintF(s, "Account %lu of %lu: %s at %s:%lu, TLS on the device",
 			(unsigned long)idx + 1, (unsigned long)acct_n, ms->acct.address,
 			ms->acct.imap_host, (unsigned long)ms->acct.imap_port);
 	} else {
-		pm_conn_cfg cfg;
-
-		account_conn_cfg(&ms->acct, &cfg);
 		StrPrintF(s, "Account %lu of %lu: %s at %s:%lu through %s:%lu%s%s",
 			(unsigned long)idx + 1, (unsigned long)acct_n, ms->acct.address,
 			ms->acct.imap_host, (unsigned long)ms->acct.imap_port,
-			cfg.helper_host, (unsigned long)cfg.helper_port,
-			cfg.pair.id[0] != 0 ? ", paired as " : "", cfg.pair.id);
-		MemSet(&cfg, sizeof cfg, 0);   /* the key */
+			ms->eacct.helper_host, ms->eacct.pair_id[0] != 0 ? (unsigned long)PM_HELPER_PSK_PORT
+			: ms->eacct.helper_port, ms->eacct.pair_id[0] != 0 ? ", paired as " : "",
+			ms->eacct.pair_id);
 	}
 	say(s);
 	say_clock();
 	say_heap("at start");
 	ready = true;
 
-	account_labels_name(ms->acct.address, name);
-	pm_folders_load(&ms->folders, ms->folder, name);
-	labels_due = true;
-	account_cache_name(ms->acct.address, name);
-	perr = pm_cache_open(&ms->cache, name, account_cache_budget(&ms->acct),
-		account_body_cap(&ms->acct));
+	perr = px_account(&ms->eacct);
 	if (perr == PM_ERR_LOCKED && !lock_on()) {
 		/* Sealed with no lock left to open it: it starts again empty. */
-		LocalID id = DmFindDatabase(0, name);
+		LocalID id = DmFindDatabase(0, ms->eacct.cache);
 
 		if (id != 0) {
 			DmDeleteDatabase(0, id);
 		}
-		perr = pm_cache_open(&ms->cache, name, account_cache_budget(&ms->acct),
-			account_body_cap(&ms->acct));
-	}
-	if (perr == PM_OK) {
-		perr = pm_cache_folder(&ms->cache, ms->folder);
-		if (perr != PM_OK && StrCompare(ms->folder, "INBOX") != 0) {
-			StrCopy(ms->folder, "INBOX");
-			perr = pm_cache_folder(&ms->cache, ms->folder);
-		}
-		if (perr != PM_OK) {
-			pm_cache_close(&ms->cache);
-		}
+		perr = px_account(&ms->eacct);
 	}
 	if (perr != PM_OK) {
-		StrPrintF(s, "Cache: %s (%ld)", pm_err_text(perr), (long)perr);
-		say(s);
+		if (perr == PM_ERR_LOCKED) {
+			StrPrintF(s, "Cache: %s (%ld)", pm_err_text(perr), (long)perr);
+			say(s);
+		}
 		draw_head("", "Cache can't be opened");
 		return false;
 	}
 	cache_ok = true;
-	StrPrintF(s, "Cache %s: %s, %ld headers, %ld bodies, uidvalidity %lu", name,
-		ms->folder, (long)pm_cache_count(&ms->cache),
-		(long)pm_cache_body_count(&ms->cache), pm_cache_uidvalidity(&ms->cache));
-	say(s);
-	account_queue_name(ms->acct.address, name);
-	perr = pm_queue_open(&ms->queue, name);
-	if (perr != PM_OK) {
-		StrPrintF(s, "Queue: %s (%ld)", pm_err_text(perr), (long)perr);
-		say(s);
-	} else if (ms->queue.n > 0) {
-		/* Already in the cache unless it was cleared since. */
-		pm_queue_apply(&ms->queue, &ms->cache, ms->folder);
-		StrPrintF(s, "Queue: %ld changes waiting", (long)ms->queue.n);
-		say(s);
-	}
-	nhdr = pm_cache_count(&ms->cache);
+	nhdr = V.nhdr;
 	sel = 0;
 	ltop = 0;
 	return true;
@@ -2621,70 +1686,24 @@ mail_note(const char *s, Boolean err)
 	}
 }
 
-int
-mail_send_prepare(pm_tls **t, pm_rand **r)
-{
-	int err;
-
-	*t = NULL;
-	*r = NULL;
-	if (ms->acct.via != PM_VIA_DIRECT) {
-		if (account_paired(&ms->acct)) {
-			err = rnd_alloc();
-			*r = rnd;
-			return err;
-		}
-		return PM_OK;
-	}
-	prog_what = "Logout";
-	busy("Logging out");
-	session_close(true);
-	prog_end();
-	if (tls == NULL) {
-		err = tls_alloc();
-		if (err != PM_OK) {
-			return err;
-		}
-	}
-	tls_reset();
-	*t = tls;
-	*r = rnd;
-	return PM_OK;
-}
-
-pm_conn_psk *
-mail_psk_new(int *err)
-{
-	return psk_new(err);
-}
-
 void
-mail_psk_free(pm_conn_psk **ps)
+mail_note_dhe(UInt32 t)
 {
-	psk_free(ps);
-}
-
-void
-mail_note_dhe(void)
-{
-	ms->acct.last_dhe = pm_plat_time();
-	account_note_dhe(acct_idx, ms->acct.address, ms->acct.last_dhe);
+	if (ms == NULL) {
+		return;
+	}
+	ms->acct.last_dhe = t;
+	ms->eacct.last_dhe = t;
+	account_note_dhe(acct_idx, ms->acct.address, t);
 }
 
 Boolean
 mail_squeeze(UInt32 need)
 {
-	if (!cache_ok || pm_cache_squeeze(&ms->cache, need) != PM_OK) {
+	if (!cache_ok || px_squeeze(need) != PM_OK) {
 		return false;
 	}
-	applog("Storage full, cache trimmed");
-	nhdr = pm_cache_count(&ms->cache);
-	if (sel >= nhdr) {
-		sel = nhdr > 0 ? nhdr - 1 : 0;
-	}
-	if (ltop > sel) {
-		ltop = sel;
-	}
+	list_fix();
 	return true;
 }
 
@@ -2700,6 +1719,9 @@ mail_forget(void)
 	if (ms != NULL) {
 		MemSet(ms->acct.password, sizeof ms->acct.password, 0);
 		MemSet(ms->acct.pair_key, sizeof ms->acct.pair_key, 0);
+		MemSet(ms->eacct.password, sizeof ms->eacct.password, 0);
+		MemSet(ms->eacct.pair_key, sizeof ms->eacct.pair_key, 0);
+		px_secrets(NULL);
 	}
 }
 
@@ -2717,14 +1739,13 @@ mail_sleep(void)
 	UInt32 t0;
 	char s[40];
 
-	if (ms == NULL || !sess.online || prog_busy() || !pm_plat_link_up()) {
+	if (ms == NULL || !V.online || prog_busy() || !pm_plat_link_up()) {
 		return;
 	}
 	t0 = pm_plat_msec();
-	pm_conn_set_timeout(&ms->conn, SLEEP_MS);
 	pm_palm_close_ms = SLEEP_MS;
 	pm_palm_drain_ms = SLEEP_MS;
-	session_close(false);
+	px_close(0, SLEEP_MS);
 	pm_palm_drain_ms = 0;
 	pm_palm_close_ms = 5000;
 	StrPrintF(s, "Closed for sleep in %lu ms", (unsigned long)(pm_plat_msec() - t0));
@@ -2735,7 +1756,7 @@ void
 mail_locked(void)
 {
 	if (ms != NULL) {
-		session_close(false);
+		px_close(0, 0);
 		mail_forget();
 	}
 }
@@ -2744,7 +1765,7 @@ void
 mail_drop_cache(void)
 {
 	if (ms != NULL && cache_ok) {
-		pm_cache_close(&ms->cache);
+		px_cache_close();
 		cache_ok = false;
 	}
 	nhdr = 0;
@@ -2770,6 +1791,8 @@ mail_unlocked(void)
 		MemMove(ms->acct.password, a->password, sizeof a->password);
 		MemMove(ms->acct.pair_key, a->pair_key, sizeof a->pair_key);
 		ms->acct.stored = a->stored;
+		account_eng(&ms->acct, &ms->eacct);
+		px_secrets(&ms->eacct);
 	}
 	account_wipe(a);
 	MemPtrFree(a);
@@ -2796,7 +1819,6 @@ mail_start(UInt16 first)
 	}
 	active = true;
 	ready = false;
-	exists = 0;
 	cache_ok = false;
 	acct_n = count;
 	applog_open();
@@ -2811,23 +1833,19 @@ mail_start(UInt16 first)
 	ms = (mail_state *)pm_palm_new(sizeof *ms);
 	text = (char *)pm_palm_new(TEXT_MAX);
 	lines = (UInt16 *)pm_palm_new(LINES_MAX * sizeof *lines);
-	if (ms == NULL || text == NULL || lines == NULL) {
+	if (ms == NULL || text == NULL || lines == NULL || px_start(text, pm_palm_idle_ms) != PM_OK) {
 		say("Not enough memory to start");
 		draw_head("", "Not enough memory to start");
 		return true;
 	}
 	MemSet(ms, sizeof *ms, 0);
-	pm_sess_init(&sess, &ms->im, sess_open, sess_close, NULL);
-	if (pm_palm_idle_ms != 0) {
-		sess.idle_ms = pm_palm_idle_ms;
-	}
 	if (pm_palm_idle_ms != 0 || pm_plat_fail_after >= 0) {
 		StrPrintF(s, "Debug: NOOP after %lu s idle, allocations fail after %ld",
-			(unsigned long)(sess.idle_ms / 1000UL), pm_plat_fail_after);
+			(unsigned long)(V.idle_ms / 1000UL), pm_plat_fail_after);
 		say(s);
 	}
-	StrPrintF(s, "pMail. Sizes: state %lu, text %lu, lines %lu",
-		(unsigned long)sizeof *ms, (unsigned long)TEXT_MAX,
+	StrPrintF(s, "pMail%s. Sizes: state %lu, text %lu, lines %lu",
+		px_arm() ? " (ARM)" : "", (unsigned long)sizeof *ms, (unsigned long)TEXT_MAX,
 		(unsigned long)(LINES_MAX * sizeof *lines));
 	say(s);
 
@@ -2854,38 +1872,34 @@ mail_stop(void)
 		 * Leaving: LOGOUT waits at most EXIT_MS, and isn't sent on a
 		 * session idle past the NOOP time, which may be gone.
 		 */
-		if (sess.online) {
+		if (V.online) {
 			UInt32 t0;
 			char s[48];
 			Boolean logout;
 
 			t0 = pm_plat_msec();
-			logout = pm_plat_msec() - sess.last < sess.idle_ms;
-			pm_conn_set_timeout(&ms->conn, EXIT_MS);
+			logout = pm_plat_msec() - V.last < V.idle_ms;
 			pm_palm_close_ms = 1000;
 			prog_begin("Logging out");
-			session_close(logout);
+			px_close(logout, EXIT_MS);
 			prog_end();
 			pm_palm_close_ms = 5000;
 			StrPrintF(s, "Closed %s in %lu ms", logout ? "with LOGOUT" : "without LOGOUT",
 				(unsigned long)(pm_plat_msec() - t0));
 			applog(s);
 		}
-		if (cache_ok) {
-			pm_cache_close(&ms->cache);
-			cache_ok = false;
-		}
+		cache_ok = false;
 		MemSet(ms, sizeof *ms, 0);   /* the password */
 		MemPtrFree(ms);
 		ms = NULL;
 	}
+	px_stop(0, 0);
 	if (text != NULL) {
 		MemPtrFree(text);
 	}
 	if (lines != NULL) {
 		MemPtrFree(lines);
 	}
-	tls_free();
 	text = NULL;
 	lines = NULL;
 	if (pm_plat_fail_after >= 0) {
@@ -2900,74 +1914,24 @@ mail_stop(void)
 int
 mail_test_login(pm_account *a, char *server, UInt16 max)
 {
-	struct { pm_conn conn; pm_imap im; } *t;
-	pm_conn_psk *ps;
+	pm_eng_acct *e;
 	void (*old)(const char *);
-	pm_conn_cfg cfg;
-	pm_imap_io io;
-	Boolean opened;
 	int err;
 
 	server[0] = 0;
-	t = pm_palm_new(sizeof *t);
-	if (t == NULL) {
+	e = (pm_eng_acct *)pm_palm_new(sizeof *e);
+	if (e == NULL) {
 		return PM_ERR_NOMEM;
 	}
-	MemSet(t, sizeof *t, 0);
+	account_eng(a, e);
 	old = pm_palm_status;
 	pm_palm_status = applog;
-	err = PM_OK;
-	ps = NULL;
-	account_conn_cfg(a, &cfg);
-	if (cfg.via == PM_VIA_DIRECT && tls == NULL) {
-		err = tls_alloc();
+	err = px_test(e, server, max);
+	if (V.test_dhe) {
+		a->last_dhe = pm_plat_time();
 	}
-	if (err == PM_OK && cfg.pair.id[0] != 0) {
-		ps = psk_new(&err);
-	}
-	if (err == PM_OK && pm_palm_net_open() != errNone) {
-		err = PM_ERR_CONNECT;
-	}
-	opened = false;
-	if (err == PM_OK) {
-		tls_reset();
-		pm_conn_init(&t->conn, &cfg, tls, rnd);
-		pm_conn_set_psk(&t->conn, ps);
-		err = pm_conn_open(&t->conn, a->imap_host[0] != 0 ? a->imap_host
-			: ACCOUNT_IMAP_HOST, a->imap_port != 0 ? a->imap_port
-			: ACCOUNT_IMAP_PORT, TIMEOUT_MS);
-		opened = err == PM_OK;
-		if (opened && t->conn.psk_full) {
-			a->last_dhe = pm_plat_time();
-		}
-		if (!opened) {
-			pm_conn_close(&t->conn);
-		}
-	}
-	if (opened) {
-		pm_imap_io_conn(&io, &t->conn);
-		pm_imap_init(&t->im, &io);
-		t->im.progress = progress;
-		prog_stage("Logging in");
-		err = pm_imap_greeting(&t->im);
-		if (err == PM_OK) {
-			err = pm_imap_login(&t->im, a->address, a->password);
-		}
-		if (err == PM_OK) {
-			pm_imap_logout(&t->im);
-		} else if (t->im.text[0] != 0 && err != PM_ERR_CANCEL) {
-			StrNCopy(server, t->im.text, (Int16)(max - 1));
-			server[max - 1] = 0;
-		}
-		pm_conn_close(&t->conn);
-	}
-	psk_free(&ps);
-	MemSet(&cfg, sizeof cfg, 0);   /* the key */
 	pm_palm_status = old;
-	if (!active) {
-		tls_free();
-	}
-	MemSet(t, sizeof *t, 0);
-	MemPtrFree(t);
+	MemSet(e, sizeof *e, 0);
+	MemPtrFree(e);
 	return err;
 }

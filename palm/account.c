@@ -3,6 +3,7 @@
 #include "plat_palm.h"
 #include "account.h"
 #include "lock.h"
+#include "px.h"
 
 /* The sealed secrets: password padded to PW_LEN, then the pairing key. */
 #define PW_LEN      (PM_IMAP_USER_MAX + 1)
@@ -10,6 +11,22 @@
 #define SEAL_LEN    (SEAL_PLAIN + PM_LOCK_OVERHEAD)
 
 static UInt32 address_hash(const char *address);
+
+/* A pairing identity: 1 to PM_PAIR_ID_MAX of a-z, 0-9 and '-'. */
+static Boolean
+pair_id_ok(const char *id)
+{
+	UInt16 n;
+	char ch;
+
+	for (n = 0; id[n] != 0; n ++) {
+		ch = id[n];
+		if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-')) {
+			return false;
+		}
+	}
+	return n >= 1 && n <= PM_PAIR_ID_MAX;
+}
 
 static DmOpenRef
 open_db(void)
@@ -78,7 +95,7 @@ open_secrets(pm_account *a, const UInt8 *in, UInt32 len)
 	how = ACCOUNT_UNREAD;
 	for (i = 0; i < 2 && how == ACCOUNT_UNREAD; i ++) {
 		k = lock_open_key(i);
-		if (k != NULL && pm_lock_open(k, PM_LOCK_KIND_ACCOUNT, address_hash(a->address),
+		if (k != NULL && px_unseal(k, PM_LOCK_KIND_ACCOUNT, address_hash(a->address),
 			in, len, plain, &n) == PM_OK && n == SEAL_PLAIN && plain[PW_LEN - 1] == 0)
 		{
 			MemMove(a->password, plain, PW_LEN);
@@ -190,21 +207,17 @@ account_load(UInt16 index, pm_account *a)
 	if (a->smtp_port == 0) {
 		a->smtp_port = ACCOUNT_SMTP_PORT;
 	}
-#ifdef PM_NO_DIRECT_TLS
-	/* No TLS on the device in this build: a direct account goes through Pollen. */
-	a->via = PM_VIA_HELPER;
-#else
-	if (a->via != PM_VIA_DIRECT) {
+	/* TLS on the device only where the engine has it (the OS 5 build); otherwise through Pollen. */
+	if (a->via != PM_VIA_DIRECT || !px_arm()) {
 		a->via = PM_VIA_HELPER;
 	}
-#endif
 	if (a->body_kb < 1 || a->body_kb > 28) {
 		a->body_kb = ACCOUNT_BODY_KB;
 	}
 	if (a->cache_kb < 50) {
 		a->cache_kb = ACCOUNT_CACHE_KB;
 	}
-	if (!pm_pair_id_ok(a->pair_id)) {
+	if (!pair_id_ok(a->pair_id)) {
 		a->pair_id[0] = 0;
 		MemSet(a->pair_key, sizeof a->pair_key, 0);
 		a->last_dhe = 0;
@@ -216,26 +229,31 @@ account_load(UInt16 index, pm_account *a)
 }
 
 void
-account_conn_cfg(const pm_account *a, pm_conn_cfg *cfg)
+account_eng(const pm_account *a, pm_eng_acct *e)
 {
-	pm_conn_cfg_default(cfg);
-	cfg->via = a->via;
-	if (a->helper_host[0] != 0) {
-		StrCopy(cfg->helper_host, a->helper_host);
-	}
-	if (a->helper_port != 0) {
-		cfg->helper_port = a->helper_port;
-	}
+	MemSet(e, sizeof *e, 0);
+	StrCopy(e->address, a->address);
+	StrCopy(e->password, a->password);
+	StrCopy(e->imap_host, a->imap_host);
+	StrCopy(e->smtp_host, a->smtp_host);
+	StrCopy(e->helper_host, a->helper_host[0] != 0 ? a->helper_host : PM_HELPER_HOST);
+	e->imap_port = a->imap_port;
+	e->smtp_port = a->smtp_port;
+	e->helper_port = a->helper_port != 0 ? a->helper_port : PM_HELPER_PORT;
+	e->via = a->via;
 	if (account_paired(a)) {
-		cfg->helper_port = PM_HELPER_PSK_PORT;
-		StrCopy(cfg->pair.id, a->pair_id);
-		MemMove(cfg->pair.key, a->pair_key, PM_PSK_KEY_LEN);
-		cfg->pair.fs = a->fs;
-		cfg->pair.last_dhe = a->last_dhe;
-		account_tickets_name(a->address, cfg->pair.store);
-		cfg->pair.seal = lock_key();
-		cfg->pair.rnd = lock_rnd();
+		StrCopy(e->pair_id, a->pair_id);
+		MemMove(e->pair_key, a->pair_key, PM_PSK_KEY_LEN);
+		e->fs = a->fs;
+		e->last_dhe = a->last_dhe;
 	}
+	account_cache_name(a->address, e->cache);
+	account_queue_name(a->address, e->queue);
+	account_labels_name(a->address, e->labels);
+	account_tickets_name(a->address, e->tickets);
+	e->ready = account_ready(a);
+	e->body_cap = account_body_cap(a);
+	e->cache_budget = account_cache_budget(a);
 }
 
 Boolean
@@ -371,8 +389,8 @@ account_save(UInt16 index, const pm_account *a)
 		MemSet(b + 12, SEAL_PLAIN, 0);
 		StrNCopy((char *)b + 12, a->password, PW_LEN - 1);
 		MemMove(b + 12 + PW_LEN, a->pair_key, PM_PSK_KEY_LEN);
-		if (lock_rnd() == NULL || pm_lock_seal(k, PM_LOCK_KIND_ACCOUNT,
-			address_hash(a->address), lock_rnd(), b + 12, SEAL_PLAIN, b) != PM_OK)
+		if (!lock_rnd() || px_seal(k, PM_LOCK_KIND_ACCOUNT, address_hash(a->address),
+			b + 12, SEAL_PLAIN, b) != PM_OK)
 		{
 			err = dmErrMemError;
 		}
@@ -524,7 +542,7 @@ account_cache_delete(const char *address)
 		DmDeleteDatabase(0, id);
 	}
 	account_tickets_name(address, name);
-	pm_pair_wipe(name);
+	px_pair_wipe(name);
 	id = DmFindDatabase(0, name);
 	if (id != 0) {
 		DmDeleteDatabase(0, id);

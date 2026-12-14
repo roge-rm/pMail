@@ -121,3 +121,6 @@
 #define FldConfText 1421
 #define BtnConfYes 1422
 #define BtnConfNo 1423
+
+/* The OS 5 build started on a device without Palm OS 5 (main.c) */
+#define NeedOS5Alert 1900

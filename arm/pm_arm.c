@@ -6,19 +6,30 @@
  * The entry has to be the first thing in the image (arm/blob.ld).
  * r9 is left alone (-ffixed-r9), as Palm OS keeps its own value there.
  * Each op runs on the blob's own stack (arm/stack.s), so a TLS handshake
- * doesn't depend on how much of the OS's native stack is free.
+ * doesn't depend on how much of the OS's native stack is free. A call
+ * that comes in while one is running (from a 68k callback) runs on the
+ * stack it's on, so it doesn't overwrite the one below it.
+ *
+ * The engine's ops (core/pm_eng.h) take numbers and byte pointers as
+ * they come; its structs come and go through pm_wire.
  */
 #include <string.h>
 #include "pm_crypto.h"
+#include "pm_eng.h"
 #include "pm_lock.h"
 #include "pm_prog.h"
-#include "pm_tls.h"
 #include "pm_plat.h"
+#include "pm_wire.h"
 #include "pm_arm.h"
 #include "arm68k.h"
 
-/* The blob's stack; .bss starts zeroed, so the deepest non-zero word shows the most used. */
-#define STACK_LEN  24576UL
+/*
+ * The blob's stack; .bss starts zeroed, so the deepest non-zero word
+ * shows the most used. On Frond's T|X the real ops peaked at 4600 bytes
+ * (a sync, an open, a full TLS 1.3 handshake to Gmail), PACE's callbacks
+ * included; 8 KB leaves room for the ops not measured there.
+ */
+#define STACK_LEN  8192UL
 static unsigned long stack[STACK_LEN / 4] __attribute__((aligned(8)));
 
 unsigned long pm_arm_on_stack(unsigned long (*fn)(void *), void *arg, void *top);
@@ -33,13 +44,9 @@ static unsigned long prog68k, plat68k;
 
 /* Checked by PM_ARM_OP_HELLO: one in .bss, one in .data, pointers to relocate. */
 static unsigned long calls;
+static int depth;           /* calls running, more than 1 when one came in from a callback */
 static unsigned long seed = 0x5eed1234UL;
 static const char *const names[] = { "sha256", "chacha20", "pbkdf2" };
-
-#ifdef PM_ARM_BIG
-extern const unsigned char pm_arm_big[];
-extern const unsigned char *const pm_arm_big_at[3];
-#endif
 
 static unsigned long
 rd32(const unsigned char *p)
@@ -93,108 +100,6 @@ pm_arm_fatal(const char *msg)
 	}
 }
 
-/* The TLS test's state, kept between calls so the second can resume. */
-static pm_tls tls;
-static pm_rand rnd;
-static pm_tls_session sess;
-static unsigned char pool[PM_TLS_BUFSIZE];
-
-static char *
-add(char *p, char *end, const char *s)
-{
-	while (*s != 0 && p < end) {
-		*p++ = *s++;
-	}
-	return p;
-}
-
-/* Reads one line into p (CR and LF dropped); its length or an error. */
-static long
-read_line(char *p, unsigned long max)
-{
-	unsigned long n;
-	long r;
-	char c;
-
-	n = 0;
-	for (;;) {
-		r = pm_tls_read(&tls, &c, 1);
-		if (r < 0) {
-			return r;
-		}
-		if (c == '\n') {
-			break;
-		}
-		if (c != '\r' && n + 1 < max) {
-			p[n++] = c;
-		}
-	}
-	p[n] = 0;
-	return (long)n;
-}
-
-static unsigned long
-tls_test(const char *host, unsigned long port, char *out, unsigned long outlen,
-	unsigned char *res, unsigned long flags)
-{
-	unsigned long w[PM_ARM_TLS_WORDS], t0, i;
-	char *p, *end;
-	long r;
-	int err;
-
-	memset(w, 0, sizeof w);
-	if (outlen < 2) {
-		return (unsigned long)PM_ERR_PARAM;
-	}
-	out[0] = 0;
-	if (flags & PM_ARM_TLS_NEW) {
-		memset(&sess, 0, sizeof sess);
-	}
-	err = PM_OK;
-	if (!rnd.ready) {
-		t0 = pm_plat_msec();
-		err = pm_rand_init(&rnd);
-		w[PM_ARM_TLS_RAND] = pm_plat_msec() - t0;
-	}
-	if (err == PM_OK) {
-		pm_tls_init(&tls, pool, sizeof pool);
-		t0 = pm_plat_msec();
-		err = pm_tls_open(&tls, &rnd, host, (unsigned short)port, &sess, 20000);
-		w[PM_ARM_TLS_CONNECT] = tls.connect_ms;
-		w[PM_ARM_TLS_HANDSHAKE] = tls.handshake_ms;
-		w[PM_ARM_TLS_MBEDTLS] = (unsigned long)tls.tls_err;
-		w[PM_ARM_TLS_VFLAGS] = tls.vflags;
-	}
-	if (err == PM_OK) {
-		end = out + outlen - 1;
-		p = add(out, end, pm_tls_version(&tls));
-		p = add(p, end, " ");
-		p = add(p, end, pm_tls_suite_name(pm_tls_suite(&tls)));
-		p = add(p, end, " ");
-		p = add(p, end, pm_tls_curve_name(pm_tls_curve(&tls)));
-		p = add(p, end, "\n");
-		*p = 0;
-		r = read_line(p, (unsigned long)(end - p) + 1);
-		w[PM_ARM_TLS_TOTAL] = pm_plat_msec() - t0;
-		if (r < 0) {
-			err = (int)r;
-		} else {
-			pm_tls_write(&tls, "a1 LOGOUT\r\n", 11);
-			pm_tls_flush(&tls);
-		}
-		w[PM_ARM_TLS_RESUMED] = (unsigned long)tls.resumed;
-		w[PM_ARM_TLS_TICKETS] = (unsigned long)tls.tickets;
-		w[PM_ARM_TLS_MBEDTLS] = (unsigned long)tls.tls_err;
-		pm_tls_close(&tls);
-	}
-	w[PM_ARM_TLS_ERR] = (unsigned long)err;
-	w[PM_ARM_TLS_SESSION] = sess.valid ? sess.len : 0;
-	for (i = 0; i < PM_ARM_TLS_WORDS; i ++) {
-		wr32(res + 4 * i, w[i]);
-	}
-	return (unsigned long)err;
-}
-
 /* The most of the blob's stack used so far, from the zeroed words left at its bottom. */
 static unsigned long
 stack_used(void)
@@ -216,25 +121,234 @@ hello(void)
 	return PM_ARM_HELLO | (calls & 0xff);
 }
 
-static unsigned long
-big(void)
-{
-#ifdef PM_ARM_BIG
-	unsigned long i, sum;
+/*
+ * The engine's memory: one arena in .bss, first fit, with a header
+ * before each block. Sizes are rounded to 8 so everything stays aligned.
+ */
+#define ARENA_LEN  (160UL * 1024UL)
+static unsigned long arena[ARENA_LEN / 4] __attribute__((aligned(8)));
+static int arena_ready;
 
-	if (pm_arm_big_at[0][0] != PM_ARM_BIG_BYTE(0UL)
-		|| pm_arm_big_at[1][0] != PM_ARM_BIG_BYTE(40000UL)
-		|| pm_arm_big_at[2][0] != PM_ARM_BIG_BYTE(PM_ARM_BIG_LEN - 1)) {
-		return PM_ARM_BAD;
+typedef struct blk {
+	unsigned long size;   /* bytes after the header */
+	unsigned long used;
+} blk;
+
+#define BLK_HDR  8UL
+
+static void
+arena_init(void)
+{
+	blk *b = (blk *)arena;
+
+	b->size = ARENA_LEN - BLK_HDR;
+	b->used = 0;
+	arena_ready = 1;
+}
+
+static blk *
+blk_next(blk *b)
+{
+	unsigned char *n = (unsigned char *)b + BLK_HDR + b->size;
+
+	return n < (unsigned char *)arena + ARENA_LEN ? (blk *)n : 0;
+}
+
+void *
+pm_eng_mem(unsigned long n)
+{
+	blk *b, *rest;
+
+	if (!arena_ready) {
+		arena_init();
 	}
-	sum = 0;
-	for (i = 0; i < PM_ARM_BIG_LEN; i ++) {
-		sum += pm_arm_big[i];
+	if (pm_plat_alloc_fails()) {
+		return 0;
 	}
-	return sum;
-#else
+	n = (n + 7) & ~7UL;
+	for (b = (blk *)arena; b != 0; b = blk_next(b)) {
+		if (b->used || b->size < n) {
+			continue;
+		}
+		if (b->size >= n + BLK_HDR + 64) {
+			rest = (blk *)((unsigned char *)b + BLK_HDR + n);
+			rest->size = b->size - n - BLK_HDR;
+			rest->used = 0;
+			b->size = n;
+		}
+		b->used = 1;
+		return (unsigned char *)b + BLK_HDR;
+	}
 	return 0;
-#endif
+}
+
+void
+pm_eng_mem_free(void *p)
+{
+	blk *b, *n;
+
+	if (p == 0) {
+		return;
+	}
+	b = (blk *)((unsigned char *)p - BLK_HDR);
+	b->used = 0;
+	/* Free neighbours join up, from the start. */
+	for (b = (blk *)arena; b != 0; b = blk_next(b)) {
+		while (!b->used && (n = blk_next(b)) != 0 && !n->used) {
+			b->size += BLK_HDR + n->size;
+		}
+	}
+}
+
+/* An account or view through pm_wire. */
+static pm_eng_acct acct;
+
+static int
+acct_in(const void *buf, unsigned long len)
+{
+	pm_wire w;
+
+	memset(&acct, 0, sizeof acct);
+	pm_wire_start(&w, (void *)buf, len, 0);
+	pm_wire_acct(&w, &acct);
+	return !w.over;
+}
+
+static unsigned long
+view_out(void *buf, unsigned long max)
+{
+	pm_wire w;
+
+	pm_wire_start(&w, buf, max, 1);
+	pm_wire_view(&w, &pm_eng_v);
+	return w.over ? 0 : w.len;
+}
+
+#define I(x)   ((int)(long)(x))
+#define P(x)   ((void *)(x))
+#define S(x)   ((const char *)(x))
+#define K(x)   ((pm_lock_key *)(x))
+#define R(x)   ((unsigned long)(long)(x))
+
+static unsigned long
+eng(unsigned long op, unsigned long *a)
+{
+	pm_imap_hdr h;
+	pm_wire w;
+	unsigned long r, n1, n2;
+
+	switch (op) {
+	case PM_ARM_OP_ENG_VIEW:
+		return view_out(P(a[0]), a[1]);
+	case PM_ARM_OP_ENG_START:
+		return R(pm_eng_start((char *)a[0], a[1]));
+	case PM_ARM_OP_ENG_STOP:
+		pm_eng_stop(I(a[0]), a[1]);
+		return 0;
+	case PM_ARM_OP_ENG_ACCOUNT:
+		r = acct_in(P(a[0]), a[1]) ? R(pm_eng_account(&acct)) : R(PM_ERR_PARAM);
+		memset(&acct, 0, sizeof acct);
+		return r;
+	case PM_ARM_OP_ENG_SECRETS:
+		if (a[0] == 0) {
+			pm_eng_secrets(0);
+		} else if (acct_in(P(a[0]), a[1])) {
+			pm_eng_secrets(&acct);
+		}
+		memset(&acct, 0, sizeof acct);
+		return 0;
+	case PM_ARM_OP_ENG_CLOSE:
+		pm_eng_close(I(a[0]), a[1]);
+		return 0;
+	case PM_ARM_OP_ENG_CACHE_CLOSE:
+		pm_eng_cache_close();
+		return 0;
+	case PM_ARM_OP_ENG_READY:
+		return R(pm_eng_ready());
+	case PM_ARM_OP_ENG_SYNC:
+		return R(pm_eng_sync());
+	case PM_ARM_OP_ENG_HDR:
+		r = R(pm_eng_hdr(I(a[0]), &h));
+		if (r == R(PM_OK)) {
+			pm_wire_start(&w, P(a[1]), a[2], 1);
+			pm_wire_hdr(&w, &h);
+			if (w.over) {
+				r = R(PM_ERR_PARAM);
+			}
+		}
+		return r;
+	case PM_ARM_OP_ENG_HAS_BODY:
+		return R(pm_eng_has_body(a[0]));
+	case PM_ARM_OP_ENG_OPEN:
+		return R(pm_eng_open(I(a[0])));
+	case PM_ARM_OP_ENG_FETCH:
+		return R(pm_eng_fetch());
+	case PM_ARM_OP_ENG_REST:
+		return R(pm_eng_rest());
+	case PM_ARM_OP_ENG_CHANGE:
+		return R(pm_eng_change(I(a[0]), a[1]));
+	case PM_ARM_OP_ENG_QUEUE_NOW:
+		return R(pm_eng_queue_now(a[0]));
+	case PM_ARM_OP_ENG_LABELS:
+		return R(pm_eng_labels());
+	case PM_ARM_OP_ENG_FOLDER:
+		return R(pm_eng_folder(S(a[0])));
+	case PM_ARM_OP_ENG_ENV:
+		return R(pm_eng_env());
+	case PM_ARM_OP_ENG_REPLY:
+		return pm_eng_reply(I(a[0]), (pm_eng_reply_out *)a[1], (char *)a[2], a[3]);
+	case PM_ARM_OP_ENG_SQUEEZE:
+		return R(pm_eng_squeeze(a[0]));
+	case PM_ARM_OP_ENG_SEND:
+		return R(pm_eng_send(S(a[0]), S(a[1]), S(a[2]), S(a[3]), S(a[4]), S(a[5]),
+			(long)a[6]));
+	case PM_ARM_OP_ENG_TEST:
+		r = acct_in(P(a[0]), a[1]) ? R(pm_eng_test(&acct, (char *)a[2], a[3]))
+			: R(PM_ERR_PARAM);
+		memset(&acct, 0, sizeof acct);
+		return r;
+	case PM_ARM_OP_ENG_CACHE_OP:
+		n1 = n2 = 0;
+		r = R(pm_eng_cache_op(S(a[0]), I(a[1]), a[2], a[3], &n1, &n2));
+		wr32((unsigned char *)a[4], n1);
+		wr32((unsigned char *)a[5], n2);
+		return r;
+	case PM_ARM_OP_ENG_CONVERT:
+		return R(pm_eng_convert(S(a[0]), S(a[1]), a[2], a[3], (unsigned char *)a[4],
+			I(a[5])));
+	case PM_ARM_OP_ENG_RAND:
+		return R(pm_eng_rand());
+	case PM_ARM_OP_ENG_UNLOCK:
+		return R(pm_eng_unlock((const unsigned char *)a[0], S(a[1]), a[2], K(a[3])));
+	case PM_ARM_OP_ENG_CREATE:
+		return R(pm_eng_create((unsigned char *)a[0], a[1], S(a[2]), a[3], K(a[4])));
+	case PM_ARM_OP_ENG_SEAL:
+		return R(pm_eng_seal(K(a[0]), I(a[1]), a[2], P(a[3]), a[4], (unsigned char *)a[5]));
+	case PM_ARM_OP_ENG_UNSEAL:
+		n1 = 0;
+		r = R(pm_eng_unseal(K(a[0]), I(a[1]), a[2], (const unsigned char *)a[3], a[4],
+			(unsigned char *)a[5], &n1));
+		wr32((unsigned char *)a[6], n1);
+		return r;
+	case PM_ARM_OP_ENG_MAC:
+		pm_eng_mac(K(a[0]), (const unsigned char *)a[1], a[2], (unsigned char *)a[3]);
+		return 0;
+	case PM_ARM_OP_ENG_MAC_OK:
+		return R(pm_eng_mac_ok(K(a[0]), (const unsigned char *)a[1], a[2],
+			(const unsigned char *)a[3]));
+	case PM_ARM_OP_ENG_STORES:
+		pm_eng_stores(K(a[0]), K(a[1]), K(a[2]), K(a[3]), I(a[4]));
+		return 0;
+	case PM_ARM_OP_ENG_RESEAL:
+		return R(pm_eng_reseal(S(a[0]), (const unsigned char *)a[1], S(a[2]), K(a[3])));
+	case PM_ARM_OP_ENG_QUIT:
+		pm_eng_quit();
+		return 0;
+	case PM_ARM_OP_ENG_PAIR_WIPE:
+		pm_eng_pair_wipe(S(a[0]));
+		return 0;
+	}
+	return PM_ARM_BAD;
 }
 
 typedef struct {
@@ -246,36 +360,17 @@ static unsigned long
 run(void *v)
 {
 	req *q = (req *)v;
-	unsigned long *a = q->a, r, n;
+	unsigned long *a = q->a, r;
 
 	switch (q->op) {
 	case PM_ARM_OP_HELLO:
 		r = hello();
 		break;
-	case PM_ARM_OP_PBKDF2:
-		r = (unsigned long)pm_pbkdf2_sha256((const void *)a[0], a[1],
-			(const void *)a[2], a[3], a[4], (unsigned char *)a[5], a[6]);
-		break;
-	case PM_ARM_OP_CHACHA:
-		for (n = 0; n < a[6]; n ++) {
-			pm_chacha20_xor((const unsigned char *)a[0], (pm_u32)a[1],
-				(const unsigned char *)a[2], (const unsigned char *)a[3],
-				(unsigned char *)a[4], a[5]);
-		}
-		r = 0;
-		break;
-	case PM_ARM_OP_BIG:
-		r = big();
-		break;
-	case PM_ARM_OP_TLS:
-		r = tls_test((const char *)a[0], a[1], (char *)a[2], a[3],
-			(unsigned char *)a[4], a[5]);
-		break;
 	case PM_ARM_OP_STACK:
 		r = stack_used();
 		break;
 	default:
-		r = PM_ARM_BAD;
+		r = eng(q->op, a);
 		break;
 	}
 	return r;
@@ -288,10 +383,18 @@ unsigned long
 pm_arm_entry(const void *e, void *ud, call68k_fn *cb)
 {
 	const unsigned char *c = (const unsigned char *)ud;
+	int (*old_prog)(int, unsigned long, unsigned long);
+	const void *old_emul;
+	call68k_fn *old_call;
+	unsigned long old_p68, old_plat, r;
 	req q;
-	unsigned long r;
 	unsigned int i;
 
+	old_emul = emul;
+	old_call = call68k;
+	old_p68 = prog68k;
+	old_plat = plat68k;
+	old_prog = pm_prog_fn;
 	emul = e;
 	call68k = cb;
 	prog68k = rd32(c + 4 + 4 * PM_ARM_ARGS);
@@ -302,7 +405,19 @@ pm_arm_entry(const void *e, void *ud, call68k_fn *cb)
 		q.a[i] = rd32(c + 4 + 4 * i);
 	}
 	calls ++;
-	r = pm_arm_on_stack(run, &q, stack + STACK_LEN / 4);
-	pm_prog_fn = 0;
+	if (depth == 0) {
+		depth ++;
+		r = pm_arm_on_stack(run, &q, stack + STACK_LEN / 4);
+		depth --;
+	} else {
+		depth ++;
+		r = run(&q);
+		depth --;
+	}
+	emul = old_emul;
+	call68k = old_call;
+	prog68k = old_p68;
+	plat68k = old_plat;
+	pm_prog_fn = old_prog;
 	return r;
 }

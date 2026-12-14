@@ -9,6 +9,7 @@
 #include "mailview.h"
 #include "setup.h"
 #include "progress.h"
+#include "px.h"
 #include "pm_cache.h"
 #include "pm_err.h"
 #include "pm_folders.h"
@@ -54,9 +55,8 @@ static Boolean rec_ok;     /* and it could be read */
 static Boolean unlocked, due, quitting, wiping, have_old;
 static Boolean sealing = true;   /* off while Remove writes the secrets back plain */
 static Boolean registered;
-static pm_lock rec;
+static UInt8 rec[PM_LOCK_REC_LEN];   /* the lock record's first part, as stored */
 static pm_lock_key key, old;
-static pm_rand rnd;
 static Boolean rnd_ok;
 static UInt32 heap_before, heap_form;   /* free heap before the lock form and with it open */
 static Boolean heap_logged;
@@ -153,23 +153,22 @@ db_write(Boolean with_old)
 	UInt16 len, at;
 	Err err;
 
-	if (!pm_lock_key_ok(&key)) {
+	if (!px_key_ok(&key)) {
 		return dmErrReadOnly;
 	}
-	pm_lock_write(&rec, buf);
+	MemMove(buf, rec, PM_LOCK_REC_LEN);
 	buf[REC_FLAGS] = (UInt8)((flags & ~F_CHANGE) | (with_old ? F_CHANGE : 0));
 	buf[REC_IDLE] = idle_min;
 	len = REC_OLD;
 	if (with_old) {
-		if (lock_rnd() == NULL
-			|| pm_lock_seal(&key, PM_LOCK_KIND_KEY, 0, &rnd, old.key, 32, buf + len) != PM_OK)
+		if (!lock_rnd() || px_seal(&key, PM_LOCK_KIND_KEY, 0, old.key, 32, buf + len) != PM_OK)
 		{
 			MemSet(buf, sizeof buf, 0);
 			return dmErrMemError;
 		}
 		len += OLD_SEALED;
 	}
-	pm_lock_mac(&key, buf, len, buf + len);
+	px_mac(&key, buf, len, buf + len);
 	len += PM_LOCK_MAC_LEN;
 	db = db_open(true);
 	if (db == NULL) {
@@ -270,22 +269,23 @@ lock_due(void)
 	return due && !quitting;
 }
 
-pm_rand *
+Boolean
 lock_rnd(void)
 {
 	if (!rnd_ok) {
-		rnd_ok = pm_rand_init(&rnd) == PM_OK;
+		rnd_ok = px_rand();
 	}
-	return rnd_ok ? &rnd : NULL;
+	return rnd_ok;
 }
 
 static void
 wipe_keys(void)
 {
-	pm_lock_key_wipe(&key);
-	pm_lock_key_wipe(&old);
+	px_key_wipe(&key);
+	px_key_wipe(&old);
 	have_old = false;
 	unlocked = false;
+	stores_update();
 }
 
 /* What's typed into the form, and its stars. */
@@ -381,7 +381,8 @@ lock_init(void)
 	}
 	n = db_read(buf);
 	have = DmFindDatabase(0, LOCK_DB_NAME) != 0;
-	rec_ok = n >= PM_LOCK_REC_LEN && pm_lock_read(&rec, buf, PM_LOCK_REC_LEN) == PM_OK;
+	rec_ok = n >= PM_LOCK_REC_LEN && buf[0] == PM_LOCK_VERSION;
+	MemMove(rec, buf, PM_LOCK_REC_LEN);
 	if (n >= REC_OLD) {
 		flags = (UInt8)(buf[REC_FLAGS] & (F_CACHE | F_CONVERT | F_SECRETS));
 		idle_min = buf[REC_IDLE];
@@ -409,9 +410,8 @@ lock_stop(void)
 		SysNotifyUnregister(card, id, sysNotifyLateWakeupEvent, sysNotifyNormalPriority);
 	}
 	wipe_keys();
-	MemSet(&rnd, sizeof rnd, 0);
 	rnd_ok = false;
-	MemSet(&pm_lock_stores, sizeof pm_lock_stores, 0);
+	px_stores(NULL, NULL, NULL, NULL, 0);
 }
 
 void
@@ -438,18 +438,23 @@ lock_log(void)
 
 /* Sealing everything again */
 
+/* True while the caches are to be sealed: Encrypt the cache is on. */
+static Boolean
+cache_sealing(void)
+{
+	return have && sealing && (flags & F_CACHE);
+}
+
 /*
- * Points core's stores at the keys: sealed with the key while Encrypt the
- * cache is on, and plain records refused once the caches are all sealed.
+ * Points the engine's stores at the keys: secrets sealed with lock_key(),
+ * the cache with the key while Encrypt the cache is on, and plain cache
+ * records refused once the caches are all sealed.
  */
 static void
 stores_update(void)
 {
-	pm_lock_stores.seal = have && sealing && (flags & F_CACHE) ? &key : NULL;
-	pm_lock_stores.open[0] = have ? &key : NULL;
-	pm_lock_stores.open[1] = have_old ? &old : NULL;
-	pm_lock_stores.rnd = rnd_ok ? &rnd : NULL;
-	pm_lock_stores.strict = pm_lock_stores.seal != NULL && (flags & F_CONVERT) == 0;
+	px_stores(lock_key(), cache_sealing() ? &key : NULL, have ? &key : NULL,
+		have_old ? &old : NULL, cache_sealing() && (flags & F_CONVERT) == 0);
 }
 
 /* Deletes a cache that can't be unsealed, with its label list. */
@@ -482,57 +487,43 @@ static Boolean
 convert_caches(void)
 {
 	pm_account *a;
-	pm_cache *c;
-	pm_folders *f;
 	UInt8 *buf;
-	char name[32], cur[PM_IMAP_BOX], s[80];
+	char name[32], labels[32], s[80];
 	UInt16 i, n;
 	UInt32 t0, heap, maxb;
 	int err;
-	Boolean ok;
+	Boolean ok, seal;
 
 	if (mail_active()) {
 		return false;
 	}
+	seal = cache_sealing();
 	a = (pm_account *)pm_palm_new(sizeof *a);
-	c = (pm_cache *)pm_palm_new(sizeof *c);
-	f = (pm_folders *)pm_palm_new(sizeof *f);
 	buf = (UInt8 *)pm_palm_new(PM_CACHE_CONV_BUF);
-	ok = a != NULL && c != NULL && f != NULL && buf != NULL;
+	ok = a != NULL && buf != NULL;
 	MemHeapFreeBytes(0, &heap, &maxb);
 	n = ok ? account_count() : 0;
-	prog_stage(pm_lock_stores.seal != NULL ? "Sealing the cache" : "Unsealing the cache");
+	prog_stage(seal ? "Sealing the cache" : "Unsealing the cache");
 	t0 = TimGetTicks();
 	for (i = 0; i < n && ok; i ++) {
 		if (account_load(i, a) != errNone) {
 			continue;
 		}
 		account_cache_name(a->address, name);
-		err = PM_OK;
-		if (DmFindDatabase(0, name) != 0) {
-			err = pm_cache_open(c, name, account_cache_budget(a), account_body_cap(a));
-			if (err == PM_OK) {
-				err = pm_cache_convert(c, buf, PM_CACHE_CONV_BUF);
-				pm_cache_close(c);
-			}
+		if (DmFindDatabase(0, name) == 0) {
+			name[0] = 0;
 		}
-		if (err == PM_OK && pm_lock_key_ok(&key)) {
-			account_labels_name(a->address, name);
-			if (DmFindDatabase(0, name) != 0) {
-				pm_folders_load(f, cur, name);
-				if (f->n > 1) {
-					pm_folders_save(f, name);
-				}
-				pm_folders_save_cur(cur, name);
-			}
-		} else if (err == PM_OK) {
+		account_labels_name(a->address, labels);
+		err = px_convert(name, labels, account_cache_budget(a), account_body_cap(a), buf,
+			px_key_ok(&key) && DmFindDatabase(0, labels) != 0);
+		if (err == PM_OK && !px_key_ok(&key)) {
 			err = PM_ERR_LOCKED;
 		}
 		if (err != PM_OK) {
-			StrPrintF(s, "Cache %s: %s (%ld)", pm_lock_stores.seal != NULL ? "sealing"
-				: "unsealing", pm_err_text(err), (long)err);
+			StrPrintF(s, "Cache %s: %s (%ld)", seal ? "sealing" : "unsealing",
+				pm_err_text(err), (long)err);
 			applog(s);
-			if (err == PM_ERR_LOCKED || pm_lock_stores.seal != NULL) {
+			if (err == PM_ERR_LOCKED || seal) {
 				ok = false;
 			} else {
 				cache_drop(a->address);
@@ -541,17 +532,11 @@ convert_caches(void)
 		account_wipe(a);
 	}
 	StrPrintF(conv_note, "Cache %s in %lu ms%s, heap %lu free with its buffers",
-		pm_lock_stores.seal != NULL ? "sealed" : "unsealed",
+		seal ? "sealed" : "unsealed",
 		(unsigned long)((TimGetTicks() - t0) * 1000UL / SysTicksPerSecond()),
 		ok ? "" : ", not all", (unsigned long)heap);
 	if (a != NULL) {
 		MemPtrFree(a);
-	}
-	if (c != NULL) {
-		MemPtrFree(c);
-	}
-	if (f != NULL) {
-		MemPtrFree(f);
 	}
 	if (buf != NULL) {
 		MemPtrFree(buf);
@@ -581,7 +566,7 @@ settle(Boolean secrets_ok)
 	}
 	if (secrets_ok && (flags & F_CONVERT) == 0 && have_old) {
 		if (db_write(false) == errNone) {
-			pm_lock_key_wipe(&old);
+			px_key_wipe(&old);
 			have_old = false;
 		}
 	} else if (flags != was) {
@@ -604,25 +589,18 @@ static Boolean
 reseal_all(const pm_lock_key *tfrom)
 {
 	pm_account *a;
-	pm_pair *from, *to;
+	char store[32];
 	UInt16 i, n;
 	UInt8 want;
 	Boolean ok;
 
 	a = (pm_account *)pm_palm_new(sizeof *a);
-	from = (pm_pair *)pm_palm_new(2 * sizeof *from);
-	if (a == NULL || from == NULL) {
-		if (a != NULL) {
-			MemPtrFree(a);
-		}
-		if (from != NULL) {
-			MemPtrFree(from);
-		}
+	if (a == NULL) {
 		return false;
 	}
 	ok = true;
-	to = from + 1;
 	want = lock_key() != NULL ? ACCOUNT_KEYED : ACCOUNT_PLAIN;
+	stores_update();
 	n = account_count();
 	for (i = 0; i < n; i ++) {
 		if (account_load(i, a) != errNone || a->stored == ACCOUNT_UNREAD) {
@@ -632,23 +610,14 @@ reseal_all(const pm_lock_key *tfrom)
 			ok = false;
 		}
 		if (account_paired(a)) {
-			MemSet(from, sizeof *from, 0);
-			StrCopy(from->id, a->pair_id);
-			MemMove(from->key, a->pair_key, PM_PSK_KEY_LEN);
-			account_tickets_name(a->address, from->store);
-			from->seal = tfrom;
-			*to = *from;
-			to->seal = lock_key();
-			to->rnd = lock_rnd();
-			if (pm_pair_reseal(from, to, pm_plat_time()) != PM_OK) {
+			account_tickets_name(a->address, store);
+			if (px_reseal(a->pair_id, a->pair_key, store, tfrom) != PM_OK) {
 				ok = false;
 			}
-			MemSet(from, 2 * sizeof *from, 0);
 		}
 		account_wipe(a);
 	}
 	MemPtrFree(a);
-	MemPtrFree(from);
 	return ok;
 }
 
@@ -694,8 +663,7 @@ sealed_cache(void)
 		}
 		h = DmNumRecords(db) > 0 ? DmQueryRecord(db, 0) : NULL;
 		if (h != NULL) {
-			found = pm_lock_rec_sealed((const unsigned char *)MemHandleLock(h),
-				MemHandleSize(h)) != 0;
+			found = px_rec_sealed((const UInt8 *)MemHandleLock(h), MemHandleSize(h));
 			MemHandleUnlock(h);
 		}
 		DmCloseDatabase(db);
@@ -716,7 +684,7 @@ static void
 finish(void)
 {
 	UInt8 buf[REC_MAX];
-	unsigned long n;
+	UInt32 n;
 	UInt16 len, body;
 	Boolean legacy, bad;
 
@@ -725,7 +693,7 @@ finish(void)
 	body = (UInt16)(len - PM_LOCK_MAC_LEN);
 	/* A record without a MAC can't be told from one with it cut off, so it's kept strict too. */
 	bad = legacy || (body != REC_OLD && body != REC_OLD + OLD_SEALED)
-		|| !pm_lock_mac_ok(&key, buf, body, buf + body);
+		|| !px_mac_ok(&key, buf, body, buf + body);
 	if (bad) {
 		flags = (UInt8)(flags & F_CACHE);
 		if (sealed_cache()) {
@@ -736,7 +704,7 @@ finish(void)
 		flags = (UInt8)(buf[REC_FLAGS] & (F_CACHE | F_CONVERT | F_SECRETS));
 		idle_min = buf[REC_IDLE];
 		if (body == REC_OLD + OLD_SEALED && (buf[REC_FLAGS] & F_CHANGE)
-			&& pm_lock_open(&key, PM_LOCK_KIND_KEY, 0, buf + REC_OLD, OLD_SEALED,
+			&& px_unseal(&key, PM_LOCK_KIND_KEY, 0, buf + REC_OLD, OLD_SEALED,
 				old.key, &n) == PM_OK)
 		{
 			have_old = true;
@@ -936,14 +904,14 @@ clear_field(FormPtr f, UInt8 i)
 	focus(f, i);
 }
 
-/* Runs pm_lock_unlock in the progress dialog. */
+/* Checks the passphrase in the progress dialog. */
 static int
 check(const char *pass, pm_lock_key *k)
 {
 	int err;
 
 	prog_stage("Checking the passphrase");
-	err = pm_lock_unlock(&rec, pass, StrLen(pass), k);
+	err = px_unlock(rec, pass, StrLen(pass), k);
 	return err;
 }
 
@@ -1067,7 +1035,7 @@ new_ok(FormPtr f, UInt8 i)
 static void
 do_set(FormPtr f)
 {
-	pm_lock nrec, prev;
+	UInt8 nrec[PM_LOCK_REC_LEN], prev[PM_LOCK_REC_LEN];
 	pm_lock_key k0, k1;
 	UInt8 np;
 	int err;
@@ -1081,7 +1049,7 @@ do_set(FormPtr f)
 	if (!new_ok(f, np)) {
 		return;
 	}
-	if (lock_rnd() == NULL) {
+	if (!lock_rnd()) {
 		say_note(pm_err_text(PM_ERR_RANDOM));
 		return;
 	}
@@ -1099,17 +1067,17 @@ do_set(FormPtr f)
 		}
 	}
 	prog_stage("Setting the passphrase");
-	err = pm_lock_create(&nrec, &rnd, PM_LOCK_ITER, ui->pass[np], StrLen(ui->pass[np]), &k1);
+	err = px_create(nrec, PM_LOCK_ITER, ui->pass[np], StrLen(ui->pass[np]), &k1);
 	if (err != PM_OK) {
-		pm_lock_key_wipe(&k0);
+		px_key_wipe(&k0);
 		prog_end();
 		if (err != PM_ERR_CANCEL) {
 			say_note(pm_err_text(err));
 		}
 		return;
 	}
-	prev = rec;
-	rec = nrec;
+	MemMove(prev, rec, sizeof rec);
+	MemMove(rec, nrec, sizeof rec);
 	if (ui->mode == M_CHANGE) {
 		/* The old key goes in the record first, so a crash can still finish. */
 		old = k0;
@@ -1128,16 +1096,16 @@ do_set(FormPtr f)
 		if (!have) {
 			flags = 0;
 		}
-		rec = prev;
+		MemMove(rec, prev, sizeof rec);
 		if (have_old) {
 			key = old;
-			pm_lock_key_wipe(&old);
+			px_key_wipe(&old);
 			have_old = false;
 		} else {
-			pm_lock_key_wipe(&key);
+			px_key_wipe(&key);
 		}
-		pm_lock_key_wipe(&k0);
-		pm_lock_key_wipe(&k1);
+		px_key_wipe(&k0);
+		px_key_wipe(&k1);
 		prog_end();
 		say_note("The passphrase can't be saved, storage may be full");
 		return;
@@ -1148,8 +1116,8 @@ do_set(FormPtr f)
 	sealing = true;
 	prog_stage("Sealing the passwords");
 	settle(reseal_all(have_old ? &old : NULL));
-	pm_lock_key_wipe(&k0);
-	pm_lock_key_wipe(&k1);
+	px_key_wipe(&k0);
+	px_key_wipe(&k1);
 	prog_end();
 	ui->result = R_DONE;
 }
@@ -1173,7 +1141,7 @@ do_remove(FormPtr f)
 	}
 	prog_begin("Passphrase");
 	err = check(ui->pass[0], &k0);
-	pm_lock_key_wipe(&k0);
+	px_key_wipe(&k0);
 	was = flags;
 	if (err == PM_OK) {
 		flags |= F_CONVERT | F_SECRETS;
@@ -1201,7 +1169,7 @@ do_remove(FormPtr f)
 		sealing = true;
 		if (!have) {
 			wipe_keys();
-		} else if (pm_lock_key_ok(&key)) {
+		} else if (px_key_ok(&key)) {
 			/* Not removed: whatever went plain is sealed again now. */
 			applog("Remove not finished, sealing again");
 			prog_stage("Sealing the passwords");

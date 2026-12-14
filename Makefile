@@ -23,24 +23,37 @@ CFLAGS = -O2 -mnoshort -Wall -Wno-unknown-pragmas -nostdinc -Ipalm/libc -I$(GCCI
          -I$(PALMOS)/Extensions/ExpansionMgr \
          -Icore -Iarm -DPM_BUILD_TIME=$(BUILD_TIME)UL -DPM_NO_DIRECT_TLS -DPM_ASM_68K $(PALM_DEFS)
 
-B  = build
-PB = $(B)/palm
-
-# The ARM blob for Palm OS 5 (milestone 10), off for the Dana build.
-# ARM=1 builds it and packs it in the .prc as 'armh', 'armc' and 'armr'
-# resources (tools/armblob.py) for palm/armlet.c. ARM=bench adds
-# palm/armbench.c's checks and timings at launch and a table that takes
-# the image past 64 KB; use it with its own B (B=build/armbench).
-ARM ?=
-ifneq ($(ARM),)
+# Two builds from the same palm/ UI, with the same creator so one
+# replaces the other. make: the 68k build (the Dana, any 68k Palm), core/
+# in 68k behind palm/px68k.c. make OS5=1: the Palm OS 5 build in
+# build/os5, core/ and mbedTLS only in the ARM blob (packed as 'armh',
+# 'armc', 'armr' and 'armf' resources by tools/armblob.py, loaded by
+# palm/armlet.c) behind palm/pxarm.c; its 68k side is the UI and a few
+# small core/ helpers.
+OS5 ?=
+ifneq ($(OS5),)
+B   ?= build/os5
+PRC  = pMail-os5.prc
+DEF  = pMail-os5
+SEGMAP = palm/segments-os5.txt
 CFLAGS += -DPM_ARM
 ARM_STAMP = $(B)/arm.stamp
+PALM_C = $(filter-out palm/px68k.c palm/cryptocheck.c,$(wildcard palm/*.c)) \
+         $(addprefix core/,pm_err.c pm_b32.c pm_prog.c pm_wire.c pm_fname.c)
+PALM_A =
+else
+B   ?= build
+PRC  = pMail.prc
+DEF  = pMail
+SEGMAP = palm/segments.txt
+PALM_C = $(filter-out palm/pxarm.c palm/armlet.c,$(wildcard palm/*.c)) \
+         $(filter-out core/pm_tls.c core/trust_anchors.c core/pm_wire.c,$(wildcard core/*.c))
+# Hand-written 68k code (PM_ASM_68K), made by tools/gen_crypto68k.py.
+PALM_A = $(wildcard palm/*.s)
 endif
-ifeq ($(ARM),bench)
-CFLAGS += -DPM_ARM_BENCH
-endif
+PB = $(B)/palm
 
-all: $(B)/pMail.prc
+all: $(B)/$(PRC)
 
 $(B)/art/.done: tools/make_icons.py art/*.txt
 	python3 tools/make_icons.py
@@ -50,10 +63,6 @@ $(B)/art/.done: tools/make_icons.py art/*.txt
 # Palm build: each C file to assembly, tools/palmseg.py spreads the files
 # over the code sections in palm/segments.txt, then assemble and link
 # with the section script from m68k-palmos-multigen.
-PALM_C  = $(wildcard palm/*.c) \
-          $(filter-out core/pm_tls.c core/trust_anchors.c,$(wildcard core/*.c))
-# Hand-written 68k code (PM_ASM_68K), made by tools/gen_crypto68k.py.
-PALM_A  = $(wildcard palm/*.s)
 PALM_S  = $(addprefix $(PB)/raw/,$(notdir $(PALM_C:.c=.s) $(PALM_A)))
 PALM_O  = $(addprefix $(PB)/obj/,$(notdir $(PALM_C:.c=.o) $(PALM_A:.s=.o)))
 PALM_H  = $(wildcard palm/*.h palm/libc/*.h core/*.h arm/*.h)
@@ -66,31 +75,31 @@ $(PB)/raw/%.s: palm/%.s | $(PB)/raw
 $(PB)/raw/%.s: %.c $(PALM_H) | $(PB)/raw
 	$(CC) $(CFLAGS) -S $< -o $@
 
-$(PB)/seg.stamp: $(PALM_S) palm/segments.txt tools/palmseg.py
-	python3 tools/palmseg.py palm/segments.txt $(PB)/seg $(PALM_S)
+$(PB)/seg.stamp: $(PALM_S) $(SEGMAP) tools/palmseg.py
+	python3 tools/palmseg.py $(SEGMAP) $(PB)/seg $(PALM_S)
 	touch $@
 
 $(PB)/obj/%.o: $(PB)/seg.stamp | $(PB)/obj
 	$(CC) -c $(PB)/seg/$*.s -o $@
 
-$(PB)/pMail-sections.s $(PB)/pMail-sections.ld: palm/pMail.def | $(PB)
-	cd $(PB) && m68k-palmos-multigen $(CURDIR)/palm/pMail.def
+$(PB)/$(DEF)-sections.s $(PB)/$(DEF)-sections.ld: palm/$(DEF).def | $(PB)
+	cd $(PB) && m68k-palmos-multigen $(CURDIR)/palm/$(DEF).def
 
-$(PB)/pMail-sections.o: $(PB)/pMail-sections.s
+$(PB)/$(DEF)-sections.o: $(PB)/$(DEF)-sections.s
 	$(CC) -c $< -o $@
 
 # libgcc for the 64-bit and 32-bit multiply and divide helpers; no libc.
-$(B)/pMail: $(PALM_O) $(PB)/pMail-sections.o $(PB)/pMail-sections.ld
-	$(CC) -nodefaultlibs -o $@ $(PALM_O) $(PB)/pMail-sections.o $(PB)/pMail-sections.ld -lgcc -lcrt -lgcc
+$(B)/pMail: $(PALM_O) $(PB)/$(DEF)-sections.o $(PB)/$(DEF)-sections.ld
+	$(CC) -nodefaultlibs -o $@ $(PALM_O) $(PB)/$(DEF)-sections.o $(PB)/$(DEF)-sections.ld -lgcc -lcrt -lgcc
 	@python3 tools/palmsizes.py $@
 
 $(B)/bin.stamp: palm/pMail.rcp palm/pMailRsc.h $(B)/art/.done
 	pilrc -q -I palm palm/pMail.rcp $(B)
 	touch $@
 
-$(B)/pMail.prc: $(B)/pMail $(B)/bin.stamp palm/pMail.def $(ARM_STAMP)
-	$(if $(ARM),,rm -f $(B)/armh*.bin $(B)/armc*.bin $(B)/armr*.bin $(B)/armf*.bin)
-	build-prc -o $@ palm/pMail.def $(B)/pMail $(B)/*.bin
+$(B)/$(PRC): $(B)/pMail $(B)/bin.stamp palm/$(DEF).def $(ARM_STAMP)
+	$(if $(OS5),,rm -f $(B)/armh*.bin $(B)/armc*.bin $(B)/armr*.bin $(B)/armf*.bin)
+	build-prc -o $@ palm/$(DEF).def $(B)/pMail $(B)/*.bin
 
 # ARM blob: all of core/ and mbedTLS, built with arm-palmos-gcc 3.3
 # without PIC (armlet.c relocates the absolute words) and with r9 left
@@ -108,10 +117,6 @@ ARM_MBFLAGS = $(ARM_OPT) $(ARM_INC) -I$(MBEDTLS)/library
 ARM_SRC = $(wildcard arm/*.c) $(CORE_SRC)
 ARM_OBJ = $(addprefix $(AB)/,$(notdir $(ARM_SRC:.c=.o))) $(AB)/stack.o \
           $(patsubst $(MBEDTLS)/library/%.c,$(AB)/mb/%.o,$(MB_SRC))
-ifeq ($(ARM),bench)
-ARM_CFLAGS += -DPM_ARM_BIG
-ARM_OBJ += $(AB)/big.o
-endif
 ARM_H   = $(wildcard arm/*.h arm/libc/*.h core/*.h)
 
 $(AB)/%.o: arm/%.c $(ARM_H) | $(AB)
@@ -126,12 +131,6 @@ $(AB)/%.o: arm/%.s | $(AB)
 $(AB)/mb/%.o: $(MBEDTLS)/library/%.c core/pm_mbedtls_config.h | $(AB)
 	@mkdir -p $(dir $@)
 	$(ARM_CC) $(ARM_MBFLAGS) -c $< -o $@
-
-$(AB)/big.c: tools/armblob.py | $(AB)
-	python3 tools/armblob.py --filler $@
-
-$(AB)/big.o: $(AB)/big.c
-	$(ARM_CC) $(ARM_CFLAGS) -c $< -o $@
 
 ARM_LD  = arm-palmos-ld --gc-sections
 ARM_LIB = $(shell $(ARM_CC) -print-libgcc-file-name)
@@ -156,7 +155,7 @@ $(B) $(PB) $(PB)/raw $(PB)/obj $(AB):
 	mkdir -p $@
 
 # Runs the app in Frond with a local test script, not part of the repo.
-run: $(B)/pMail.prc
+run: $(B)/$(PRC)
 	@test -f tools/frond-run.py || { echo "make run needs tools/frond-run.py"; exit 1; }
 	python3 tools/frond-run.py $<
 
@@ -169,7 +168,8 @@ HOST_INC   = -Icore -I$(MBEDTLS)/include
 HOST_CFLAGS = -O2 -Wall -Wextra $(HOST_INC) $(MB_DEFS) -DPM_BUILD_TIME=$(BUILD_TIME)UL
 MB_CFLAGS  = -O2 -Wall -Icore -I$(MBEDTLS)/include -I$(MBEDTLS)/library $(MB_DEFS)
 
-CORE_OBJ = $(patsubst %.c,$(HB)/%.o,$(CORE_SRC))
+# pm_eng and pm_wire need the Palm side; host-c89 still checks them.
+CORE_OBJ = $(patsubst %.c,$(HB)/%.o,$(filter-out core/pm_eng.c core/pm_wire.c,$(CORE_SRC)))
 MB_OBJ   = $(patsubst %.c,$(HB)/%.o,$(MB_SRC))
 CORE_H   = $(wildcard core/*.h)
 LIBMB    = $(HB)/libmbedtls.a

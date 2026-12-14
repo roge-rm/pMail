@@ -6,6 +6,7 @@
  * record length in pm_plat_store_get, comes big-endian and is read a
  * byte at a time here; nothing else crosses in the 68k's byte order.
  */
+#include "pm_eng.h"
 #include "pm_plat.h"
 #include "pm_arm.h"
 #include "arm68k.h"
@@ -131,4 +132,36 @@ int
 pm_plat_alloc_fails(void)
 {
 	return (int)pm_arm_68k(PM_ARM_CB_ALLOC_FAILS, 0, 0, 0, 0, 0, 0);
+}
+
+/* The engine's hooks (core/pm_eng.h), run by palm/px.c's own. */
+
+void
+pm_eng_log(int show, const char *s)
+{
+	pm_arm_68k(PM_ARM_CB_LOG, (unsigned long)show, A(s), 0, 0, 0, 0);
+}
+
+void
+pm_eng_stage(const char *s)
+{
+	pm_arm_68k(PM_ARM_CB_STAGE, A(s), 0, 0, 0, 0, 0);
+}
+
+int
+pm_eng_alive(int sending, unsigned long bytes)
+{
+	return (int)pm_arm_68k(PM_ARM_CB_ALIVE, (unsigned long)sending, bytes, 0, 0, 0, 0);
+}
+
+unsigned long
+pm_eng_net_open(void)
+{
+	return pm_arm_68k(PM_ARM_CB_NET_OPEN, 0, 0, 0, 0, 0, 0);
+}
+
+void
+pm_eng_dhe(unsigned long t)
+{
+	pm_arm_68k(PM_ARM_CB_DHE, t, 0, 0, 0, 0, 0);
 }

@@ -9,10 +9,10 @@
 #include "applog.h"
 #include "compose.h"
 #include "cryptocheck.h"
-#include "armbench.h"
 #include "lock.h"
 #include "mailview.h"
 #include "mailview_int.h"
+#include "px.h"
 #include "setup.h"
 
 static Boolean started;
@@ -133,10 +133,13 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 	applog_open();
 	cryptocheck_run();
 #endif
-#ifdef PM_ARM_BENCH
-	applog_open();
-	armbench_run();
-#endif
+
+	/* The OS 5 build runs only where its ARM blob can. */
+	if (!px_init()) {
+		px_quit();
+		FrmAlert(NeedOS5Alert);
+		return 0;
+	}
 
 	/* With a passphrase set, nothing shows until it's typed. */
 	lock_init();
@@ -189,6 +192,7 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 	compose_stop();
 	mail_stop();
 	lock_stop();
+	px_quit();   /* the blob's chunk has no owner, so it goes on every way out */
 	pm_palm_net_close();
 	return 0;
 }
