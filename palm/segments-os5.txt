@@ -15,3 +15,5 @@ keys: mailkeys layout
 labels: labels
 
 lock: lock
+
+options: prefs

@@ -9,6 +9,7 @@
 #include "mailview.h"
 #include "progress.h"
 #include "lock.h"
+#include "prefs.h"
 #include "px.h"
 #include "pm_err.h"
 
@@ -33,13 +34,10 @@
 #define ICODE_TAB         0x06
 #define ICODE_BACKSPACE   0x03
 
-enum { S_NONE, S_CHAR, S_UP, S_DOWN, S_LEFT, S_RIGHT, S_ENTER, S_ESC, S_TAB,
-	S_BTAB, S_BKSP };
-
 /* Items on the account and servers forms, in keyboard order. */
-enum { I_SVC, I_ADDR, I_PASS, I_AIMAP, I_AIPORT, I_ASMTP, I_ASPORT, I_VIA, I_PID,
+enum { I_SVC, I_ADDR, I_NAME, I_PASS, I_AIMAP, I_AIPORT, I_ASMTP, I_ASPORT, I_VIA, I_PID,
 	I_PKEY, I_FS, I_BODY, I_CACHE, I_CLEAR, I_SAVE, I_CANCEL, I_MORE, I_DELETE,
-	I_IMAP, I_IPORT, I_SMTP, I_SPORT, I_HELP, I_HPORT, I_DONE, I_COUNT };
+	I_IMAP, I_IPORT, I_SMTP, I_SPORT, I_HELP, I_HPORT, I_SIG, I_DONE, I_COUNT };
 enum { T_FIELD, T_POP, T_PUSH, T_BUTTON };
 
 typedef struct {
@@ -51,6 +49,7 @@ typedef struct {
 static const item_def items[I_COUNT] = {
 	{ TrgSvc, "Mail service", T_POP },
 	{ FldAddr, "Address", T_FIELD },
+	{ FldName, "Name", T_FIELD },
 	{ FldPass, "Password", T_FIELD },
 	{ FldAImapHost, "IMAP host", T_FIELD },
 	{ FldAImapPort, "Port", T_FIELD },
@@ -73,6 +72,7 @@ static const item_def items[I_COUNT] = {
 	{ FldSmtpPort, "Port", T_FIELD },
 	{ FldHelpHost, "Pollen host", T_FIELD },
 	{ FldHelpPort, "Port", T_FIELD },
+	{ FldSig, "Signature", T_FIELD },
 	{ BtnSrvDone, NULL, T_BUTTON },
 };
 
@@ -617,7 +617,8 @@ draw_note(FormPtr f)
 	if (!has(f, FldAddr)) {
 		return;
 	}
-	y = (Coord)(row_y(st->note_row) + 2);
+	/* One pixel up on the Dana, where the last row's note meets the buttons. */
+	y = (Coord)(row_y(st->note_row) + (LAY_WIDE ? 1 : 2));
 	n = note_room(f, y);
 	erase(NOTE_X, y, NOTE_W, (Coord)(11 * n));
 	s = note_text(f);
@@ -791,6 +792,7 @@ acct_items(FormPtr f)
 	n = 0;
 	st->vis[n ++] = I_SVC;
 	st->vis[n ++] = I_ADDR;
+	st->vis[n ++] = I_NAME;
 	st->vis[n ++] = I_PASS;
 	if (st->svc_ch == 1) {
 		st->vis[n ++] = I_AIMAP;
@@ -888,7 +890,7 @@ acct_layout(FormPtr f)
 	pollen = st->via_ch == 0;
 	other = st->svc_ch == 1;
 	/* TLS and the pairing go below the servers when they're shown. */
-	r = other ? 5 : 3;
+	r = other ? 6 : 4;
 	place(f, TrgVia, FIELD_X, r);
 	place(f, LstVia, FIELD_X, r);
 	place(f, FldPid, FIELD_X, r + 1);
@@ -967,6 +969,7 @@ acct_fill(FormPtr f)
 	fld_set(f, FldASmtpHost, st->a.smtp_host);
 	fld_set(f, FldASmtpPort, st->sport);
 	fld_set(f, FldAddr, st->a.address);
+	fld_set(f, FldName, st->a.name);
 	pass_show(f);
 	fld_set(f, FldPid, st->a.pair_id);
 	st->kept_pkey = st->pkey[0] == 0 && st->editing && account_ready(&st->orig)
@@ -982,6 +985,7 @@ static void
 acct_store(FormPtr f)
 {
 	fld_get(f, FldAddr, st->a.address, PM_IMAP_USER_MAX);
+	fld_get(f, FldName, st->a.name, PM_NAME_MAX);
 	fld_get(f, FldAImapHost, st->a.imap_host, PM_TLS_HOST_MAX - 1);
 	fld_get(f, FldAImapPort, st->iport, 5);
 	fld_get(f, FldASmtpHost, st->a.smtp_host, PM_TLS_HOST_MAX - 1);
@@ -1029,6 +1033,7 @@ srv_fill(FormPtr f)
 		st->vis[n ++] = I_CACHE;
 		st->vis[n ++] = I_CLEAR;
 	}
+	st->vis[n ++] = I_SIG;
 	st->vis[n ++] = I_DONE;
 	st->nvis = (UInt8)n;
 	st->note_row = (UInt8)place_more(f, 3, true);
@@ -1039,6 +1044,7 @@ srv_fill(FormPtr f)
 	fld_set(f, FldSmtpPort, st->sport);
 	fld_set(f, FldHelpHost, st->a.helper_host[0] != 0 ? st->a.helper_host : PM_HELPER_HOST);
 	fld_set(f, FldHelpPort, st->hport);
+	fld_set(f, FldSig, st->a.sig);
 }
 
 static void
@@ -1050,17 +1056,50 @@ srv_store(FormPtr f)
 	fld_get(f, FldSmtpPort, st->sport, 5);
 	fld_get(f, FldHelpHost, st->a.helper_host, PM_TLS_HOST_MAX - 1);
 	fld_get(f, FldHelpPort, st->hport, 5);
+	fld_get(f, FldSig, st->a.sig, PM_SIG_MAX);
+}
+
+/*
+ * The signature on the Details form: on a narrow screen it goes on the
+ * row after the cache settings, as many lines high (up to 4) as fit above
+ * the buttons less one for the port note.
+ */
+static void
+sig_place(FormPtr f)
+{
+	RectangleType r, b;
+	FieldPtr fp;
+	int n;
+
+	if (LAY_WIDE) {
+		return;
+	}
+	obj_bounds(f, FldSig, &r);
+	obj_bounds(f, BtnSrvDone, &b);
+	r.topLeft.y = row_y(st->note_row);
+	n = (b.topLeft.y - 2 - r.topLeft.y) / 11 - 1;
+	n = n > 4 ? 4 : n < 2 ? 2 : n;
+	r.extent.y = (Coord)(11 * n);
+	fp = (FieldPtr)obj(f, FldSig);
+	FldSetBounds(fp, &r);
+	FldRecalculateField(fp, false);
 }
 
 /* The servers form's note, only for a STARTTLS port. */
 static void
 srv_note(FormPtr f)
 {
+	RectangleType r;
 	Coord y;
 	int n;
 
-	y = LAY_WIDE ? SRV_NOTE_Y : (Coord)(row_y(st->note_row) + 2);
+	obj_bounds(f, FldSig, &r);
+	y = LAY_WIDE ? SRV_NOTE_Y : (Coord)(r.topLeft.y + r.extent.y + 2);
 	n = note_room(f, y);
+	obj_bounds(f, BtnSrvDone, &r);
+	if (y + 11 > r.topLeft.y) {
+		return;   /* no room left on a 160 high screen */
+	}
 	erase(SRV_NOTE_X, y, NOTE_W, (Coord)(11 * n));
 	if (starttls_port(f, FldImapPort) || starttls_port(f, FldSmtpPort)) {
 		if (LAY_WIDE) {
@@ -1077,6 +1116,7 @@ srv_draw(FormPtr f)
 {
 	int i;
 
+	sig_place(f);
 	WinEraseWindow();
 	FrmDrawForm(f);
 	for (i = 0; i < st->nvis; i ++) {
@@ -1562,11 +1602,14 @@ field_key(FormPtr f, int it, int k, char ch, EventPtr e)
 	case S_BKSP:
 		c = chrBackspace;
 		break;
+	case S_ENTER:
+		c = chrLineFeed;   /* only the signature gets Enter */
+		break;
 	case S_CHAR:
 		if (it == I_PID && ch >= 'A' && ch <= 'Z') {
 			ch = (char)(ch + 32);
 		}
-		if ((ch == ' ' && it != I_PKEY)
+		if ((ch == ' ' && it != I_PKEY && it != I_NAME && it != I_SIG)
 			|| ((it == I_IPORT || it == I_SPORT || it == I_HPORT || it == I_AIPORT
 				|| it == I_ASPORT) && (ch < '0' || ch > '9'))
 			|| (it == I_PID && !((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
@@ -1597,6 +1640,14 @@ edit_key(FormPtr f, EventPtr e, Boolean servers)
 
 	ch = 0;
 	k = map_key(e, &ch);
+	it = st->vis[st->focus];
+	if (k == S_NONE && (it == I_NAME || it == I_SIG) && e->data.keyDown.chr >= 0xA0
+		&& e->data.keyDown.chr <= 0xFF && !(e->data.keyDown.modifiers & commandKeyMask))
+	{
+		/* Accented letters for a name or signature. */
+		k = S_CHAR;
+		ch = (char)e->data.keyDown.chr;
+	}
 	if (k == S_NONE) {
 		return !(e->data.keyDown.modifiers & commandKeyMask);
 	}
@@ -1605,7 +1656,6 @@ edit_key(FormPtr f, EventPtr e, Boolean servers)
 		st->head[0] = 0;
 		draw_head_note();
 	}
-	it = st->vis[st->focus];
 	switch (k) {
 	case S_ESC:
 		if (servers) {
@@ -1625,6 +1675,8 @@ edit_key(FormPtr f, EventPtr e, Boolean servers)
 	case S_ENTER:
 		if (items[it].type == T_BUTTON) {
 			press(f, it);
+		} else if (it == I_SIG) {
+			field_key(f, it, k, ch, e);
 		} else {
 			set_focus(f, st->focus + 1);
 		}
@@ -1757,44 +1809,11 @@ list_item(Int16 i, RectangleType *b, Char **text)
 		(Coord)(b->extent.x - 4));
 }
 
-static const char *const idle_names[] = { "Off", "5 min", "15 min", "30 min" };
-static const UInt8 idle_mins[] = { 0, 5, 15, 30 };
-static const char *const rows_names[] = { "One line", "Two lines" };   /* OS 5: List rows */
-
 static void
 list_draw(FormPtr f)
 {
-	RectangleType r;
-	int i;
-
-	CtlSetLabel((ControlType *)obj(f, BtnListPass), lock_on() ? "Change" : "Set");
-	show(f, BtnListRemove, lock_on());
-	show(f, ChkListCache, lock_on());
-	show(f, TrgListIdle, lock_on());
-	CtlSetValue((ControlType *)obj(f, ChkListCache), lock_cache_on());
-	for (i = 3; i > 0 && idle_mins[i] != lock_idle(); i --) {
-	}
-	pop_set(f, TrgListIdle, LstListIdle, idle_names, 4, i);
-	if (LAY_OS5) {
-		pop_set(f, TrgListRows, LstListRows, rows_names, 2, LAY_TWO ? 1 : 0);
-	}
 	WinEraseWindow();
 	FrmDrawForm(f);
-	if (LAY_OS5) {
-		obj_bounds(f, TrgListRows, &r);
-		FntSetFont(boldFont);
-		WinDrawChars("List rows:", 10, (Coord)(r.topLeft.x - 3 - FntCharsWidth("List rows:", 10)),
-			r.topLeft.y);
-	}
-	obj_bounds(f, BtnListPass, &r);
-	FntSetFont(boldFont);
-	WinDrawChars("Passphrase:", 11, (Coord)(r.topLeft.x - 5 - FntCharsWidth("Passphrase:", 11)),
-		r.topLeft.y);
-	if (lock_on()) {
-		obj_bounds(f, TrgListIdle, &r);
-		WinDrawChars("Lock after:", 11,
-			(Coord)(r.topLeft.x - 3 - FntCharsWidth("Lock after:", 11)), r.topLeft.y);
-	}
 	if (st->n == 0) {
 		FntSetFont(stdFont);
 		WinDrawChars("No accounts", 11, 6, ROW_TOP + 2);
@@ -1846,51 +1865,6 @@ list_delete(void)
 	}
 }
 
-/* Lock after: the pop-up list from the keyboard. */
-static void
-list_idle(FormPtr f)
-{
-	ListPtr lp;
-	Int16 sel;
-
-	lp = (ListPtr)obj(f, LstListIdle);
-	sel = LstPopupList(lp);
-	if (sel >= 0 && sel < 4) {
-		lock_idle_set(idle_mins[sel]);
-	}
-	list_draw(f);
-}
-
-/* Encrypt the cache on or off: the caches are converted in the progress dialog. */
-static void
-list_cache(FormPtr f, Boolean on)
-{
-	Boolean ok;
-
-	if (!lock_on()) {
-		return;
-	}
-	ok = lock_cache_set(on);
-	if (st != NULL && FrmGetActiveForm() == f) {
-		list_draw(f);
-		/* Not all converted: storage full, say; it carries on when Settings opens again. */
-		set_head(ok ? "" : "Cache not all converted, storage may be full");
-	}
-}
-
-/* Passphrase: Set or Change, or Remove, in lock.c's form over the list. */
-static void
-list_pass(FormPtr f, Boolean remove)
-{
-	if (remove && !lock_on()) {
-		return;
-	}
-	lock_settings(remove);
-	if (st != NULL && FrmGetActiveForm() == f) {
-		list_draw(f);
-	}
-}
-
 static Boolean
 list_event(FormPtr f, EventPtr e)
 {
@@ -1928,21 +1902,8 @@ list_event(FormPtr f, EventPtr e)
 		case BtnListDone: leave(st->shown); break;
 		case BtnListNew: list_new(); break;
 		case BtnListEdit: list_edit(); break;
-		case BtnListPass: list_pass(f, false); break;
-		case BtnListRemove: list_pass(f, true); break;
-		case ChkListCache: list_cache(f, !lock_cache_on()); break;
-		case TrgListIdle: return false;   /* the form shows the list */
-		case TrgListRows: return false;
 		default: return false;
 		}
-		return true;
-	case popSelectEvent:
-		if (LAY_OS5 && e->data.popSelect.controlID == TrgListRows) {
-			lay_two_set(e->data.popSelect.selection == 1);
-		} else if (e->data.popSelect.selection >= 0 && e->data.popSelect.selection < 4) {
-			lock_idle_set(idle_mins[e->data.popSelect.selection]);
-		}
-		list_draw(f);
 		return true;
 	case keyDownEvent:
 		ch = 0;
@@ -1962,14 +1923,6 @@ list_event(FormPtr f, EventPtr e)
 			list_new();
 		} else if (k == S_CHAR && (ch == 'd' || ch == 'D')) {
 			list_delete();
-		} else if (k == S_CHAR && (ch == 'p' || ch == 'P')) {
-			list_pass(f, false);
-		} else if (k == S_CHAR && (ch == 'r' || ch == 'R')) {
-			list_pass(f, true);
-		} else if (k == S_CHAR && (ch == 'c' || ch == 'C')) {
-			list_cache(f, !lock_cache_on());
-		} else if (k == S_CHAR && (ch == 'l' || ch == 'L') && lock_on()) {
-			list_idle(f);
 		}
 		return true;
 	default:
@@ -2075,7 +2028,8 @@ intro_event(FormPtr f, EventPtr e)
 Boolean
 setup_is_form(UInt16 id)
 {
-	return id == ListForm || id == IntroForm || id == AccountForm || id == ServersForm;
+	return id == ListForm || id == IntroForm || id == AccountForm || id == ServersForm
+		|| id == PrefsForm;
 }
 
 Boolean
@@ -2096,6 +2050,7 @@ setup_form_event(EventPtr e)
 	case IntroForm: return intro_event(f, e);
 	case AccountForm: return edit_event(f, e, false);
 	case ServersForm: return edit_event(f, e, true);
+	case PrefsForm: return prefs_form_event(f, e);
 	default: return false;
 	}
 }
@@ -2133,8 +2088,9 @@ setup_first_run(void)
 	FrmGotoForm(IntroForm);
 }
 
-void
-setup_settings(void)
+/* Mail stops for Accounts and Preferences; false if there's no memory, said on the list. */
+static Boolean
+enter(void)
 {
 	UInt16 shown;
 
@@ -2147,14 +2103,45 @@ setup_settings(void)
 		mail_start(shown);
 		mail_note("Not enough memory for settings", true);
 		mail_draw();
-		return;
+		return false;
 	}
 	st->shown = shown;
 	st->n = account_count();
 	st->sel = shown < st->n ? shown : 0;
 	/* A conversion of the caches cut short carries on while mail is stopped. */
 	lock_cache_finish();
-	FrmGotoForm(ListForm);
+	return true;
+}
+
+void
+setup_settings(void)
+{
+	if (enter()) {
+		FrmGotoForm(ListForm);
+	}
+}
+
+void
+setup_prefs(void)
+{
+	if (enter()) {
+		prefs_open();
+		FrmGotoForm(PrefsForm);
+	}
+}
+
+void
+setup_done(void)
+{
+	if (st != NULL) {
+		leave(st->shown);
+	}
+}
+
+int
+setup_key(EventPtr e, char *ch)
+{
+	return map_key(e, ch);
 }
 
 void

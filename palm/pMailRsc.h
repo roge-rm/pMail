@@ -28,6 +28,7 @@
 #define MnSettings 1220
 #define MnAbout 1221
 #define MnKeys 1222
+#define MnPrefs 1223
 #define LabelsForm 1320
 #define LstLabels 1321
 #define AboutForm 1300
@@ -52,13 +53,6 @@
 #define BtnListDone 1102
 #define BtnListNew 1103
 #define BtnListEdit 1104
-#define BtnListPass 1105
-#define BtnListRemove 1106
-#define ChkListCache 1107
-#define TrgListIdle 1108
-#define LstListIdle 1109
-#define TrgListRows 1115   /* OS 5 only */
-#define LstListRows 1116
 
 #define IntroForm 1110
 #define BtnIntroNext 1111
@@ -93,6 +87,7 @@
 #define FldAImapPort 1145
 #define FldASmtpHost 1146
 #define FldASmtpPort 1147
+#define FldName 1148
 #define GrpBody 1
 #define GrpCache 2
 
@@ -104,6 +99,7 @@
 #define FldHelpHost 1155
 #define FldHelpPort 1156
 #define BtnSrvDone 1157
+#define FldSig 1158
 
 #define FailForm 1170
 #define FldFailText 1171
@@ -113,6 +109,32 @@
 #define FldDelText 1181
 #define BtnDelYes 1182
 #define BtnDelNo 1183
+
+/* Options > Preferences (prefs.c) */
+#define PrefsForm 1500
+#define TrgPrRows 1501   /* OS 5 only */
+#define LstPrRows 1502
+#define TrgPrCheck 1503
+#define LstPrCheck 1504
+#define ChkPrLaunch 1505
+#define ChkPrRead 1506
+#define ChkPrConfirm 1507
+#define TrgPrFont 1508
+#define LstPrFont 1509
+#define BtnPrPass 1510
+#define BtnPrRemove 1511
+#define TrgPrIdle 1512
+#define LstPrIdle 1513
+#define ChkPrCache 1514
+#define BtnPrOk 1515
+#define BtnPrCancel 1516
+
+/* Confirm before delete: an alert on OS 5, a form with keys on the Dana (mailkeys.c) */
+#define DelMsgAlert 1920
+#define DelMsgForm 1520
+#define FldDelMsgText 1521
+#define BtnDelMsgYes 1522
+#define BtnDelMsgNo 1523
 
 /* The app lock (lock.c) */
 #define LockForm 1400

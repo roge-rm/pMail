@@ -28,6 +28,9 @@
  *      the password padded with NULs to PM_IMAP_USER_MAX + 1 bytes and the
  *      16-byte key, sealed with pm_lock_seal (kind PM_LOCK_KIND_ACCOUNT,
  *      id the address hash, so a record can't be passed off as another's)
+ *   then, version 6 and later, after the sealed part if there is one:
+ *      the From name and the signature, each ending in a NUL ("" for
+ *      none; neither is sealed)
  * Anything past what a version knows is skipped, so later versions can add
  * more at the end. A version 1 record has the defaults, 4 and 300, and
  * version 1 and 2 records smtp.gmail.com:465. An empty IMAP, SMTP or
@@ -52,7 +55,7 @@
 
 #define ACCOUNT_DB_NAME  "pMail Accounts"
 #define ACCOUNT_DB_TYPE  'acct'
-#define ACCOUNT_VERSION  5
+#define ACCOUNT_VERSION  6
 #define ACCOUNT_SEALED   0x0001   /* flags: the secrets are sealed */
 #define ACCOUNT_FIXED    8   /* bytes before the strings */
 
@@ -83,6 +86,8 @@ typedef struct {
 	char smtp_host[PM_TLS_HOST_MAX];
 	char pair_id[PM_PAIR_ID_MAX + 1];   /* "" when not paired */
 	UInt8 pair_key[PM_PSK_KEY_LEN];
+	char name[PM_NAME_MAX + 1];         /* the From name, "" for none */
+	char sig[PM_SIG_MAX + 1];           /* the signature, "" for none */
 	UInt8 fs;                           /* PM_FS_* */
 	UInt32 last_dhe;
 	UInt8 stored;                       /* ACCOUNT_PLAIN etc., how the secrets were read */

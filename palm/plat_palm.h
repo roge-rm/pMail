@@ -39,8 +39,10 @@ MemHandle pm_palm_newrec(DmOpenRef db, UInt16 *at, UInt32 size);  /* DmNewRecord
  * Test settings from a "pMail Debug" database, if there is one (only
  * tests make it): record 0 is "pMD1", then the NOOP idle time in seconds
  * (0 for the usual) and pm_plat_fail_after (-1 off), 32 bits each, high
- * byte first, then an optional byte of flags and an optional byte that
- * makes the idle lock count seconds in place of minutes. True if it was read.
+ * byte first, then an optional byte of flags, an optional byte that
+ * makes the idle lock count seconds in place of minutes and one that does
+ * the same for Check for mail (each the seconds a minute counts as).
+ * True if it was read.
  */
 #define PM_PALM_DEBUG_DB  "pMail Debug"
 #define PM_PALM_DEBUG_DRAW 1   /* Z times the drawing and redraws the screen whole */
@@ -48,6 +50,7 @@ MemHandle pm_palm_newrec(DmOpenRef db, UInt16 *at, UInt32 size);  /* DmNewRecord
 extern UInt32 pm_palm_idle_ms;
 extern UInt8 pm_palm_debug_flags;
 extern UInt8 pm_palm_debug_lock_secs;
+extern UInt8 pm_palm_debug_check_secs;
 Boolean pm_palm_debug_load(void);
 
 #endif

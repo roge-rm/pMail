@@ -24,6 +24,7 @@
 #include "pm_pair.h"
 #include "pm_conn.h"
 #include "pm_smtp.h"
+#include "pm_sig.h"
 
 #define PM_ENG_TEXT_MAX   32000UL  /* decoded text of one message */
 #define PM_ENG_PAGE       40       /* headers fetched at a time */
@@ -41,6 +42,8 @@ typedef struct {
 	char helper_host[PM_TLS_HOST_MAX];
 	char pair_id[PM_PAIR_ID_MAX + 1];      /* "" when not paired */
 	unsigned char pair_key[PM_PSK_KEY_LEN];
+	char name[PM_NAME_MAX + 1];            /* the From name on sent mail, "" for none */
+	char sig[PM_SIG_MAX + 1];              /* the signature, "" for none */
 	char cache[PM_ENG_STORE];              /* store names */
 	char queue[PM_ENG_STORE];
 	char labels[PM_ENG_STORE];

@@ -40,7 +40,7 @@ CFLAGS += -DPM_ARM
 RCFLAGS = -D PM_OS5
 ARM_STAMP = $(B)/arm.stamp
 PALM_C = $(filter-out palm/px68k.c palm/cryptocheck.c,$(wildcard palm/*.c)) \
-         $(addprefix core/,pm_err.c pm_b32.c pm_prog.c pm_wire.c pm_fname.c)
+         $(addprefix core/,pm_err.c pm_b32.c pm_prog.c pm_wire.c pm_fname.c pm_sig.c)
 PALM_A =
 else
 B   ?= build
@@ -169,7 +169,7 @@ HOST_INC   = -Icore -I$(MBEDTLS)/include
 HOST_CFLAGS = -O2 -Wall -Wextra $(HOST_INC) $(MB_DEFS) -DPM_BUILD_TIME=$(BUILD_TIME)UL
 MB_CFLAGS  = -O2 -Wall -Icore -I$(MBEDTLS)/include -I$(MBEDTLS)/library $(MB_DEFS)
 
-# pm_eng and pm_wire need the Palm side; host-c89 still checks them.
+# pm_eng needs the Palm side; host-c89 still checks it. pm_wire is only in test_core.
 CORE_OBJ = $(patsubst %.c,$(HB)/%.o,$(filter-out core/pm_eng.c core/pm_wire.c,$(CORE_SRC)))
 MB_OBJ   = $(patsubst %.c,$(HB)/%.o,$(MB_SRC))
 CORE_H   = $(wildcard core/*.h)
@@ -246,7 +246,7 @@ $(HB)/pskserver: host/pskserver.c host/pskserver_config.h core/pm_b32.c $(CORE_H
 	$(HOST_CC) -O2 -Wall -Ihost -Icore -I$(MBEDTLS)/include $(PSK_DEFS) \
 		-o $@ host/pskserver.c core/pm_b32.c $(LIBPSKMB)
 
-$(HB)/test_core: $(HB)/host/test_core.o $(HB)/host/plat_posix.o $(CORE_OBJ) $(LIBMB)
+$(HB)/test_core: $(HB)/host/test_core.o $(HB)/host/plat_posix.o $(HB)/core/pm_wire.o $(CORE_OBJ) $(LIBMB)
 	$(HOST_CC) -o $@ $^
 
 clean:

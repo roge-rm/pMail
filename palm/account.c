@@ -174,7 +174,16 @@ account_load(UInt16 index, pm_account *a)
 							{
 								a->stored = open_secrets(a, p + pos + 2,
 									(UInt32)((p[pos] << 8) | p[pos + 1]));
+								pos += 2 + ((p[pos] << 8) | p[pos + 1]);
+							} else {
+								pos = size;
 							}
+						}
+						if (p[0] >= 6 && (!take_str(p, size, &pos, a->name, sizeof a->name)
+							|| !take_str(p, size, &pos, a->sig, sizeof a->sig)))
+						{
+							a->name[0] = 0;
+							a->sig[0] = 0;
 						}
 					} else {
 						a->pair_id[0] = 0;
@@ -241,6 +250,8 @@ account_eng(const pm_account *a, pm_eng_acct *e)
 	e->smtp_port = a->smtp_port;
 	e->helper_port = a->helper_port != 0 ? a->helper_port : PM_HELPER_PORT;
 	e->via = a->via;
+	StrCopy(e->name, a->name);
+	StrCopy(e->sig, a->sig);
 	if (account_paired(a)) {
 		StrCopy(e->pair_id, a->pair_id);
 		MemMove(e->pair_key, a->pair_key, PM_PSK_KEY_LEN);
@@ -332,7 +343,8 @@ account_save(UInt16 index, const pm_account *a)
 	str[2] = a->imap_host;
 	str[3] = a->helper_host;
 	size = ACCOUNT_FIXED + 4 + 2 + StrLen(a->smtp_host) + 1
-		+ StrLen(a->pair_id) + 1 + PM_PSK_KEY_LEN + 6;
+		+ StrLen(a->pair_id) + 1 + PM_PSK_KEY_LEN + 6
+		+ StrLen(a->name) + 1 + StrLen(a->sig) + 1;
 	if (k != NULL) {
 		size += 2 + SEAL_LEN;
 	}
@@ -394,7 +406,11 @@ account_save(UInt16 index, const pm_account *a)
 		{
 			err = dmErrMemError;
 		}
+		pos += 2 + SEAL_LEN;
 	}
+	MemMove(rec + pos, a->name, (Int32)(StrLen(a->name) + 1));
+	pos += StrLen(a->name) + 1;
+	MemMove(rec + pos, a->sig, (Int32)(StrLen(a->sig) + 1));
 	id = err == errNone ? DmFindDatabase(0, ACCOUNT_DB_NAME) : 0;
 	if (id == 0 && err == errNone) {
 		err = DmCreateDatabase(0, ACCOUNT_DB_NAME, 'RMRF', ACCOUNT_DB_TYPE, false);

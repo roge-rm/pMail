@@ -11,6 +11,7 @@
 #include "layout.h"
 #include "pMailRsc.h"
 #include "applog.h"
+#include "prefs.h"
 
 /* High-Density Display (Window.h, OS 5) */
 #define sysTrapHighDensityDispatch  0xA3EC
@@ -62,15 +63,6 @@ Err FrmSetDIAPolicyAttr(FormPtr formP, UInt16 diaPolicy) PINS_TRAP(pinFrmSetDIAP
 #define vchrRockerRight   0x0135
 #define vchrRockerCenter  0x0136
 
-#define PREFS_ID      0      /* the app's preferences, creator 'RMRF' */
-#define PREFS_VERSION 1
-
-/* Saved preferences. Fields are only added at the end; a shorter record keeps the defaults past it. */
-typedef struct {
-	UInt8 list_one;      /* List rows: 1 for one line, 0 (the default) for two */
-	UInt8 pad;
-} lay_prefs;
-
 #define FORM_H    160        /* the forms in the .rcp are laid out for 160 x 160 */
 #define BOTTOM    24         /* objects this close to the bottom move with it */
 
@@ -97,7 +89,7 @@ measure(void)
 	Coord nw, nh;
 	UInt16 old;
 	FontID font;
-	Int16 date;
+	Int16 date, num;
 
 	WinGetDisplayExtent(&lay.w, &lay.h);
 	lay.s = 1;
@@ -112,14 +104,16 @@ measure(void)
 		lay.row_h = FntLineHeight();
 		FntSetFont(boldFont);
 		date = FntCharsWidth("30 Dec", 6);
+		num = FntCharsWidth("30/12/26", 8);
 		WinSetCoordinateSystem(old);
 	} else {
 		FntSetFont(boldFont);
 		date = FntCharsWidth("30 Dec", 6);
+		num = FntCharsWidth("30/12/26", 8);
 	}
 	FntSetFont(font);
-	/* From, subject and the date (day and month this year, else the year) across the row. */
-	lay.w_date = (Coord)(date + 2 * lay.s);
+	/* From, subject and the date (in the Palm's date format, the year only for other years) across the row. */
+	lay.w_date = (Coord)((num > date ? num : date) + 2 * lay.s);
 	lay.col_from = (Coord)(10 * lay.s);
 	lay.w_from = (Coord)((lay.w * lay.s - lay.col_from - lay.w_date - 6 * lay.s) * 2 / 5);
 	lay.col_subj = (Coord)(lay.col_from + lay.w_from + 3 * lay.s);
@@ -128,29 +122,12 @@ measure(void)
 	lay.list_h = lay.two ? (Coord)(2 * lay.row_h + 2 * lay.s) : lay.row_h;
 }
 
-static void
-prefs_get(lay_prefs *p)
-{
-	UInt16 size;
-
-	MemSet(p, sizeof *p, 0);
-	size = sizeof *p;
-	if (PrefGetAppPreferences('RMRF', PREFS_ID, p, &size, true) == noPreferenceFound) {
-		MemSet(p, sizeof *p, 0);
-	}
-}
-
 void
 lay_two_set(Boolean two)
 {
-	lay_prefs p;
-
 	if (two == lay.two) {
 		return;
 	}
-	prefs_get(&p);
-	p.list_one = two ? 0 : 1;
-	PrefSetAppPreferences('RMRF', PREFS_ID, PREFS_VERSION, &p, sizeof p, true);
 	lay.two = two;
 	measure();
 }
@@ -159,13 +136,23 @@ void
 lay_init(void)
 {
 	UInt32 v;
-	lay_prefs p;
 
 	lay.hd = FtrGet(sysFtrCreator, sysFtrNumWinVersion, &v) == errNone && v >= 4;
 	lay.pins = FtrGet(pinCreator, pinFtrAPIVersion, &v) == errNone;
-	prefs_get(&p);
-	lay.two = p.list_one == 0;
+	lay.two = prefs.list_one == 0;
 	measure();
+}
+
+Coord
+lay_line_h(void)
+{
+	UInt16 old;
+	Coord h;
+
+	old = nat();
+	h = FntLineHeight();
+	std(old);
+	return h;
 }
 
 /* The form's list or body field, which takes the room the display gains. */

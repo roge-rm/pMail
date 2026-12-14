@@ -1027,6 +1027,7 @@ long pm_plat_fail_after = -1;
 UInt32 pm_palm_idle_ms;
 UInt8 pm_palm_debug_flags;
 UInt8 pm_palm_debug_lock_secs;
+UInt8 pm_palm_debug_check_secs;
 
 int
 pm_plat_alloc_fails(void)
@@ -1097,6 +1098,7 @@ pm_palm_debug_load(void)
 					| ((UInt32)p[10] << 8) | p[11]);
 				pm_palm_debug_flags = MemHandleSize(h) >= 13 ? p[12] : 0;
 				pm_palm_debug_lock_secs = MemHandleSize(h) >= 14 ? p[13] : 0;
+				pm_palm_debug_check_secs = MemHandleSize(h) >= 15 ? p[14] : 0;
 				got = true;
 			}
 			MemHandleUnlock(h);

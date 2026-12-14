@@ -21,6 +21,7 @@
 #include "pm_conn.h"
 #include "pm_plat.h"
 #include "trust_anchors.h"
+#include "pm_wire.h"
 #include "mbedtls/memory_buffer_alloc.h"
 #include "mbedtls/platform_util.h"
 #include "mbedtls/ssl.h"
@@ -663,6 +664,40 @@ test_session_drop(void)
 	CHECK(!ps.valid && ps.len == 0 && ps.data[0] == 0);
 }
 
+/* An account across the ARM boundary: every field back as it went, the name and signature too. */
+static void
+test_wire_acct(void)
+{
+	static pm_eng_acct a, b;
+	static unsigned char buf[PM_WIRE_MAX];
+	pm_wire w;
+	unsigned long n;
+
+	memset(&a, 0, sizeof a);
+	strcpy(a.address, "sam@example.com");
+	strcpy(a.password, "secret");
+	strcpy(a.imap_host, "imap.example.com");
+	strcpy(a.pair_id, "dana-1");
+	a.pair_key[0] = 0x5a;
+	strcpy(a.name, "Sam Example");
+	memset(a.sig, 's', PM_SIG_MAX);
+	a.sig[0] = '\n';
+	strcpy(a.cache, "pMail Cache 12345678");
+	a.via = 1;
+	a.imap_port = 993;
+	a.cache_budget = 307200UL;
+	pm_wire_start(&w, buf, sizeof buf, 1);
+	pm_wire_acct(&w, &a);
+	CHECK(!w.over);
+	n = w.len;
+	memset(&b, 0xee, sizeof b);
+	pm_wire_start(&w, buf, n, 0);
+	pm_wire_acct(&w, &b);
+	CHECK(!w.over && w.len == n);
+	CHECK(memcmp(&a, &b, sizeof a) == 0);
+	CHECK(strcmp(b.name, "Sam Example") == 0 && strlen(b.sig) == PM_SIG_MAX);
+}
+
 int
 main(void)
 {
@@ -676,6 +711,7 @@ main(void)
 	test_trust_anchors();
 	test_gmtime();
 	test_snprintf();
+	test_wire_acct();
 	signal(SIGPIPE, SIG_IGN);
 	test_helper_request();
 	test_helper_reply();

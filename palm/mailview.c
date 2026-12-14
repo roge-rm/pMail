@@ -42,6 +42,7 @@
 #include "compose.h"
 #include "plat_palm.h"
 #include "progress.h"
+#include "prefs.h"
 #include "px.h"
 #include "setup.h"
 #include "pm_folders.h"
@@ -90,6 +91,8 @@ static UInt16 *lines;           /* start of each wrapped line in text */
 
 static Boolean active;
 static Boolean quiet;           /* a failed connect is only logged (a queued change waits) */
+static Boolean timed;           /* a timed check: a failure is a note on the title row */
+static UInt32 synced_at;        /* ticks at the last sync, or when mail started */
 static Boolean cache_ok;        /* the cache is open */
 static Boolean loading;         /* a body fetch is running: the view's last row says so */
 Boolean ready;                  /* buffers allocated and the account loaded */
@@ -109,6 +112,7 @@ static char form_title[40];     /* the title tab's text; FrmSetTitle keeps the p
 static int drawn_for = -1;      /* the screen the form's title and buttons are drawn for */
 static UInt8 arrows_now;        /* scroll arrows shown: 1 up, 2 down, 0x80 set */
 Boolean head_due;               /* the title row has a status cleared but still shown */
+Coord view_h;                   /* a view row in row units, in the message font */
 
 static void draw_list(void);
 static void to_main(void);
@@ -228,6 +232,14 @@ fail(const char *what, int err)
 	if (quiet) {
 		/* Only a background send: what it was for is kept, and goes later. */
 		applog("Not connected, it waits");
+		return;
+	}
+	if (timed) {
+		/* A timed check tries again next time. */
+		StrPrintF(status, "Not checked: %s", pm_err_text(err));
+		status_err = false;
+		applog(status);
+		head_refresh();
 		return;
 	}
 	if (!log) {
@@ -543,29 +555,62 @@ head_refresh(void)
 	}
 }
 
-/* The date as it fits: on a narrow screen "9 Dec" this year, else the year. */
+/*
+ * "9 Dec 2026" as the Palm's date format has it, short enough for the
+ * list: day and month this year ("12/9"), with the year otherwise
+ * ("12/9/25"). buf has PM_IMAP_DATE bytes. d as it is if it can't be read.
+ */
 static const char *
 date_fit(const char *d, char *buf)
 {
+	static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
 	DateTimeType now;
-	Int16 n, sp;
+	DateFormatType df;
+	const char *p;
+	char *q;
+	Int16 day, mon, year;
 
-	if (LAY_WIDE) {
+	day = (Int16)StrAToI(d);
+	p = StrChr(d, ' ');
+	if (p == NULL || day < 1 || day > 31) {
 		return d;
 	}
-	n = (Int16)StrLen(d);
-	for (sp = n; sp > 0 && d[sp - 1] != ' '; sp --) {
+	p ++;
+	for (mon = 0; mon < 12 && StrNCompare(p, months + 3 * mon, 3) != 0; mon ++) {
 	}
-	if (sp == 0 || n >= PM_IMAP_DATE) {
+	p = StrChr(p, ' ');
+	if (mon == 12 || p == NULL) {
 		return d;
 	}
+	year = (Int16)StrAToI(p + 1);
+	if (year < 1904 || year > 2031) {
+		return d;
+	}
+	df = (DateFormatType)PrefGetPreference(prefDateFormat);
+	if (df > dfYMDWithDashes) {
+		df = dfDMYWithSlashes;   /* a long format: the short one in day, month order */
+	}
+	DateToAscii((UInt8)(mon + 1), (UInt8)day, (UInt16)year, df, buf);
 	TimSecondsToDateTime(TimGetSeconds(), &now);
-	if (StrAToI(d + sp) == now.year) {
-		MemMove(buf, d, sp - 1);
-		buf[sp - 1] = 0;
+	if (year != now.year) {
 		return buf;
 	}
-	return d + sp;   /* the year */
+	/* This year: the two-digit year goes, from the front or the end. */
+	if (df >= dfYMDWithSlashes) {
+		q = buf;
+		while (*q != 0 && *q >= '0' && *q <= '9') {
+			q ++;
+		}
+		return *q != 0 ? q + 1 : buf;
+	}
+	q = buf + StrLen(buf);
+	while (q > buf && q[-1] >= '0' && q[-1] <= '9') {
+		q --;
+	}
+	if (q > buf) {
+		q[-1] = 0;
+	}
+	return buf;
 }
 
 static void
@@ -682,6 +727,7 @@ reload(void)
 	busy("Getting mail");
 	err = shown(px_sync());
 	prog_end();
+	synced_at = TimGetTicks();
 	list_fix();
 	if (err != PM_OK) {
 		return;
@@ -713,7 +759,124 @@ reload(void)
 	applog("Showing list");
 }
 
+/* A timed check (Check for mail) */
+
+/* Ticks between checks: minutes, or seconds under the debug record's override. */
+static UInt32
+check_ticks(void)
+{
+	return (UInt32)prefs.check_min * (pm_palm_debug_check_secs != 0
+		? pm_palm_debug_check_secs : 60) * SysTicksPerSecond();
+}
+
+/*
+ * Only on the list or the view with nothing over them: no menu, dialog,
+ * compose, settings, lock form or progress dialog.
+ */
+static Boolean
+check_now_ok(void)
+{
+	FormPtr f;
+
+	if (!active || !ready || !cache_ok || loading || prog_busy() || compose_active()
+		|| lock_due() || (screen != SCR_LIST && screen != SCR_VIEW))
+	{
+		return false;
+	}
+	f = FrmGetActiveForm();
+	return f != NULL && FrmGetFormId(f) == MainForm
+		&& WinGetActiveWindow() == FrmGetWindowHandle(f);
+}
+
+Int32
+mail_check_wait(void)
+{
+	UInt32 t, wait;
+
+	if (prefs.check_min == 0 || !check_now_ok()) {
+		return evtWaitForever;
+	}
+	wait = check_ticks();
+	t = TimGetTicks() - synced_at;
+	return t >= wait ? 1 : (Int32)(wait - t);
+}
+
+/*
+ * When it's due, the same sync as Get Mail, quietly: the progress dialog
+ * only past half a second, a failure as a note on the title row. New
+ * messages come in at the top with the rows moved down as one piece and
+ * the selection kept on the same message.
+ */
+void
+mail_check_tick(void)
+{
+	int err, n, otop;
+	Boolean whole;
+	char s[40];
+
+	if (mail_check_wait() != 1) {
+		return;
+	}
+	applog("Timed check");
+	timed = true;
+	busy("Getting mail");
+	err = shown(px_sync());
+	prog_end();
+	timed = false;
+	synced_at = TimGetTicks();
+	otop = ltop;
+	whole = nhdr == 0;
+	list_fix();
+	if (err != PM_OK) {
+		return;
+	}
+	n = V.newn;
+	StrPrintF(s, "Timed check: %ld new", (long)n);
+	applog(s);
+	status[0] = 0;
+	status_err = false;
+	if (V.alert[0] != 0) {
+		StrPrintF(status, "Alert: %s", V.alert);
+	} else if (n > 0) {
+		StrPrintF(status, "%ld new", (long)n);
+	}
+	if (n > 0 && n < PM_ENG_PAGE) {
+		sel += n;
+		cur += n;
+		if (ltop > 0) {
+			ltop += n;
+		}
+		list_select(sel);
+	} else if (n > 0) {
+		sel = ltop = cur = 0;
+		whole = true;
+	}
+	if (screen != SCR_LIST) {
+		head_refresh();
+	} else if (whole || drawn_for != SCR_LIST || chrome_due(SCR_LIST)) {
+		draw_list();
+	} else {
+		list_head();
+		arrows(ltop > 0, ltop + LIST_ROWS < nhdr);
+		if (n > 0) {
+			/* In the new numbering the old top row is otop + n. */
+			rows_update(otop + n, ltop, sel, sel, 0);
+		}
+	}
+}
+
 /* Message view */
+
+/* The row height for the Message font. */
+static void
+view_measure(void)
+{
+	FontID old;
+
+	old = FntSetFont(prefs_font());
+	view_h = lay_line_h();
+	FntSetFont(old);
+}
 
 static void
 wrap(void)
@@ -721,7 +884,7 @@ wrap(void)
 	UInt32 pos;
 	UInt16 n;
 
-	FntSetFont(stdFont);
+	FntSetFont(prefs_font());
 	nlines = 0;
 	pos = 0;
 	while (pos < textlen && nlines < LINES_MAX) {
@@ -807,12 +970,12 @@ view_row(UInt16 i, Coord y)
 	char s[PM_IMAP_SUBJ + 20], a[16], b[16], d[PM_IMAP_DATE];
 	UInt32 start, end;
 
-	erase(0, y, SCR_W, ROW_H);
+	erase(0, y, SCR_W, VIEW_H);
 	if (i < hdr_rows()) {
 		pm_imap_hdr *h = &V.cur;
 		const char *v;
 
-		FntSetFont(stdFont);
+		FntSetFont(prefs_font());
 		if (tocc_rows() == 2 && (i == 1 || i == 2)) {
 			draw_list_field(i == 1 ? "To" : "Cc", i == 1 ? V.to : V.cc, TEXT_X, y, TEXT_W);
 			return;
@@ -834,23 +997,23 @@ view_row(UInt16 i, Coord y)
 		}
 		if (i == 0) {
 			StrPrintF(s, "From: %s", h->from);
-			FntSetFont(boldFont);
+			FntSetFont(prefs_bold());
 			lay_trunc(s, (Int16)StrLen(s), TEXT_X, y, TEXT_W - W_DATE - 10 * LAY_S);
-			FntSetFont(stdFont);
+			FntSetFont(prefs_font());
 			draw_right(date_fit(h->date, d), SCR_W - W_DATE - 3 * LAY_S, y, W_DATE);
 		} else if (i == 2) {
 			v = h->subject[0] != 0 ? h->subject : "(no subject)";
 			StrPrintF(s, "Subject: %s", v);
-			FntSetFont(stdFont);
+			FntSetFont(prefs_font());
 			lay_trunc(s, (Int16)StrLen(s), TEXT_X, y, TEXT_W);
 		} else {
-			FntSetFont(boldFont);
+			FntSetFont(prefs_bold());
 			lay_trunc(V.att, (Int16)StrLen(V.att), TEXT_X, y, TEXT_W);
 		}
 		return;
 	}
 	i = (UInt16)(i - hdr_rows());
-	FntSetFont(stdFont);
+	FntSetFont(prefs_font());
 	if (i < nlines) {
 		start = lines[i];
 		end = i + 1 < nlines ? lines[i + 1] : textlen;
@@ -860,7 +1023,7 @@ view_row(UInt16 i, Coord y)
 		lay_trunc(text + start, (Int16)(end - start), TEXT_X, y, TEXT_W);
 		return;
 	}
-	FntSetFont(boldFont);
+	FntSetFont(prefs_bold());
 	if (loading) {
 		StrCopy(s, "Loading...");
 	} else if (!V.has_text) {
@@ -882,11 +1045,11 @@ draw_view(void)
 	UInt16 i, n;
 
 	view_head();
-	erase(0, ROW_TOP, SCR_W, ROWS * ROW_H);
+	erase(0, ROW_TOP, SCR_W, VIEW_ROWS * VIEW_H);
 	n = view_rows();
-	arrows(vtop > 0, vtop + ROWS < n);
-	for (i = 0; i < ROWS && vtop + i < n; i ++) {
-		view_row((UInt16)(vtop + i), (Coord)(ROW_TOP + i * ROW_H));
+	arrows(vtop > 0, vtop + VIEW_ROWS < n);
+	for (i = 0; i < VIEW_ROWS && vtop + i < n; i ++) {
+		view_row((UInt16)(vtop + i), (Coord)(ROW_TOP + i * VIEW_H));
 	}
 }
 
@@ -895,7 +1058,7 @@ view_scroll(int by)
 {
 	int top, max, otop;
 
-	max = (int)view_rows() - ROWS;
+	max = (int)view_rows() - VIEW_ROWS;
 	if (max < 0) {
 		max = 0;
 	}
@@ -917,7 +1080,7 @@ view_scroll(int by)
 	if (top != vtop) {
 		otop = vtop;
 		vtop = (UInt16)top;
-		arrows(vtop > 0, vtop + ROWS < view_rows());
+		arrows(vtop > 0, vtop + VIEW_ROWS < view_rows());
 		rows_update(otop, vtop, -1, -1, 0);
 	}
 }
@@ -984,7 +1147,9 @@ show_msg(void)
 	screen = SCR_VIEW;
 	say_on_screen = false;
 	wrap();
-	mark_seen();
+	if (!prefs.no_mark) {
+		mark_seen();
+	}
 	draw_view();
 	say_showing();
 }
@@ -1083,10 +1248,10 @@ view_step(int by)
 void
 view_space(void)
 {
-	if (vtop + ROWS >= view_rows() && V.has_text && V.more) {
+	if (vtop + VIEW_ROWS >= view_rows() && V.has_text && V.more) {
 		load_rest();
 	} else {
-		view_scroll(ROWS - 1);
+		view_scroll(VIEW_ROWS - 1);
 	}
 }
 
@@ -1143,6 +1308,10 @@ remove_msg(int op, unsigned long uid)
 		head_refresh();
 		return false;
 	}
+	if (op == PM_Q_TRASH && prefs.confirm && !confirm_delete()) {
+		applog("Delete not confirmed");
+		return false;
+	}
 	err = px_change(op, uid);
 	list_fix();
 	if (err != PM_OK) {
@@ -1150,8 +1319,8 @@ remove_msg(int op, unsigned long uid)
 			(long)err);
 		say(s);
 		StrCopy(status, err == PM_ERR_NOMEM ? "Too many changes waiting, get mail first"
-			: op == PM_Q_TRASH ? "Storage full, not deleted. Make the cache smaller in Settings"
-			: "Storage full, not archived. Make the cache smaller in Settings");
+			: op == PM_Q_TRASH ? "Storage full, not deleted. Make the cache smaller in Accounts"
+			: "Storage full, not archived. Make the cache smaller in Accounts");
 		status_err = true;
 		head_refresh();
 		return false;
@@ -1262,7 +1431,7 @@ mark_read(Boolean read)
 				pm_err_text(err), (long)err);
 			say(s);
 			StrCopy(status, err == PM_ERR_NOMEM ? "Too many changes waiting, get mail first"
-				: "Storage full, not marked. Make the cache smaller in Settings");
+				: "Storage full, not marked. Make the cache smaller in Accounts");
 			status_err = true;
 			head_refresh();
 			return;
@@ -1637,6 +1806,7 @@ switch_account(int by)
 void
 mail_draw(void)
 {
+	view_measure();
 	drawn_for = -1;
 	keys_menu_reset();   /* a form opened again has a new menu bar */
 	if (nhdr > 0) {
@@ -1877,6 +2047,7 @@ mail_start(UInt16 first)
 	active = true;
 	ready = false;
 	cache_ok = false;
+	view_measure();
 	acct_n = count;
 	applog_open();
 	screen = SCR_LOG;
@@ -1909,12 +2080,15 @@ mail_start(UInt16 first)
 	if (!open_account(first)) {
 		return true;
 	}
-	if (nhdr > 0) {
-		/* Show the cached list at once, then sync. */
+	synced_at = TimGetTicks();
+	if (nhdr > 0 || prefs.no_launch) {
+		/* Show the cached list at once, then sync unless Get mail at launch is off. */
 		back_to_list();
 		applog("Showing cached list");
 	}
-	reload();
+	if (!prefs.no_launch) {
+		reload();
+	}
 	return true;
 }
 

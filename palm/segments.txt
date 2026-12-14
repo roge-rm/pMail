@@ -24,3 +24,5 @@ labels: labels
 lock: lock
 
 eng: pm_eng
+
+options: prefs

@@ -35,20 +35,22 @@ int pm_reply_cc(const pm_imap_env *e, const char *to, const char *self,
 void pm_reply_refs(const pm_imap_env *e, char *out, unsigned long max);
 
 /*
- * A reply's body: a blank line, "On <date>, <who> wrote:", then text
+ * A reply's body: the signature block (pm_sig_text, nothing for ""), a
+ * blank line, "On <date>, <who> wrote:", then text
  * with "> " in front of each line. cut says text isn't the whole
  * original. If it doesn't all fit in max (with the NUL), it's cut at a
  * line. Either way "(cut off)" ends it. Returns the length.
  */
-unsigned long pm_reply_quote(char *out, unsigned long max, const char *date,
+unsigned long pm_reply_quote(char *out, unsigned long max, const char *sig, const char *date,
 	const char *who, const char *text, unsigned long len, int cut);
 
 /*
- * A forward's body: a blank line, the "Forwarded message" block (From,
+ * A forward's body: the signature block as for a reply, a blank line,
+ * the "Forwarded message" block (From,
  * Date, Subject, To), the attachments' names as not included, a blank
  * line and text as it is. Cut as pm_reply_quote. Returns the length.
  */
-unsigned long pm_reply_forward(char *out, unsigned long max,
+unsigned long pm_reply_forward(char *out, unsigned long max, const char *sig,
 	const pm_imap_msg *m, const pm_imap_hdr *h, const char *text,
 	unsigned long len, int cut);
 

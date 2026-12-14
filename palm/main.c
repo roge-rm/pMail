@@ -13,6 +13,7 @@
 #include "lock.h"
 #include "mailview.h"
 #include "mailview_int.h"
+#include "prefs.h"
 #include "px.h"
 #include "setup.h"
 
@@ -130,6 +131,7 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 	cryptocheck_run();
 #endif
 
+	prefs_load();
 	lay_init();
 
 	/* The OS 5 build runs only where its ARM blob can. */

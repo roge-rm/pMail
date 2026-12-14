@@ -46,10 +46,15 @@ Boolean mail_key(EventPtr e);
 
 /*
  * How long EvtGetEvent should wait: evtWaitForever, or the ticks left for
- * the key after G. mail_tick on a nilEvent takes the G away once it's up.
+ * the key after G or the timed check. mail_tick on a nilEvent takes the G
+ * away once it's up and runs a timed check that's due.
  */
 Int32 mail_wait(void);
 void mail_tick(void);
+
+/* Check for mail: ticks until the timed check is due (evtWaitForever when off or not now), and the check. */
+Int32 mail_check_wait(void);
+void mail_check_tick(void);
 
 /* A pen tap; true if it was used. */
 Boolean mail_pen(Coord x, Coord y);

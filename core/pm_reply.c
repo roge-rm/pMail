@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "pm_reply.h"
+#include "pm_sig.h"
 #include "pm_smtp.h"
 
 #define CUT_NOTE  "\n(cut off)\n"
@@ -309,18 +310,20 @@ pm_reply_refs(const pm_imap_env *e, char *out, unsigned long max)
 }
 
 unsigned long
-pm_reply_quote(char *out, unsigned long max, const char *date,
+pm_reply_quote(char *out, unsigned long max, const char *sig, const char *date,
 	const char *who, const char *text, unsigned long len, int cut)
 {
 	wr w;
+	unsigned long n;
 
-	wr_init(&w, out, max);
+	n = pm_sig_text(out, max / 2, sig);
+	wr_init(&w, out + n, max - n);
 	wr_str(&w, "\n\nOn ");
 	wr_str(&w, date[0] != 0 ? date : "an earlier day");
 	wr_str(&w, ", ");
 	wr_str(&w, who[0] != 0 ? who : "someone");
 	wr_str(&w, " wrote:\n");
-	return wr_text(&w, "> ", text, len, cut);
+	return n + wr_text(&w, "> ", text, len, cut);
 }
 
 static void
@@ -334,15 +337,17 @@ wr_field(wr *w, const char *name, const char *v)
 }
 
 unsigned long
-pm_reply_forward(char *out, unsigned long max, const pm_imap_msg *m,
+pm_reply_forward(char *out, unsigned long max, const char *sig, const pm_imap_msg *m,
 	const pm_imap_hdr *h, const char *text, unsigned long len, int cut)
 {
 	const pm_imap_env *e;
 	wr w;
+	unsigned long k;
 	int i, n;
 
 	e = &m->env;
-	wr_init(&w, out, max);
+	k = pm_sig_text(out, max / 2, sig);
+	wr_init(&w, out + k, max - k);
 	wr_str(&w, "\n\n---------- Forwarded message ----------\n");
 	wr_field(&w, "From: ", e->have && e->from[0] != 0 ? e->from : h->from);
 	wr_field(&w, "Date: ", e->have && e->date[0] != 0 ? e->date : h->date);
@@ -370,5 +375,5 @@ pm_reply_forward(char *out, unsigned long max, const pm_imap_msg *m,
 		wr_str(&w, "\n");
 	}
 	wr_str(&w, "\n");
-	return wr_text(&w, "", text, len, cut);
+	return k + wr_text(&w, "", text, len, cut);
 }

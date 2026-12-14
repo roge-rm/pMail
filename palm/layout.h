@@ -49,11 +49,14 @@ extern lay_t lay;
 #define LAY_TITLE_W 64       /* the longest title tab text, standard pixels */
 #define LAY_HEAD_SPLIT 0     /* no room for the address on the title row */
 
-/* At launch: the screen's density, fonts, the input area and the List rows setting. */
+/* At launch, after prefs_load: the screen's density, fonts, the input area and the List rows setting. */
 void lay_init(void);
 
-/* List rows: two lines (true) or one, kept in the app's preferences. */
+/* List rows: two lines (true) or one (the setting is kept by prefs.c). */
 void lay_two_set(Boolean two);
+
+/* The line height of the font set, in row units. */
+Coord lay_line_h(void);
 
 /*
  * A form opening: lets the input area be lowered, then sizes the form to
@@ -101,6 +104,8 @@ UInt16 lay_wrap(const Char *s, UInt16 w);
 
 #define lay_init()
 #define lay_two_set(t)
+#define lay_sep(x1, x2, y)
+#define lay_line_h() FntLineHeight()
 #define lay_fill(f) lay_fill_plain(f)
 #define lay_changed(e) false
 #define lay_dialog(f)

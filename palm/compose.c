@@ -15,6 +15,7 @@
 #include "plat_palm.h"
 #include "pm_err.h"
 #include "pm_plat.h"
+#include "pm_sig.h"
 #include "pm_smtp.h"
 #include "px.h"
 
@@ -377,7 +378,9 @@ focus_to(FormPtr f, int k)
 	}
 	FrmSetFocus(f, FrmGetObjectIndex(f, field_id[k]));
 	fp = fld(f, k);
-	FldSetInsertionPoint(fp, FldGetTextLength(fp));
+	/* A new body untouched (the signature, a quote) is written from the top. */
+	FldSetInsertionPoint(fp, k == F_BODY && draft_idx < 0 && !FldDirty(fp) ? 0
+		: FldGetTextLength(fp));
 }
 
 static Boolean
@@ -1038,6 +1041,9 @@ start(void)
 void
 compose_new(void)
 {
+	char sig[PM_SIG_MAX + 8];
+	UInt32 n;
+
 	if (is_open) {
 		return;
 	}
@@ -1046,6 +1052,9 @@ compose_new(void)
 	irt[0] = refs[0] = 0;
 	what = "New message";
 	body_first = false;
+	/* The signature under where the text goes; no memory for it just leaves it out. */
+	n = pm_sig_text(sig, sizeof sig, mail_acct()->sig);
+	held[F_BODY] = text_handle(sig, n);
 	start();
 }
 

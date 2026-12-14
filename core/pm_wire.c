@@ -88,6 +88,8 @@ pm_wire_acct(pm_wire *w, pm_eng_acct *a)
 	bytes(w, a->helper_host, sizeof a->helper_host);
 	bytes(w, a->pair_id, sizeof a->pair_id);
 	bytes(w, a->pair_key, sizeof a->pair_key);
+	bytes(w, a->name, sizeof a->name);
+	bytes(w, a->sig, sizeof a->sig);
 	bytes(w, a->cache, sizeof a->cache);
 	bytes(w, a->queue, sizeof a->queue);
 	bytes(w, a->labels, sizeof a->labels);

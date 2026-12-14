@@ -249,8 +249,9 @@ g_key(EventPtr e)
 	return true;
 }
 
-Int32
-mail_wait(void)
+/* Ticks left for the key after G, evtWaitForever with none waiting. */
+static Int32
+g_wait(void)
 {
 	UInt32 t, wait;
 
@@ -262,12 +263,64 @@ mail_wait(void)
 	return t >= wait ? 1 : (Int32)(wait - t);
 }
 
+Int32
+mail_wait(void)
+{
+	Int32 g, c;
+
+	g = g_wait();
+	c = mail_check_wait();
+	if (g == evtWaitForever) {
+		return c;
+	}
+	return c == evtWaitForever || g < c ? g : c;
+}
+
 void
 mail_tick(void)
 {
-	if (g_at != 0 && (UInt32)mail_wait() <= 1) {
+	if (g_at != 0 && (UInt32)g_wait() <= 1) {
 		g_done();
 	}
+	mail_check_tick();
+}
+
+/* Enter deletes, Escape doesn't, on the Dana's form. */
+static Boolean
+delmsg_event(EventPtr e)
+{
+	char ch;
+	int k;
+
+	if (e->eType != keyDownEvent) {
+		return false;
+	}
+	k = setup_key(e, &ch);
+	if (k == S_ENTER || k == S_ESC) {
+		CtlHitControl((ControlType *)FrmGetObjectPtr(FrmGetActiveForm(),
+			FrmGetObjectIndex(FrmGetActiveForm(), k == S_ENTER ? BtnDelMsgYes : BtnDelMsgNo)));
+		return true;
+	}
+	return !(e->data.keyDown.modifiers & commandKeyMask);
+}
+
+Boolean
+confirm_delete(void)
+{
+	FormPtr back, d;
+	UInt16 b;
+
+	if (LAY_OS5) {
+		return FrmAlert(DelMsgAlert) == 0;
+	}
+	back = FrmGetActiveForm();
+	d = FrmInitForm(DelMsgForm);
+	FrmSetEventHandler(d, delmsg_event);
+	b = FrmDoDialog(d);
+	FrmEraseForm(d);
+	FrmDeleteForm(d);
+	FrmSetActiveForm(back);
+	return b == BtnDelMsgYes;
 }
 
 Boolean
@@ -383,9 +436,9 @@ mail_key(EventPtr e)
 		} else if (k == K_DOWN) {
 			view_scroll(1);
 		} else if (k == K_PGUP) {
-			view_scroll(-(ROWS - 1));
+			view_scroll(-(VIEW_ROWS - 1));
 		} else if (k == K_PGDN) {
-			view_scroll(ROWS - 1);
+			view_scroll(VIEW_ROWS - 1);
 		} else if (k == K_SPACE) {
 			view_space();
 		} else if (k == K_OLDER) {
@@ -558,6 +611,10 @@ mail_cmd(UInt16 id)
 	}
 	if (id == MnSettings) {
 		setup_settings();
+		return true;
+	}
+	if (id == MnPrefs) {
+		setup_prefs();
 		return true;
 	}
 	if (id == MnAbout) {

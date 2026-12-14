@@ -18,6 +18,7 @@
 #include "pm_mime.h"
 #include "pm_queue.h"
 #include "pm_reply.h"
+#include "pm_sig.h"
 #include "pm_sess.h"
 #include "pm_smtp.h"
 
@@ -1880,21 +1881,21 @@ test_reply(void)
 
 	/* Quoting: blank line first, blank lines as ">", trailing ones dropped. */
 	strcpy(text, "Hi,\n\nSee you.\n\n");
-	n = pm_reply_quote(out, sizeof out, "9 Dec 2026", "Alex", text, strlen(text), 0);
+	n = pm_reply_quote(out, sizeof out, "", "9 Dec 2026", "Alex", text, strlen(text), 0);
 	CHECK_STR(out, "\n\nOn 9 Dec 2026, Alex wrote:\n> Hi,\n>\n> See you.\n");
 	CHECK(n == strlen(out));
-	n = pm_reply_quote(out, sizeof out, "9 Dec 2026", "Alex", "Hi", 2, 1);
+	n = pm_reply_quote(out, sizeof out, "", "9 Dec 2026", "Alex", "Hi", 2, 1);
 	CHECK_STR(out, "\n\nOn 9 Dec 2026, Alex wrote:\n> Hi\n\n(cut off)\n");
 	/* Past the field's limit: cut at a line and said so. */
 	for (i = 0; i + 10 < sizeof text; i += 10) {
 		memcpy(text + i, "123456789\n", 10);
 	}
-	n = pm_reply_quote(out, sizeof out, "d", "w", text, i, 0);
+	n = pm_reply_quote(out, sizeof out, "", "d", "w", text, i, 0);
 	CHECK(n == strlen(out) && n <= PM_REPLY_BODY_MAX && n > PM_REPLY_BODY_MAX - 20);
 	CHECK(strcmp(out + n - 23, "> 123456789\n\n(cut off)\n") == 0);
 	/* One line longer than all of it is cut inside the line. */
 	memset(text, 'y', sizeof text);
-	n = pm_reply_quote(out, 100, "d", "w", text, sizeof text, 0);
+	n = pm_reply_quote(out, 100, "", "d", "w", text, sizeof text, 0);
 	CHECK(n == 98 && strcmp(out + n - 11, "\n(cut off)\n") == 0 && out[n - 12] == 'y');
 
 	/* Forward: the block, attachments not included, the text as it is. */
@@ -1903,7 +1904,7 @@ test_reply(void)
 	strcpy(h.from, "Alex");
 	strcpy(h.date, "9 Dec 2026");
 	strcpy(h.subject, "Short subj");
-	n = pm_reply_forward(out, sizeof out, &m, &h, "Body\n> old\n", 11, 0);
+	n = pm_reply_forward(out, sizeof out, "", &m, &h, "Body\n> old\n", 11, 0);
 	CHECK_STR(out, "\n\n---------- Forwarded message ----------\nFrom: Alex\n"
 		"Date: 9 Dec 2026\nSubject: Short subj\nNot included: Report.pdf\n\nBody\n> old\n");
 	m.env.have = 1;
@@ -1913,10 +1914,40 @@ test_reply(void)
 	strcpy(m.env.to, "me@x.com");
 	strcpy(m.env.cc, "c@x.com");
 	m.nparts = 0;
-	n = pm_reply_forward(out, sizeof out, &m, &h, "Body", 4, 1);
+	n = pm_reply_forward(out, sizeof out, "", &m, &h, "Body", 4, 1);
 	CHECK_STR(out, "\n\n---------- Forwarded message ----------\nFrom: Alex <a@x.com>\n"
 		"Date: Wed, 9 Dec 2026 10:15:00 -0500\nSubject: Long subject\nTo: me@x.com\n"
 		"Cc: c@x.com\n\nBody\n\n(cut off)\n");
+
+	/* The signature: under a "-- " line, above the quote or the forwarded block. */
+	n = pm_reply_quote(out, sizeof out, "Sam\nsam.example\n\n", "9 Dec 2026", "Alex",
+		"Hi", 2, 0);
+	CHECK_STR(out, "\n\n-- \nSam\nsam.example\n\nOn 9 Dec 2026, Alex wrote:\n> Hi\n");
+	CHECK(n == strlen(out));
+	n = pm_reply_forward(out, sizeof out, "Sam", &m, &h, "Body", 4, 0);
+	CHECK(strncmp(out, "\n\n-- \nSam\n\n---------- Forwarded message", 39) == 0);
+	CHECK(n == strlen(out));
+	/* Blanks only is no signature. */
+	n = pm_reply_quote(out, sizeof out, " \n", "d", "w", "Hi", 2, 0);
+	CHECK_STR(out, "\n\nOn d, w wrote:\n> Hi\n");
+	/* Cut to the field's limit with the signature in front. */
+	for (i = 0; i + 10 < sizeof text; i += 10) {
+		memcpy(text + i, "123456789\n", 10);
+	}
+	n = pm_reply_quote(out, sizeof out, "Sam", "d", "w", text, i, 0);
+	CHECK(n == strlen(out) && n <= PM_REPLY_BODY_MAX && strncmp(out, "\n\n-- \nSam\n\nOn d", 15) == 0);
+	CHECK(strcmp(out + n - 23, "> 123456789\n\n(cut off)\n") == 0);
+
+	/* A new message's body: only the signature block. */
+	n = pm_sig_text(out, sizeof out, "Sam\n");
+	CHECK_STR(out, "\n\n-- \nSam");
+	CHECK(n == 9);
+	CHECK(pm_sig_text(out, sizeof out, "") == 0 && out[0] == 0);
+	CHECK(pm_sig_text(out, 9, "Sam") == 0 && out[0] == 0);
+	CHECK(pm_sig_text(out, 10, "Sam") == 9);
+	memset(text, 'x', PM_SIG_MAX);
+	text[PM_SIG_MAX] = 0;
+	CHECK(pm_sig_text(out, sizeof out, text) == 6 + PM_SIG_MAX);
 }
 
 /* Modified UTF-7 names to Latin-1. */

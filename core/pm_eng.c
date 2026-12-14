@@ -1251,9 +1251,9 @@ pm_eng_reply(int kind, pm_eng_reply_out *o, char *body, unsigned long max)
 	}
 	cut = ms->msg.text >= 0 && ms->body.more;
 	if (kind == PM_ENG_RE_FWD) {
-		return pm_reply_forward(body, max, &ms->msg, h, text, textlen, cut);
+		return pm_reply_forward(body, max, ms->acct.sig, &ms->msg, h, text, textlen, cut);
 	}
-	return pm_reply_quote(body, max, h->date, h->from, text, textlen, cut);
+	return pm_reply_quote(body, max, ms->acct.sig, h->date, h->from, text, textlen, cut);
 }
 
 int
@@ -1354,6 +1354,7 @@ pm_eng_send(const char *to, const char *cc, const char *subj, const char *body,
 		if (err == PM_OK) {
 			memset(&m, 0, sizeof m);
 			m.from = ms->acct.address;
+			m.from_name = ms->acct.name[0] != 0 ? ms->acct.name : NULL;
 			m.to = to;
 			m.cc = cc != NULL && cc[0] != 0 ? cc : NULL;
 			m.subject = subj;
