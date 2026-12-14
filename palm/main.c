@@ -9,6 +9,7 @@
 #include "applog.h"
 #include "compose.h"
 #include "cryptocheck.h"
+#include "layout.h"
 #include "lock.h"
 #include "mailview.h"
 #include "mailview_int.h"
@@ -17,16 +18,11 @@
 
 static Boolean started;
 
-/* Grows the form to the whole display, 560 x 160 on a Dana with the wTap resource. */
+/* Grows the form to the whole display (layout.h): 560 x 160 on a Dana, the room above the input area on OS 5. */
 static void
 FormFillScreen(FormPtr frm)
 {
-	RectangleType r;
-
-	r.topLeft.x = 0;
-	r.topLeft.y = 0;
-	WinGetDisplayExtent(&r.extent.x, &r.extent.y);
-	WinSetWindowBounds(FrmGetWindowHandle(frm), &r);
+	lay_fill(frm);
 }
 
 /* mailview.c draws the form itself, with the title and buttons for its screen. */
@@ -134,6 +130,8 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 	cryptocheck_run();
 #endif
 
+	lay_init();
+
 	/* The OS 5 build runs only where its ARM blob can. */
 	if (!px_init()) {
 		px_quit();
@@ -170,6 +168,9 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 			continue;
 		}
 		if (SysHandleEvent(&e))
+			continue;
+		/* The input area went up or down: the form is laid out again and redrawn. */
+		if (lay_changed(&e))
 			continue;
 		/* The menu as it applies now (menuOpenEvent only comes for a new menu bar). */
 		if (e.eType == keyDownEvent && e.data.keyDown.chr == vchrMenu

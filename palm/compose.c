@@ -6,6 +6,7 @@
  */
 #include <PalmOS.h>
 #include "pMailRsc.h"
+#include "layout.h"
 #include "compose.h"
 #include "mailview.h"
 #include "progress.h"
@@ -20,7 +21,7 @@
 #define BODY_MAX     32000UL
 
 /* Screen: a header row and its rule, a row each for To, Cc and Subject, the body. */
-#define SCR_W     560
+#define SCR_W     LAY_W
 #define HEAD_H    12
 #define ROW_H     11
 #define LABEL_X   2
@@ -459,8 +460,16 @@ draw_head(void)
 
 	erase(0, 0, SCR_W, HEAD_H + 1);
 	FntSetFont(boldFont);
-	if (note_err) {
+	if (note_err || (!LAY_WIDE && note[0] != 0)) {
+		/* On a narrow screen a note takes the row. */
+		if (!note_err) {
+			FntSetFont(stdFont);
+		}
 		WinDrawTruncChars(note, (Int16)StrLen(note), 2, 0, SCR_W - 4);
+	} else if (!LAY_WIDE) {
+		StrPrintF(l, "%s, from %s", draft_idx >= 0 ? "Draft" : what,
+			mail_acct()->address);
+		WinDrawTruncChars(l, (Int16)StrLen(l), 2, 0, SCR_W - 4);
 	} else {
 		StrPrintF(l, "%s, from %s", draft_idx >= 0 ? "Draft" : what,
 			mail_acct()->address);
@@ -519,15 +528,15 @@ draw_panel(FormPtr f, const char *s)
 
 	(void)f;
 	FntSetFont(stdFont);
-	r.topLeft.x = 20;
+	r.topLeft.x = LAY_WIDE ? 20 : 2;
 	r.topLeft.y = 64;
-	r.extent.x = 520;
+	r.extent.x = (Coord)(SCR_W - 2 * r.topLeft.x);
 	r.extent.y = 6 * ROW_H + 8;
 	WinEraseRectangle(&r, 0);
 	WinDrawRectangleFrame(simpleFrame, &r);
 	y = (Coord)(r.topLeft.y + 4);
 	for (lines = 0; lines < 5 && *s != 0; lines ++) {
-		n = FntWordWrap(s, 504);
+		n = FntWordWrap(s, (UInt16)(r.extent.x - 16));
 		if (n == 0) {
 			break;
 		}
@@ -689,6 +698,8 @@ do_send(FormPtr f)
 
 /* Keys */
 
+static void ask_key(FormPtr f, WChar c, UInt16 code);
+
 static void
 cancel(FormPtr f)
 {
@@ -700,6 +711,20 @@ cancel(FormPtr f)
 		leave("Draft kept", false);
 	} else if (!any_dirty(f)) {
 		leave("", false);   /* a reply or forward with nothing typed */
+	} else if (!LAY_WIDE) {
+		/* On OS 5 a Palm alert asks, for the pen. */
+		mode = M_ASK;
+		switch (FrmAlert(DraftAlert)) {
+		case 0:
+			ask_key(f, 'y', 0);
+			break;
+		case 1:
+			ask_key(f, 'n', 0);
+			break;
+		default:
+			ask_key(f, chrEscape, 0);
+			break;
+		}
 	} else {
 		mode = M_ASK;
 		set_note("Keep as a draft? Y keeps it, N throws it away, Esc goes on writing", true);
@@ -743,6 +768,46 @@ to_field(FormPtr f, WChar chr, EventPtr e)
 	e->data.keyDown.chr = chr;
 	e->data.keyDown.modifiers &= (UInt16)~(commandKeyMask | controlKeyMask | optionKeyMask);
 	FldHandleEvent(fp, e);
+}
+
+/* Ctrl-S or Save draft: the draft is kept and compose goes on. */
+static void
+save_now(FormPtr f)
+{
+	if (save_fields(f) != errNone) {
+		set_note("Storage full, the draft can't be saved. Send it or make room", true);
+	} else {
+		applog("Compose: draft saved");
+		set_note("Draft saved", false);
+	}
+}
+
+/* Send, Cancel and Save draft along the bottom (the OS 5 form has them). */
+static Boolean
+form_button(FormPtr f, UInt16 id)
+{
+	if (busy) {
+		return true;
+	}
+	if (mode == M_ERR) {
+		mode = M_EDIT;
+		note_err = false;
+		note[0] = 0;
+		draw_form(f);
+	}
+	switch (id) {
+	case BtnSend:
+		do_send(f);
+		return true;
+	case BtnCmpCancel:
+		cancel(f);
+		return true;
+	case BtnCmpSave:
+		save_now(f);
+		return true;
+	default:
+		return false;
+	}
 }
 
 static Boolean
@@ -790,12 +855,7 @@ form_key(FormPtr f, EventPtr e)
 		return true;
 	}
 	if ((mods & (commandKeyMask | controlKeyMask)) && (c == 's' || c == 'S' || c == 0x13)) {
-		if (save_fields(f) != errNone) {
-			set_note("Storage full, the draft can't be saved. Send it or make room", true);
-		} else {
-			applog("Compose: draft saved");
-			set_note("Draft saved", false);
-		}
+		save_now(f);
 		return true;
 	}
 	if (is_escape(c, code)) {
@@ -885,14 +945,10 @@ form_key(FormPtr f, EventPtr e)
 static void
 open_form(FormPtr f)
 {
-	RectangleType r;
 	FieldPtr fp;
 	int k;
 
-	r.topLeft.x = 0;
-	r.topLeft.y = 0;
-	WinGetDisplayExtent(&r.extent.x, &r.extent.y);
-	WinSetWindowBounds(FrmGetWindowHandle(f), &r);
+	lay_fill(f);
 	for (k = 0; k < F_COUNT; k ++) {
 		fp = fld(f, k);
 		FldSetTextHandle(fp, held[k]);
@@ -955,6 +1011,8 @@ compose_form_event(EventPtr e)
 		return false;
 	case keyDownEvent:
 		return form_key(f, e);
+	case ctlSelectEvent:
+		return form_button(f, e->data.ctlSelect.controlID);
 	default:
 		return false;
 	}

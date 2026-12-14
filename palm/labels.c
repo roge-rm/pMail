@@ -8,11 +8,12 @@
 #include "applog.h"
 #include "mailview.h"
 #include "mailview_int.h"
+#include "layout.h"
 #include "pm_imap.h"
 
 #define COL_MARK  3
 #define COL_NAME  12
-#define W_QUEUE   120
+#define W_QUEUE   (LAY_WIDE ? 120 : 44)   /* "12 to send" */
 
 static UInt8 arrows_now;        /* scroll arrows shown: 1 up, 2 down, 0x80 set */
 

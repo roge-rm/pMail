@@ -1,6 +1,7 @@
 /* The app lock, see lock.h. */
 #include <PalmOS.h>
 #include "pMailRsc.h"
+#include "layout.h"
 #include "plat_palm.h"
 #include "lock.h"
 #include "account.h"
@@ -36,7 +37,7 @@
 
 #define ROW_TOP   20
 #define ROW_H     14
-#define LABEL_R   124    /* labels end here, the fields start at 130 */
+#define LABEL_GAP 6      /* between a label and its field */
 
 #define AS_VIRTUAL_KEY    0x2000
 #define ICODE_DOWN_ARROW  0x0D
@@ -732,12 +733,17 @@ finish(void)
 static void
 fill_screen(FormPtr f)
 {
+	lay_fill(f);
+}
+
+/* Where the fields start; the labels end LABEL_GAP before it. */
+static Coord
+field_x(FormPtr f)
+{
 	RectangleType r;
 
-	r.topLeft.x = 0;
-	r.topLeft.y = 0;
-	WinGetDisplayExtent(&r.extent.x, &r.extent.y);
-	WinSetWindowBounds(FrmGetWindowHandle(f), &r);
+	FrmGetObjectBounds(f, FrmGetObjectIndex(f, FldPass1), &r);
+	return r.topLeft.x;
 }
 
 static FieldPtr
@@ -773,12 +779,12 @@ draw_note(void)
 	RectangleType r;
 	const char *s;
 	FontID font;
-	Coord y;
+	Coord x, y;
 
 	y = (Coord)(ROW_TOP + ui->nfld * ROW_H + 2);
 	r.topLeft.x = 0;
 	r.topLeft.y = y;
-	r.extent.x = 560;
+	r.extent.x = LAY_W;
 	r.extent.y = 12;
 	WinEraseRectangle(&r, 0);
 	s = ui->msg;
@@ -787,7 +793,8 @@ draw_note(void)
 		s = "Use 4 or more words";
 	}
 	if (s != NULL) {
-		WinDrawChars(s, (Int16)StrLen(s), 130, y);
+		x = LAY_WIDE ? field_x(FrmGetActiveForm()) : 4;
+		WinDrawTruncChars(s, (Int16)StrLen(s), x, y, (Coord)(LAY_W - 2 - x));
 	}
 	FntSetFont(font);
 }
@@ -811,7 +818,8 @@ draw(FormPtr f)
 	font = FntSetFont(boldFont);
 	for (i = 0; i < ui->nfld; i ++) {
 		s = label(i);
-		WinDrawChars(s, (Int16)StrLen(s), (Coord)(LABEL_R - FntCharsWidth(s, (Int16)StrLen(s))),
+		WinDrawChars(s, (Int16)StrLen(s),
+			(Coord)(field_x(f) - LABEL_GAP - FntCharsWidth(s, (Int16)StrLen(s))),
 			(Coord)(ROW_TOP + i * ROW_H));
 	}
 	FntSetFont(font);
@@ -891,6 +899,7 @@ confirm(const char *title, const char *text)
 	FldSetTextPtr(fp, (char *)text);
 	FldRecalculateField(fp, false);
 	FrmSetEventHandler(d, conf_event);
+	lay_dialog(d);
 	b = FrmDoDialog(d);
 	FldSetTextPtr(fp, NULL);
 	FrmEraseForm(d);
@@ -1400,6 +1409,9 @@ run(UInt16 id, UInt8 mode, UInt8 nfld)
 			continue;
 		}
 		if (SysHandleEvent(&e)) {
+			continue;
+		}
+		if (lay_changed(&e)) {
 			continue;
 		}
 		if (e.eType == keyDownEvent) {

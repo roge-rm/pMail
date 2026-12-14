@@ -37,6 +37,7 @@ PRC  = pMail-os5.prc
 DEF  = pMail-os5
 SEGMAP = palm/segments-os5.txt
 CFLAGS += -DPM_ARM
+RCFLAGS = -D PM_OS5
 ARM_STAMP = $(B)/arm.stamp
 PALM_C = $(filter-out palm/px68k.c palm/cryptocheck.c,$(wildcard palm/*.c)) \
          $(addprefix core/,pm_err.c pm_b32.c pm_prog.c pm_wire.c pm_fname.c)
@@ -46,7 +47,7 @@ B   ?= build
 PRC  = pMail.prc
 DEF  = pMail
 SEGMAP = palm/segments.txt
-PALM_C = $(filter-out palm/pxarm.c palm/armlet.c,$(wildcard palm/*.c)) \
+PALM_C = $(filter-out palm/pxarm.c palm/armlet.c palm/layout.c,$(wildcard palm/*.c)) \
          $(filter-out core/pm_tls.c core/trust_anchors.c core/pm_wire.c,$(wildcard core/*.c))
 # Hand-written 68k code (PM_ASM_68K), made by tools/gen_crypto68k.py.
 PALM_A = $(wildcard palm/*.s)
@@ -93,8 +94,8 @@ $(B)/pMail: $(PALM_O) $(PB)/$(DEF)-sections.o $(PB)/$(DEF)-sections.ld
 	$(CC) -nodefaultlibs -o $@ $(PALM_O) $(PB)/$(DEF)-sections.o $(PB)/$(DEF)-sections.ld -lgcc -lcrt -lgcc
 	@python3 tools/palmsizes.py $@
 
-$(B)/bin.stamp: palm/pMail.rcp palm/pMailRsc.h $(B)/art/.done
-	pilrc -q -I palm palm/pMail.rcp $(B)
+$(B)/bin.stamp: $(wildcard palm/*.rcp) palm/pMailRsc.h $(B)/art/.done
+	pilrc -q $(RCFLAGS) -I palm palm/pMail.rcp $(B)
 	touch $@
 
 $(B)/$(PRC): $(B)/pMail $(B)/bin.stamp palm/$(DEF).def $(ARM_STAMP)

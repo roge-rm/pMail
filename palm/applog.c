@@ -2,14 +2,16 @@
 #include <PalmOS.h>
 #include "applog.h"
 #include "progress.h"
+#include "layout.h"
 #include "pm_plat.h"
 
 #define appCreator   'RMRF'
 #define LOG_DB_NAME  "pMail Log"
 #define LOG_DB_TYPE  'log '
 
-#define COL_W      280
-#define MAX_LINES  ((160 - LOG_TOP) / LOG_LINE_H)
+#define COLS       (LAY_WIDE ? 2 : 1)
+#define COL_W      (LAY_W / COLS)
+#define MAX_LINES  ((LAY_H - LOG_TOP) / LOG_LINE_H)
 
 #define STACK_FILL  0x55
 
@@ -92,7 +94,7 @@ say(const char *s)
 	if (!say_on_screen || prog_shown()) {
 		return;
 	}
-	if (line_no >= 2 * MAX_LINES) {
+	if (line_no >= COLS * MAX_LINES) {
 		line_no = 0;
 	}
 	x = (Coord)(line_no < MAX_LINES ? 4 : COL_W + 4);
@@ -114,8 +116,8 @@ say_clear(void)
 
 	r.topLeft.x = 0;
 	r.topLeft.y = LOG_TOP;
-	r.extent.x = 560;
-	r.extent.y = 160 - LOG_TOP;
+	r.extent.x = LAY_W;
+	r.extent.y = LAY_H - LOG_TOP;
 	WinEraseRectangle(&r, 0);
 	line_no = 0;
 }

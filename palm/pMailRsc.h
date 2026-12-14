@@ -40,6 +40,11 @@
 #define FldCc 1011
 #define FldSubject 1012
 #define FldBody 1013
+/* Along the bottom of ComposeForm and the draft question, OS 5 only */
+#define BtnSend 1014
+#define BtnCmpCancel 1015
+#define BtnCmpSave 1016
+#define DraftAlert 1910
 
 /* Setup and settings forms (setup.c) */
 #define ListForm 1100

@@ -56,21 +56,24 @@
 #define TEXT_MAX     PM_ENG_TEXT_MAX   /* decoded text kept for one message */
 #define LINES_MAX    2000
 
-/* Screen: the title row (the form's tab and our notes), rows of text, the buttons. */
-#define SCR_W     560
-#define HEAD_H    13           /* the form's title line is under it */
-#define TITLE_W   200          /* longest title tab text */
-#define TEXT_X    3
+/*
+ * Screen: the title row (the form's tab and our notes), rows of text, the
+ * buttons. In row units (layout.h) but TITLE_W, which is in standard pixels.
+ */
+#define SCR_W     (LAY_W * LAY_S)
+#define HEAD_H    (13 * LAY_S)     /* the form's title line is under it */
+#define TITLE_W   LAY_TITLE_W      /* longest title tab text */
+#define TEXT_X    (3 * LAY_S)
 #define TEXT_W    (SCR_W - 2 * TEXT_X)
-#define HEAD_SPLIT 300           /* left part of the header row ends here */
+#define HEAD_SPLIT LAY_HEAD_SPLIT  /* left part of the header row ends here */
 
 /* List columns */
-#define COL_MARK  3
-#define COL_FROM  12
-#define W_FROM    150
-#define COL_SUBJ  170
-#define W_SUBJ    316
-#define W_DATE    68
+#define COL_MARK  (3 * LAY_S)
+#define COL_FROM  LAY_COL_FROM
+#define W_FROM    LAY_W_FROM
+#define COL_SUBJ  LAY_COL_SUBJ
+#define W_SUBJ    LAY_W_SUBJ
+#define W_DATE    LAY_W_DATE
 
 /* What the engine shows (core/pm_eng.h), as of the last px call. */
 #define V  pm_eng_v
@@ -110,8 +113,8 @@ Boolean head_due;               /* the title row has a status cleared but still 
 static void draw_list(void);
 static void to_main(void);
 static void draw_view(void);
-static void rows_update(int otop, int top, int osel, int at, UInt16 more);
-static UInt16 rows_scroll(int from, int to, int by);
+static void rows_update(int otop, int top, int osel, int at, rowmask more);
+static rowmask rows_scroll(int from, int to, int by);
 static void fmt_size(char *s, UInt32 n);
 static UInt32 shown_bytes(void);
 
@@ -126,7 +129,7 @@ erase(Coord x, Coord y, Coord w, Coord h)
 	r.topLeft.y = y;
 	r.extent.x = w;
 	r.extent.y = h;
-	WinEraseRectangle(&r, 0);
+	lay_erase(&r);
 }
 
 /* s drawn to end at x + w, cut to w. */
@@ -136,11 +139,11 @@ draw_right(const char *s, Coord x, Coord y, Coord w)
 	Int16 len, tw;
 
 	len = (Int16)StrLen(s);
-	tw = FntCharsWidth(s, len);
+	tw = lay_width(s, len);
 	if (tw > w) {
-		WinDrawTruncChars(s, len, x, y, w);
+		lay_trunc(s, len, x, y, w);
 	} else {
-		WinDrawChars(s, len, (Coord)(x + w - tw), y);
+		lay_chars(s, len, (Coord)(x + w - tw), y);
 	}
 }
 
@@ -149,27 +152,28 @@ static Coord
 head_x(void)
 {
 	FntSetFont(boldFont);
-	return (Coord)(FntCharsWidth(form_title, (Int16)StrLen(form_title)) + 16);
+	return (Coord)(lay_width(form_title, (Int16)StrLen(form_title)) + 16 * LAY_S);
 }
 
 /* The title row past the tab: left and right in plain, or an error in bold across it. */
 static void
 draw_head(const char *left, const char *right)
 {
-	Coord x;
+	Coord x, split;
 
 	head_due = false;
 	x = head_x();
+	split = HEAD_SPLIT > x ? HEAD_SPLIT : x;
 	erase(x, 0, SCR_W - x, HEAD_H);
 	if (status_err && screen != SCR_LOG) {
 		FntSetFont(boldFont);
-		WinDrawTruncChars(status, (Int16)StrLen(status), x, 0, SCR_W - 2 - x);
+		lay_trunc(status, (Int16)StrLen(status), x, 0, SCR_W - 2 - x);
 	} else {
 		FntSetFont(stdFont);
 		if (x < HEAD_SPLIT - 6) {
-			WinDrawTruncChars(left, (Int16)StrLen(left), x, 0, HEAD_SPLIT - 6 - x);
+			lay_trunc(left, (Int16)StrLen(left), x, 0, HEAD_SPLIT - 6 - x);
 		}
-		draw_right(right, HEAD_SPLIT, 0, SCR_W - HEAD_SPLIT - 2);
+		draw_right(right, split, 0, SCR_W - split - 2);
 	}
 }
 
@@ -177,9 +181,12 @@ draw_head(const char *left, const char *right)
 static void
 draw_status(const char *s)
 {
-	erase(HEAD_SPLIT, 0, SCR_W - HEAD_SPLIT, HEAD_H);
+	Coord split;
+
+	split = HEAD_SPLIT > head_x() ? HEAD_SPLIT : head_x();
+	erase(split, 0, SCR_W - split, HEAD_H);
 	FntSetFont(stdFont);
-	draw_right(s, HEAD_SPLIT, 0, SCR_W - HEAD_SPLIT - 2);
+	draw_right(s, split, 0, SCR_W - split - 2);
 }
 
 /* pm_palm_status lines ("Looking up ..."): logged, and on the log screen when it's up. */
@@ -536,12 +543,38 @@ head_refresh(void)
 	}
 }
 
+/* The date as it fits: on a narrow screen "9 Dec" this year, else the year. */
+static const char *
+date_fit(const char *d, char *buf)
+{
+	DateTimeType now;
+	Int16 n, sp;
+
+	if (LAY_WIDE) {
+		return d;
+	}
+	n = (Int16)StrLen(d);
+	for (sp = n; sp > 0 && d[sp - 1] != ' '; sp --) {
+	}
+	if (sp == 0 || n >= PM_IMAP_DATE) {
+		return d;
+	}
+	TimSecondsToDateTime(TimGetSeconds(), &now);
+	if (StrAToI(d + sp) == now.year) {
+		MemMove(buf, d, sp - 1);
+		buf[sp - 1] = 0;
+		return buf;
+	}
+	return d + sp;   /* the year */
+}
+
 static void
 draw_row(int i)
 {
 	RectangleType r;
 	pm_imap_hdr *h;
 	const char *subj;
+	char date[PM_IMAP_DATE];
 	Coord y;
 
 	y = (Coord)(ROW_TOP + (i - ltop) * ROW_H);
@@ -552,18 +585,18 @@ draw_row(int i)
 	}
 	FntSetFont((h->flags & PM_IMAP_SEEN) ? stdFont : boldFont);
 	if (!(h->flags & PM_IMAP_SEEN)) {
-		WinDrawChar(0x95, COL_MARK, y);   /* bullet */
+		lay_char(0x95, COL_MARK, y);   /* bullet */
 	}
-	WinDrawTruncChars(h->from, (Int16)StrLen(h->from), COL_FROM, y, W_FROM);
+	lay_trunc(h->from, (Int16)StrLen(h->from), COL_FROM, y, W_FROM);
 	subj = h->subject[0] != 0 ? h->subject : "(no subject)";
-	WinDrawTruncChars(subj, (Int16)StrLen(subj), COL_SUBJ, y, W_SUBJ);
-	draw_right(h->date, SCR_W - W_DATE - 3, y, W_DATE);
+	lay_trunc(subj, (Int16)StrLen(subj), COL_SUBJ, y, W_SUBJ);
+	draw_right(date_fit(h->date, date), SCR_W - W_DATE - 3 * LAY_S, y, W_DATE);
 	if (i == sel) {
 		r.topLeft.x = 0;
 		r.topLeft.y = y;
 		r.extent.x = SCR_W;
 		r.extent.y = ROW_H;
-		WinInvertRectangle(&r, 0);
+		lay_invert(&r);
 	}
 }
 
@@ -577,7 +610,7 @@ draw_list(void)
 	arrows(ltop > 0, ltop + ROWS < nhdr);
 	if (nhdr == 0) {
 		FntSetFont(stdFont);
-		WinDrawChars("No messages", 11, TEXT_X, ROW_TOP);
+		lay_chars("No messages", 11, TEXT_X, ROW_TOP);
 		return;
 	}
 	for (i = ltop; i < nhdr && i < ltop + ROWS; i ++) {
@@ -684,7 +717,7 @@ wrap(void)
 	pos = 0;
 	while (pos < textlen && nlines < LINES_MAX) {
 		lines[nlines ++] = (UInt16)pos;
-		n = FntWordWrap(text + pos, TEXT_W);
+		n = lay_wrap(text + pos, TEXT_W);
 		if (n == 0) {
 			n = 1;
 		}
@@ -708,18 +741,24 @@ has_footer(void)
 	return !V.has_text || V.more;
 }
 
-/* To and Cc have a row, if the reply fields came. */
-static Boolean
-has_tocc(void)
+/*
+ * Rows for To and Cc, if the reply fields came: one, or on a narrow
+ * screen one each when there are both.
+ */
+static UInt16
+tocc_rows(void)
 {
-	return V.env_have && (V.to[0] != 0 || V.cc[0] != 0);
+	if (!V.env_have || (V.to[0] == 0 && V.cc[0] == 0)) {
+		return 0;
+	}
+	return !LAY_WIDE && V.to[0] != 0 && V.cc[0] != 0 ? 2 : 1;
 }
 
 /* Rows above the text: from and date, To and Cc, subject, attachments if any. */
 static UInt16
 hdr_rows(void)
 {
-	return (UInt16)(2 + has_tocc() + (V.att[0] != 0));
+	return (UInt16)(2 + tocc_rows() + (V.att[0] != 0));
 }
 
 /* "To: ..." or "Cc: ..." cut to w. */
@@ -729,7 +768,7 @@ draw_list_field(const char *name, const char *v, Coord x, Coord y, Coord w)
 	char s[PM_ENV_LIST + 8];
 
 	StrPrintF(s, "%s: %s", name, v);
-	WinDrawTruncChars(s, (Int16)StrLen(s), x, y, w);
+	lay_trunc(s, (Int16)StrLen(s), x, y, w);
 }
 
 /* Rows in the view: the header block, the text, then the footer. */
@@ -756,7 +795,7 @@ text_full(void)
 static void
 view_row(UInt16 i, Coord y)
 {
-	char s[PM_IMAP_SUBJ + 20], a[16], b[16];
+	char s[PM_IMAP_SUBJ + 20], a[16], b[16], d[PM_IMAP_DATE];
 	UInt32 start, end;
 
 	erase(0, y, SCR_W, ROW_H);
@@ -764,14 +803,19 @@ view_row(UInt16 i, Coord y)
 		pm_imap_hdr *h = &V.cur;
 		const char *v;
 
-		if (i > 0 && !has_tocc()) {
-			i ++;
+		FntSetFont(stdFont);
+		if (tocc_rows() == 2 && (i == 1 || i == 2)) {
+			draw_list_field(i == 1 ? "To" : "Cc", i == 1 ? V.to : V.cc, TEXT_X, y, TEXT_W);
+			return;
+		}
+		/* Rows past From as if To and Cc had one: 1 To and Cc, 2 subject, 3 attachments. */
+		if (i > 0) {
+			i = (UInt16)(i + 1 - tocc_rows());
 		}
 		if (i == 1) {
-			FntSetFont(stdFont);
 			if (V.to[0] != 0 && V.cc[0] != 0) {
 				draw_list_field("To", V.to, TEXT_X, y, TEXT_W / 2 - 8);
-				draw_list_field("Cc", V.cc, TEXT_X + TEXT_W / 2, y, TEXT_W / 2);
+				draw_list_field("Cc", V.cc, (Coord)(TEXT_X + TEXT_W / 2), y, TEXT_W / 2);
 			} else if (V.to[0] != 0) {
 				draw_list_field("To", V.to, TEXT_X, y, TEXT_W);
 			} else {
@@ -782,17 +826,17 @@ view_row(UInt16 i, Coord y)
 		if (i == 0) {
 			StrPrintF(s, "From: %s", h->from);
 			FntSetFont(boldFont);
-			WinDrawTruncChars(s, (Int16)StrLen(s), TEXT_X, y, TEXT_W - W_DATE - 10);
+			lay_trunc(s, (Int16)StrLen(s), TEXT_X, y, TEXT_W - W_DATE - 10 * LAY_S);
 			FntSetFont(stdFont);
-			draw_right(h->date, SCR_W - W_DATE - 3, y, W_DATE);
+			draw_right(date_fit(h->date, d), SCR_W - W_DATE - 3 * LAY_S, y, W_DATE);
 		} else if (i == 2) {
 			v = h->subject[0] != 0 ? h->subject : "(no subject)";
 			StrPrintF(s, "Subject: %s", v);
 			FntSetFont(stdFont);
-			WinDrawTruncChars(s, (Int16)StrLen(s), TEXT_X, y, TEXT_W);
+			lay_trunc(s, (Int16)StrLen(s), TEXT_X, y, TEXT_W);
 		} else {
 			FntSetFont(boldFont);
-			WinDrawTruncChars(V.att, (Int16)StrLen(V.att), TEXT_X, y, TEXT_W);
+			lay_trunc(V.att, (Int16)StrLen(V.att), TEXT_X, y, TEXT_W);
 		}
 		return;
 	}
@@ -804,7 +848,7 @@ view_row(UInt16 i, Coord y)
 		while (end > start && (text[end - 1] == '\n' || text[end - 1] == ' ')) {
 			end --;
 		}
-		WinDrawTruncChars(text + start, (Int16)(end - start), TEXT_X, y, TEXT_W);
+		lay_trunc(text + start, (Int16)(end - start), TEXT_X, y, TEXT_W);
 		return;
 	}
 	FntSetFont(boldFont);
@@ -820,7 +864,7 @@ view_row(UInt16 i, Coord y)
 		fmt_size(b, V.body_size);
 		StrPrintF(s, "%s of %s loaded. Space loads the rest", a, b);
 	}
-	WinDrawTruncChars(s, (Int16)StrLen(s), TEXT_X, y, TEXT_W);
+	lay_trunc(s, (Int16)StrLen(s), TEXT_X, y, TEXT_W);
 }
 
 static void
@@ -1123,7 +1167,7 @@ void
 list_remove(int op)
 {
 	int otop, r;
-	UInt16 m;
+	rowmask m;
 
 	if (nhdr == 0 || px_hdr(sel, &ms->rowh) != PM_OK
 		|| !remove_msg(op, ms->rowh.uid))
@@ -1150,7 +1194,7 @@ list_remove(int op)
 	m = ltop == otop ? rows_scroll(r, ROWS, 1) : rows_scroll(0, r + 1, -1);
 	list_head();
 	arrows(ltop > 0, ltop + ROWS < nhdr);
-	rows_update(ltop, ltop, -1, -1, (UInt16)(m | (1 << (sel - ltop))));
+	rows_update(ltop, ltop, -1, -1, m | ((rowmask)1 << (sel - ltop)));
 }
 
 /*
@@ -1215,7 +1259,7 @@ mark_read(Boolean read)
 			return;
 		}
 		if (screen == SCR_LIST && drawn_for == SCR_LIST) {
-			rows_update(ltop, ltop, -1, -1, (UInt16)(1 << (sel - ltop)));
+			rows_update(ltop, ltop, -1, -1, (rowmask)1 << (sel - ltop));
 		}
 		StrPrintF(s, "Marked uid %lu %s", uid, read ? "read" : "unread");
 		applog(s);
@@ -1283,14 +1327,14 @@ invert_at(int r)
 	b.topLeft.y = (Coord)(ROW_TOP + r * ROW_H);
 	b.extent.x = SCR_W;
 	b.extent.y = ROW_H;
-	WinInvertRectangle(&b, 0);
+	lay_invert(&b);
 }
 
 /*
  * Moves screen rows from to to - 1 up by rows (down when by is negative)
  * with WinScrollRectangle. Gives the rows left empty, one bit a row.
  */
-static UInt16
+static rowmask
 rows_scroll(int from, int to, int by)
 {
 	RectangleType r, v;
@@ -1302,14 +1346,14 @@ rows_scroll(int from, int to, int by)
 		return 0;
 	}
 	if (a >= n) {
-		return (UInt16)(((1 << n) - 1) << from);
+		return (((rowmask)1 << n) - 1) << from;
 	}
 	r.topLeft.x = 0;
 	r.topLeft.y = (Coord)(ROW_TOP + from * ROW_H);
 	r.extent.x = SCR_W;
 	r.extent.y = (Coord)(n * ROW_H);
-	WinScrollRectangle(&r, by > 0 ? winUp : winDown, (Coord)(a * ROW_H), &v);
-	return (UInt16)(((1 << a) - 1) << (by > 0 ? to - a : from));
+	lay_scroll(&r, by > 0 ? winUp : winDown, (Coord)(a * ROW_H), &v);
+	return (((rowmask)1 << a) - 1) << (by > 0 ? to - a : from);
 }
 
 /*
@@ -1319,24 +1363,24 @@ rows_scroll(int from, int to, int by)
  * highlight where they weren't drawn.
  */
 static void
-rows_update(int otop, int top, int osel, int at, UInt16 more)
+rows_update(int otop, int top, int osel, int at, rowmask more)
 {
-	UInt16 m;
+	rowmask m;
 	int r;
 
-	m = (UInt16)(more | rows_scroll(0, ROWS, top - otop));
+	m = more | rows_scroll(0, ROWS, top - otop);
 	if (osel != at) {
 		r = osel - top;
-		if (osel >= 0 && r >= 0 && r < ROWS && !(m & (1 << r))) {
+		if (osel >= 0 && r >= 0 && r < ROWS && !(m & ((rowmask)1 << r))) {
 			invert_at(r);
 		}
 		r = at - top;
-		if (at >= 0 && r >= 0 && r < ROWS && !(m & (1 << r))) {
+		if (at >= 0 && r >= 0 && r < ROWS && !(m & ((rowmask)1 << r))) {
 			invert_at(r);
 		}
 	}
 	for (r = 0; r < ROWS; r ++) {
-		if (m & (1 << r)) {
+		if (m & ((rowmask)1 << r)) {
 			draw_at(r);
 		}
 	}
@@ -1586,6 +1630,9 @@ mail_draw(void)
 {
 	drawn_for = -1;
 	keys_menu_reset();   /* a form opened again has a new menu bar */
+	if (nhdr > 0) {
+		list_select(sel);   /* the rows shown change with the input area on OS 5 */
+	}
 	switch (screen) {
 	case SCR_LIST:
 		ndrafts = compose_drafts(ms->acct.address);

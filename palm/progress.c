@@ -5,13 +5,15 @@
  */
 #include <PalmOS.h>
 #include "progress.h"
+#include "layout.h"
 #include "plat_palm.h"
 #include "pm_prog.h"
 
-#define DLG_W     340
+/* Centred on the Dana, at the bottom like a Palm dialog on a narrow screen. */
+#define DLG_W     (LAY_WIDE ? 340 : LAY_W - 10)
 #define DLG_H     70
-#define DLG_X     ((560 - DLG_W) / 2)
-#define DLG_Y     40
+#define DLG_X     ((LAY_W - DLG_W) / 2)
+#define DLG_Y     (LAY_WIDE ? 40 : LAY_H - DLG_H - 5)
 #define TITLE_H   12
 #define LINE_H    11
 #define BTN_X     (DLG_X + 6)
@@ -277,9 +279,11 @@ prog_alive(void)
 	/*
 	 * Keys typed during the work are dropped, so an Escape behind them is
 	 * still seen. System keys (power, hard buttons, Menu) stay queued and
-	 * end the scan.
+	 * end the scan. Not on Palm OS 5: there a navigator key left in the
+	 * queue makes EvtDequeueKeyEvent fail with Sys 0505, so only the pen
+	 * stops the work.
 	 */
-	while (!EvtKeyQueueEmpty() && EvtDequeueKeyEvent(&e, 1) == errNone) {
+	while (!LAY_OS5 && !EvtKeyQueueEmpty() && EvtDequeueKeyEvent(&e, 1) == errNone) {
 		if (is_escape(e.data.keyDown.chr, e.data.keyDown.keyCode)) {
 			EvtDequeueKeyEvent(&e, 0);
 			stopped = true;

@@ -1,6 +1,7 @@
 /* First run and settings, see setup.h. */
 #include <PalmOS.h>
 #include "pMailRsc.h"
+#include "layout.h"
 #include "plat_palm.h"
 #include "setup.h"
 #include "account.h"
@@ -13,12 +14,12 @@
 
 #define ROW_TOP   16
 #define ROW_H     13
-#define NOTE_X    110
-#define NOTE_W    320
-#define READ_X    434   /* the cache readout, under the push buttons */
-#define READ_Y    42
-#define HEAD_X    300   /* notes on the title row start here */
-#define SRV_NOTE_Y 59   /* the port note on the servers form, under its fields */
+#define FIELD_X   (LAY_WIDE ? 110 : 80)        /* the account form's fields start here */
+#define NOTE_X    (LAY_WIDE ? 110 : 4)         /* the note under them */
+#define NOTE_W    (LAY_WIDE ? 320 : LAY_W - 8)
+#define HEAD_X    (LAY_WIDE ? 300 : 72)        /* notes on the title row start here */
+#define SRV_NOTE_X (LAY_WIDE ? 74 : 4)         /* the port note on the servers form */
+#define SRV_NOTE_Y 59                         /* under its fields on the Dana */
 
 #define GMAIL_IMAP "imap.gmail.com"
 
@@ -152,6 +153,13 @@ obj_bounds(FormPtr f, UInt16 id, RectangleType *r)
 	FrmGetObjectBounds(f, FrmGetObjectIndex(f, id), r);
 }
 
+/* Is object id on form f? The OS 5 forms keep some on the Details form. */
+static Boolean
+has(FormPtr f, UInt16 id)
+{
+	return FrmGetObjectIndex(f, id) != frmInvalidObjectId;
+}
+
 static void
 show(FormPtr f, UInt16 id, Boolean on)
 {
@@ -216,12 +224,7 @@ fld_wipe(FormPtr f, UInt16 id)
 static void
 fill_screen(FormPtr f)
 {
-	RectangleType r;
-
-	r.topLeft.x = 0;
-	r.topLeft.y = 0;
-	WinGetDisplayExtent(&r.extent.x, &r.extent.y);
-	WinSetWindowBounds(FrmGetWindowHandle(f), &r);
+	lay_fill(f);
 }
 
 /* Drawing */
@@ -260,23 +263,51 @@ draw_wrap(const char *s, Coord x, Coord y, Coord w)
 	return y;
 }
 
+/*
+ * s word-wrapped from y between x and x + w in at most max lines, the
+ * last cut to fit.
+ */
+static void
+draw_lines(const char *s, Coord x, Coord y, Coord w, int max)
+{
+	Int16 n;
+
+	FntSetFont(stdFont);
+	for (; *s != 0 && max > 0; max --) {
+		if (max == 1) {
+			WinDrawTruncChars(s, (Int16)StrLen(s), x, y, w);
+			break;
+		}
+		n = FntWordWrap(s, (UInt16)w);
+		if (n <= 0) {
+			break;
+		}
+		WinDrawChars(s, n, x, y);
+		s += n;
+		while (*s == ' ' || *s == '\n') {
+			s ++;
+		}
+		y = (Coord)(y + 11);
+	}
+}
+
 /* The note on the right of the title row: what the last action did or what's missing. */
 static void
 draw_head_note(void)
 {
 	Int16 len, w;
 
-	erase(HEAD_X, 0, 560 - HEAD_X, 13);   /* down to the title line */
+	erase(HEAD_X, 0, LAY_W - HEAD_X, 13);   /* down to the title line */
 	if (st == NULL || st->head[0] == 0) {
 		return;
 	}
 	FntSetFont(boldFont);
 	len = (Int16)StrLen(st->head);
 	w = FntCharsWidth(st->head, len);
-	if (w > 556 - HEAD_X) {
-		WinDrawTruncChars(st->head, len, HEAD_X, 0, 556 - HEAD_X);
+	if (w > LAY_W - 4 - HEAD_X) {
+		WinDrawTruncChars(st->head, len, HEAD_X, 0, LAY_W - 4 - HEAD_X);
 	} else {
-		WinDrawChars(st->head, len, (Coord)(556 - w), 0);
+		WinDrawChars(st->head, len, (Coord)(LAY_W - 4 - w), 0);
 	}
 }
 
@@ -288,11 +319,28 @@ set_head(const char *s)
 	draw_head_note();
 }
 
-/* An item's label: Gmail calls its password an app password. */
+/*
+ * An item's label: Gmail calls its password an app password. On a 160 wide
+ * screen the servers and ports share a row, so their labels are shorter.
+ */
 static const char *
 item_label(int it)
 {
-	return it == I_PASS && st->svc_ch == 0 ? "App password" : items[it].label;
+	if (it == I_PASS && st->svc_ch == 0) {
+		return "App password";
+	}
+	if (!LAY_WIDE) {
+		switch (it) {
+		case I_AIMAP: case I_IMAP: return "IMAP";
+		case I_ASMTP: case I_SMTP: return "SMTP";
+		case I_HELP: return "Pollen";
+		case I_AIPORT: case I_ASPORT: case I_IPORT: case I_SPORT: case I_HPORT: return "";
+		case I_PID: return "Pairing ID";
+		case I_FS: return "Fwd secrecy";
+		default: break;
+		}
+	}
+	return items[it].label;
 }
 
 /* The left edge of an item's label, or its own left edge without one. */
@@ -421,6 +469,16 @@ map_key(EventPtr e, char *ch)
 	WChar c;
 	UInt16 code;
 
+	/* The 5-way navigator on OS 5: centre is Enter. */
+	switch (lay_nav(e)) {
+	case NAV_UP: return S_UP;
+	case NAV_DOWN: return S_DOWN;
+	case NAV_LEFT: return S_LEFT;
+	case NAV_RIGHT: return S_RIGHT;
+	case NAV_SELECT: return S_ENTER;
+	case NAV_OTHER: return S_NONE;
+	default: break;
+	}
 	c = e->data.keyDown.chr;
 	code = e->data.keyDown.keyCode;
 	if (c == AS_VIRTUAL_KEY) {
@@ -533,31 +591,61 @@ row_y(int r)
 	return (Coord)(ROW_TOP + r * ROW_H);
 }
 
+/* Lines of note that fit from y down to the buttons along the bottom (one on the Dana). */
+static int
+note_room(FormPtr f, Coord y)
+{
+	RectangleType r;
+	int n;
+
+	if (LAY_WIDE) {
+		return 1;
+	}
+	obj_bounds(f, FrmGetFormId(f) == AccountForm ? BtnSave : BtnSrvDone, &r);
+	n = (r.topLeft.y - 2 - y) / 11;
+	return n < 1 ? 1 : n;
+}
+
 static void
 draw_note(FormPtr f)
 {
 	const char *s;
+	Coord y;
+	int n;
 
 	/* Under Forward secrecy, or under TLS when the pairing rows are hidden. */
-	erase(NOTE_X, (Coord)(row_y(st->note_row) + 2), NOTE_W, 11);
+	if (!has(f, FldAddr)) {
+		return;
+	}
+	y = (Coord)(row_y(st->note_row) + 2);
+	n = note_room(f, y);
+	erase(NOTE_X, y, NOTE_W, (Coord)(11 * n));
 	s = note_text(f);
-	FntSetFont(stdFont);
-	WinDrawTruncChars(s, (Int16)StrLen(s), NOTE_X, (Coord)(row_y(st->note_row) + 2), NOTE_W);
+	draw_lines(s, NOTE_X, y, NOTE_W, n);
 }
 
+/* The cache use, on the row above Clear cache. */
 static void
 draw_readout(void)
 {
+	FormPtr f;
+	RectangleType r;
 	char s[40], u[16];
 
-	erase(READ_X, READ_Y, 560 - READ_X, 11);
+	f = FrmGetActiveForm();
+	if (f == NULL || !has(f, BtnClear)) {
+		return;
+	}
+	obj_bounds(f, BtnClear, &r);
+	r.topLeft.y = (Coord)(r.topLeft.y - ROW_H);
+	erase(r.topLeft.x, r.topLeft.y, LAY_W - r.topLeft.x, 11);
 	if (!st->editing) {
 		return;
 	}
 	fmt_kb(u, st->cache_used);
 	StrPrintF(s, "%s of %s used", u, cache_names[st->cache_ch]);
 	FntSetFont(stdFont);
-	WinDrawTruncChars(s, (Int16)StrLen(s), READ_X, READ_Y, 560 - READ_X - 2);
+	WinDrawTruncChars(s, (Int16)StrLen(s), r.topLeft.x, r.topLeft.y, LAY_W - r.topLeft.x - 2);
 }
 
 /* Cache */
@@ -696,7 +784,7 @@ is_gmail(const char *host)
  * cache and Delete only when editing.
  */
 static void
-acct_items(void)
+acct_items(FormPtr f)
 {
 	int n;
 
@@ -714,9 +802,11 @@ acct_items(void)
 	if (st->via_ch == 0) {
 		st->vis[n ++] = I_PID;
 		st->vis[n ++] = I_PKEY;
-		st->vis[n ++] = I_FS;
+		if (has(f, TrgFs)) {
+			st->vis[n ++] = I_FS;
+		}
 	}
-	if (st->editing) {
+	if (st->editing && has(f, PbBody0)) {
 		st->vis[n ++] = I_BODY;
 		st->vis[n ++] = I_CACHE;
 		st->vis[n ++] = I_CLEAR;
@@ -737,35 +827,89 @@ place(FormPtr f, UInt16 id, Coord x, int r)
 	FrmSetObjectPosition(f, FrmGetObjectIndex(f, id), x, row_y(r));
 }
 
+/* Moves object id to row r where it is across. */
+static void
+place_row(FormPtr f, UInt16 id, int r)
+{
+	RectangleType b;
+
+	obj_bounds(f, id, &b);
+	place(f, id, b.topLeft.x, r);
+}
+
+/*
+ * Forward secrecy, body size, cache size and Clear cache shown or hidden
+ * wherever they are, and with move put in rows from r (the OS 5 Details
+ * form). Gives the row after them.
+ */
+static int
+place_more(FormPtr f, int r, Boolean move)
+{
+	UInt16 id;
+	Boolean pollen, edit;
+
+	pollen = st->via_ch == 0;
+	edit = st->editing && has(f, PbBody0);
+	if (has(f, TrgFs)) {
+		if (pollen && move) {
+			place_row(f, TrgFs, r);
+			place_row(f, LstFs, r);
+			r ++;
+		}
+		show(f, TrgFs, pollen);
+	}
+	if (has(f, PbBody0)) {
+		if (edit && move) {
+			for (id = PbBody0; id <= PbBody3; id ++) {
+				place_row(f, id, r);
+			}
+			for (id = PbCache0; id <= PbCache2; id ++) {
+				place_row(f, id, r + 1);
+			}
+			place_row(f, BtnClear, r + 3);   /* the readout on the row above it */
+			r += 4;
+		}
+		for (id = PbBody0; id <= PbCache2; id ++) {
+			show(f, id, edit);
+		}
+		show(f, BtnClear, edit);
+	}
+	return r;
+}
+
 static void
 acct_layout(FormPtr f)
 {
 	Boolean pollen, other;
 	UInt16 id;
-	int r;
+	int r, k;
 
-	acct_items();
+	acct_items(f);
 	pollen = st->via_ch == 0;
 	other = st->svc_ch == 1;
 	/* TLS and the pairing go below the servers when they're shown. */
 	r = other ? 5 : 3;
-	place(f, TrgVia, NOTE_X, r);
-	place(f, LstVia, NOTE_X, r);
-	place(f, FldPid, NOTE_X, r + 1);
-	place(f, FldPkey, 244, r + 1);
-	place(f, TrgFs, NOTE_X, r + 2);
-	place(f, LstFs, NOTE_X, r + 2);
-	st->note_row = (UInt8)(pollen ? r + 3 : r + 1);
+	place(f, TrgVia, FIELD_X, r);
+	place(f, LstVia, FIELD_X, r);
+	place(f, FldPid, FIELD_X, r + 1);
+	if (LAY_WIDE) {
+		place(f, FldPkey, 244, r + 1);
+		k = r + 2;
+	} else {
+		place(f, FldPkey, FIELD_X, r + 2);
+		k = r + 3;
+	}
+	if (has(f, TrgFs)) {
+		place(f, TrgFs, FIELD_X, k);
+		place(f, LstFs, FIELD_X, k);
+	}
+	st->note_row = (UInt8)(pollen ? (has(f, TrgFs) ? k + 1 : k) : r + 1);
 	for (id = FldAImapHost; id <= FldASmtpPort; id ++) {
 		show(f, id, other);
 	}
 	show(f, FldPid, pollen);
 	show(f, FldPkey, pollen);
-	show(f, TrgFs, pollen);
-	for (id = PbBody0; id <= PbCache2; id ++) {
-		show(f, id, st->editing);
-	}
-	show(f, BtnClear, st->editing);
+	place_more(f, 0, false);
 	show(f, BtnDelete, st->editing);
 }
 
@@ -800,6 +944,19 @@ pass_show(FormPtr f)
 	fld_set(f, FldPass, s);
 }
 
+/* Forward secrecy, body size and cache size on the form that has them. */
+static void
+more_fill(FormPtr f)
+{
+	if (has(f, TrgFs)) {
+		pop_set(f, TrgFs, LstFs, fs_names, 4, st->fs_ch);
+	}
+	if (has(f, PbBody0)) {
+		FrmSetControlGroupSelection(f, GrpBody, (UInt16)(PbBody0 + st->body_ch));
+		FrmSetControlGroupSelection(f, GrpCache, (UInt16)(PbCache0 + st->cache_ch));
+	}
+}
+
 static void
 acct_fill(FormPtr f)
 {
@@ -816,9 +973,7 @@ acct_fill(FormPtr f)
 		&& st->orig.pair_id[0] != 0 && StrCompare(st->a.pair_id, st->orig.pair_id) == 0;
 	fld_set(f, FldPkey, st->kept_pkey ? KEPT : st->pkey);
 	pop_set(f, TrgVia, LstVia, via_names, choice_count(I_VIA), st->via_ch);
-	pop_set(f, TrgFs, LstFs, fs_names, 4, st->fs_ch);
-	FrmSetControlGroupSelection(f, GrpBody, (UInt16)(PbBody0 + st->body_ch));
-	FrmSetControlGroupSelection(f, GrpCache, (UInt16)(PbCache0 + st->cache_ch));
+	more_fill(f);
 	CtlSetLabel((ControlType *)obj(f, BtnSave), st->editing ? "Save" : "Log in");
 }
 
@@ -860,10 +1015,24 @@ acct_draw(FormPtr f)
 static void
 srv_fill(FormPtr f)
 {
-	static const UInt8 ids[] = { I_IMAP, I_IPORT, I_SMTP, I_SPORT, I_HELP, I_HPORT, I_DONE };
+	static const UInt8 ids[] = { I_IMAP, I_IPORT, I_SMTP, I_SPORT, I_HELP, I_HPORT };
+	int n;
 
 	MemMove(st->vis, ids, sizeof ids);
-	st->nvis = sizeof ids;
+	n = sizeof ids;
+	/* On OS 5 the Details form also has forward secrecy and the cache sizes. */
+	if (has(f, TrgFs) && st->via_ch == 0) {
+		st->vis[n ++] = I_FS;
+	}
+	if (has(f, PbBody0) && st->editing) {
+		st->vis[n ++] = I_BODY;
+		st->vis[n ++] = I_CACHE;
+		st->vis[n ++] = I_CLEAR;
+	}
+	st->vis[n ++] = I_DONE;
+	st->nvis = (UInt8)n;
+	st->note_row = (UInt8)place_more(f, 3, true);
+	more_fill(f);
 	fld_set(f, FldImapHost, st->a.imap_host);
 	fld_set(f, FldImapPort, st->iport);
 	fld_set(f, FldSmtpHost, st->a.smtp_host);
@@ -887,10 +1056,19 @@ srv_store(FormPtr f)
 static void
 srv_note(FormPtr f)
 {
-	erase(74, SRV_NOTE_Y, NOTE_W, 11);
+	Coord y;
+	int n;
+
+	y = LAY_WIDE ? SRV_NOTE_Y : (Coord)(row_y(st->note_row) + 2);
+	n = note_room(f, y);
+	erase(SRV_NOTE_X, y, NOTE_W, (Coord)(11 * n));
 	if (starttls_port(f, FldImapPort) || starttls_port(f, FldSmtpPort)) {
-		FntSetFont(stdFont);
-		WinDrawChars(PORT_NOTE, (Int16)StrLen(PORT_NOTE), 74, SRV_NOTE_Y);
+		if (LAY_WIDE) {
+			FntSetFont(stdFont);
+			WinDrawChars(PORT_NOTE, (Int16)StrLen(PORT_NOTE), SRV_NOTE_X, SRV_NOTE_Y);
+		} else {
+			draw_lines(PORT_NOTE, SRV_NOTE_X, y, NOTE_W, n);
+		}
 	}
 }
 
@@ -905,6 +1083,7 @@ srv_draw(FormPtr f)
 		draw_label(f, st->vis[i]);
 	}
 	srv_note(f);
+	draw_readout();
 	draw_head_note();
 	draw_mark(f, st->focus, true);
 }
@@ -959,6 +1138,7 @@ dialog(UInt16 form, UInt16 fld, char *text, UInt16 ok, UInt16 cancel)
 	dlg_cancel = cancel;
 	FrmSetEventHandler(d, dialog_event);
 	heap_mark(false);   /* the parent is still active, so only the low mark */
+	lay_dialog(d);
 	b = FrmDoDialog(d);
 	FldSetTextPtr(fp, NULL);
 	FrmEraseForm(d);
@@ -1798,13 +1978,13 @@ intro_draw(FormPtr f)
 	y = (Coord)(ROW_TOP + ROW_H + 6);
 	if (st->svc_ch == 0) {
 		y = draw_wrap("Gmail needs 2-Step Verification turned on, and an app password "
-			"instead of your usual one.", 8, y, 544);
+			"instead of your usual one.", 8, y, LAY_W - 16);
 		draw_wrap("Make the app password at myaccount.google.com/apppasswords, then "
-			"enter it on the next screen.", 8, (Coord)(y + 6), 544);
+			"enter it on the next screen.", 8, (Coord)(y + 6), LAY_W - 16);
 	} else {
-		y = draw_wrap("You need your IMAP and SMTP host names and your password.", 8, y, 544);
+		y = draw_wrap("You need your IMAP and SMTP host names and your password.", 8, y, LAY_W - 16);
 		draw_wrap("pMail only uses TLS from the start, usually ports 993 and 465. "
-			"Ports 143 and 587 (STARTTLS) won't work.", 8, (Coord)(y + 6), 544);
+			"Ports 143 and 587 (STARTTLS) won't work.", 8, (Coord)(y + 6), LAY_W - 16);
 	}
 }
 

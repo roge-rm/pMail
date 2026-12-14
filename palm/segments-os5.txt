@@ -10,7 +10,7 @@ ui:   mailview applog account
 
 setup: setup progress
 
-keys: mailkeys
+keys: mailkeys layout
 
 labels: labels
 

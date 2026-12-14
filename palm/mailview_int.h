@@ -7,12 +7,20 @@
 #define MAILVIEW_INT_H
 
 #include <PalmOS.h>
+#include "layout.h"
 
-/* Rows of the list, labels and view between the title row and the buttons. */
-#define ROW_TOP   16
-#define ROW_H     11
-#define BTN_Y     144          /* buttons and scroll arrows from here down */
+/*
+ * Rows of the list, labels and view between the title row and the
+ * buttons, in row units (layout.h): on the Dana rows from 16 to 144 of
+ * 11 each.
+ */
+#define ROW_TOP   (16 * LAY_S)
+#define ROW_H     LAY_ROW_H
+#define BTN_Y     ((LAY_H - 16) * LAY_S)   /* buttons and scroll arrows from here down */
 #define ROWS      ((BTN_Y - ROW_TOP) / ROW_H)
+
+/* Screen rows as bits, one a row. */
+typedef UInt32 rowmask;
 
 enum { SCR_LOG, SCR_LIST, SCR_VIEW, SCR_LABELS };
 enum { RE_REPLY, RE_ALL, RE_FWD };

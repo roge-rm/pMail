@@ -36,7 +36,7 @@
 
 enum { K_NONE, K_UP, K_DOWN, K_PGUP, K_PGDN, K_SPACE, K_OLDER, K_NEWER, K_OPEN,
 	K_BACK, K_SYNC, K_READ, K_UNREAD, K_COMPOSE, K_REPLY, K_REPLYALL, K_FORWARD,
-	K_ARCHIVE, K_DELETE, K_GO, K_ACCT, K_ACCTPREV, K_HELP };
+	K_ARCHIVE, K_DELETE, K_GO, K_ACCT, K_ACCTPREV, K_HELP, K_IGNORE };
 
 static UInt32 g_at;             /* ticks when G was pressed, 0 if none is waiting */
 
@@ -56,6 +56,28 @@ map_key(EventPtr e)
 	UInt16 code;
 	Boolean shift;
 
+	/*
+	 * The 5-way navigator (OS 5): up and down move the selection or page
+	 * the view (down at the end of a cut message loads the rest), left
+	 * and right the newer and older message in the view or back from the
+	 * labels, centre opens or, in the view, goes back to the list.
+	 */
+	switch (lay_nav(e)) {
+	case NAV_UP:
+		return screen == SCR_VIEW ? K_PGUP : K_UP;
+	case NAV_DOWN:
+		return screen == SCR_VIEW ? K_SPACE : K_DOWN;
+	case NAV_LEFT:
+		return screen == SCR_VIEW ? K_NEWER : screen == SCR_LABELS ? K_BACK : K_IGNORE;
+	case NAV_RIGHT:
+		return screen == SCR_VIEW ? K_OLDER : K_IGNORE;
+	case NAV_SELECT:
+		return screen == SCR_VIEW ? K_BACK : K_OPEN;
+	case NAV_OTHER:
+		return K_IGNORE;
+	default:
+		break;
+	}
 	c = e->data.keyDown.chr;
 	code = e->data.keyDown.keyCode;
 	if (c == AS_VIRTUAL_KEY) {
@@ -170,6 +192,7 @@ keys_help(void)
 	d = FrmInitForm(KeysForm);
 	FrmSetEventHandler(d, help_event);
 	applog("Showing keys");
+	lay_dialog(d);
 	FrmDoDialog(d);
 	FrmEraseForm(d);
 	FrmDeleteForm(d);
@@ -265,6 +288,9 @@ mail_key(EventPtr e)
 		}
 	}
 	k = map_key(e);
+	if (k == K_IGNORE) {
+		return true;
+	}
 	if (k != K_NONE && screen != SCR_LOG && status[0] != 0) {
 		status[0] = 0;
 		status_err = false;
@@ -411,6 +437,7 @@ pen_up_on(int r)
 	do {
 		EvtGetPen(&x, &y, &down);
 	} while (down);
+	y = (Coord)(y * LAY_S);
 	return y >= ROW_TOP + r * ROW_H && y < ROW_TOP + (r + 1) * ROW_H;
 }
 
@@ -425,6 +452,7 @@ mail_pen(Coord x, Coord y)
 	int r, i;
 
 	(void)x;
+	y = (Coord)(y * LAY_S);   /* row units */
 	if (g_at != 0) {
 		g_done();
 	}
@@ -506,6 +534,7 @@ about(void)
 	v[25] = 0;   /* the label's room in pMail.rcp */
 	FrmCopyLabel(d, LblAboutVersion, v);
 	FrmSetEventHandler(d, about_event);
+	lay_dialog(d);
 	FrmDoDialog(d);
 	FrmEraseForm(d);
 	FrmDeleteForm(d);
