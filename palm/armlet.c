@@ -192,6 +192,8 @@ void
 armlet_free(void)
 {
 	if (raw != NULL) {
+		/* The blob's stack and arena are in this chunk. */
+		MemSet(raw, (Int32)(image + bss + 3), 0);
 		MemPtrFree(raw);
 		raw = NULL;
 		blob = NULL;

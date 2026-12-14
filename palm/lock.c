@@ -382,6 +382,13 @@ lock_init(void)
 	n = db_read(buf);
 	have = DmFindDatabase(0, LOCK_DB_NAME) != 0;
 	rec_ok = n >= PM_LOCK_REC_LEN && buf[0] == PM_LOCK_VERSION;
+	if (rec_ok) {
+		/* The iteration count, big-endian at byte 17. */
+		UInt32 iter = ((UInt32)buf[17] << 24) | ((UInt32)buf[18] << 16)
+			| ((UInt32)buf[19] << 8) | (UInt32)buf[20];
+
+		rec_ok = iter != 0 && iter <= PM_LOCK_ITER_MAX;
+	}
 	MemMove(rec, buf, PM_LOCK_REC_LEN);
 	if (n >= REC_OLD) {
 		flags = (UInt8)(buf[REC_FLAGS] & (F_CACHE | F_CONVERT | F_SECRETS));

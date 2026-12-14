@@ -1405,6 +1405,13 @@ pm_eng_test(const pm_eng_acct *a, char *server, unsigned long max)
 	}
 	memset(t, 0, sizeof *t);
 	conn_cfg(a, &cfg);
+#ifndef PM_NO_DIRECT_TLS
+	if (cfg.via == PM_VIA_DIRECT && ms != NULL && sess.online) {
+		/* One TLS state: the mail session goes, the next fetch connects again. */
+		pm_eng_stage("Logging out");
+		pm_sess_close(&sess, 1);
+	}
+#endif
 	err = conn_need(&cfg, &ps);
 	if (err == PM_OK && pm_eng_net_open() != 0) {
 		err = PM_ERR_CONNECT;
@@ -1439,6 +1446,11 @@ pm_eng_test(const pm_eng_acct *a, char *server, unsigned long max)
 		pm_conn_close(&t->conn);
 	}
 	psk_free(&ps);
+#ifndef PM_NO_DIRECT_TLS
+	if (tsess != NULL) {
+		memset(&tsess[0], 0, sizeof tsess[0]);   /* the test host's ticket */
+	}
+#endif
 	if (!active) {
 		tls_free();
 	}

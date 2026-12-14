@@ -1557,6 +1557,7 @@ switch_account(int by)
 	}
 	account_wipe(&ms->acct);
 	MemSet(&ms->eacct, sizeof ms->eacct, 0);
+	px_secrets(NULL);
 	ready = false;
 	nhdr = 0;
 	sel = 0;
