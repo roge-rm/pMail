@@ -2,12 +2,15 @@
  * Loads and calls the ARM blob (see armlet.h and tools/armblob.py).
  * The image is copied whole into one non-movable chunk, which may be
  * over 64 KB, and every word listed in the 'armr' resources gets the
- * chunk's address added (little-endian, as the ARM reads it).
+ * chunk's address added (little-endian, as the ARM reads it). Then the
+ * 'armf' resource cleans the D-cache over it and invalidates the
+ * I-cache. The blob's pm_plat calls come back to plat_cb here.
  */
 #ifdef PM_ARM
 
 #include <PalmOS.h>
 #include "armlet.h"
+#include "pm_plat.h"
 
 /* Palm OS 5 calls not in the 4.0 SDK. */
 typedef UInt32 NativeFuncType(const void *emul, void *userData, void *call68k);
@@ -18,7 +21,7 @@ UInt32 PceNativeCall(NativeFuncType *fn, void *userData) SYS_TRAP(0xA45A);
 static UInt8 *blob;      /* the image, 4-byte aligned inside raw */
 static MemPtr raw;
 static NativeFuncType *entry;
-static UInt32 image, bss, nrel;
+static UInt32 image, bss, nrel, flushed;
 static UInt16 pieces;
 
 Boolean
@@ -103,6 +106,31 @@ relocate(UInt16 nrp)
 	return done == nrel ? 0 : dmErrCorruptDatabase;
 }
 
+/*
+ * Runs 'armf' (arm/cacheflush.s) over the image, straight from its
+ * resource as Palm OS runs armlets. 1 if the caches were done, 0 if the
+ * CPU was in user mode, 2 if 'armf' is missing or not 4-byte aligned.
+ */
+static UInt32
+flush(void)
+{
+	MemHandle h;
+	MemPtr p;
+	UInt32 range[2], r;
+
+	h = DmGetResource(PM_ARM_FLUSH_TYPE, 0);
+	if (h == NULL) {
+		return 2;
+	}
+	p = MemHandleLock(h);
+	range[0] = (UInt32)blob;
+	range[1] = image;
+	r = ((UInt32)p & 3) != 0 ? 2 : PceNativeCall((NativeFuncType *)p, range);
+	MemHandleUnlock(h);
+	DmReleaseResource(h);
+	return r;
+}
+
 Err
 armlet_load(void)
 {
@@ -154,6 +182,7 @@ armlet_load(void)
 	if (bss > 0) {
 		MemSet(blob + image, (Int32)bss, 0);
 	}
+	flushed = flush();
 	entry = (NativeFuncType *)(blob + entry_off);
 	return 0;
 }
@@ -173,6 +202,69 @@ UInt32 armlet_image(void) { return image; }
 UInt32 armlet_bss(void) { return bss; }
 UInt32 armlet_relocs(void) { return nrel; }
 UInt16 armlet_pieces(void) { return pieces; }
+UInt32 armlet_flushed(void) { return flushed; }
+UInt32 armlet_base(void) { return (UInt32)blob; }
+
+/*
+ * The blob's PM_ARM_CB_* calls (arm/plat_arm.c), run as 68k code
+ * through PACE. Pointers are ARM memory, used as bytes.
+ */
+static UInt32
+plat_cb(UInt32 cb, UInt32 a1, UInt32 a2, UInt32 a3, UInt32 a4, UInt32 a5, UInt32 a6)
+{
+	unsigned long len;
+	int err;
+
+	switch (cb) {
+	case PM_ARM_CB_CONNECT:
+		return (UInt32)pm_plat_connect((const char *)a1, (unsigned short)a2, a3);
+	case PM_ARM_CB_SEND:
+		return (UInt32)pm_plat_send((long)a1, (const void *)a2, a3, a4);
+	case PM_ARM_CB_RECV:
+		return (UInt32)pm_plat_recv((long)a1, (void *)a2, a3, a4);
+	case PM_ARM_CB_CLOSE:
+		pm_plat_close((long)a1);
+		return 0;
+	case PM_ARM_CB_TIME:
+		return pm_plat_time();
+	case PM_ARM_CB_MSEC:
+		return pm_plat_msec();
+	case PM_ARM_CB_LINK_UP:
+		return (UInt32)pm_plat_link_up();
+	case PM_ARM_CB_ENTROPY:
+		return pm_plat_entropy((unsigned char *)a1, a2);
+	case PM_ARM_CB_SEED_LOAD:
+		return pm_plat_seed_load((unsigned char *)a1, a2);
+	case PM_ARM_CB_SEED_SAVE:
+		return (UInt32)pm_plat_seed_save((const unsigned char *)a1, a2);
+	case PM_ARM_CB_STORE_OPEN:
+		return (UInt32)pm_plat_store_open((const char *)a1);
+	case PM_ARM_CB_STORE_CLOSE:
+		pm_plat_store_close((long)a1);
+		return 0;
+	case PM_ARM_CB_STORE_COUNT:
+		return (UInt32)pm_plat_store_count((long)a1);
+	case PM_ARM_CB_STORE_GET:
+		len = 0;
+		err = pm_plat_store_get((long)a1, a2, (void *)a3, a4, &len);
+		/* Big-endian, as the 68k writes it; plat_arm.c reads it a byte at a time. */
+		MemMove((void *)a5, &len, 4);
+		return (UInt32)err;
+	case PM_ARM_CB_STORE_PUT:
+		return (UInt32)pm_plat_store_put((long)a1, a2, (const void *)a3, a4,
+			(const void *)a5, a6);
+	case PM_ARM_CB_STORE_WRITE:
+		return (UInt32)pm_plat_store_write((long)a1, a2, a3, (const void *)a4, a5);
+	case PM_ARM_CB_STORE_CUT:
+		return (UInt32)pm_plat_store_cut((long)a1, a2);
+	case PM_ARM_CB_ALLOC_FAILS:
+		return (UInt32)pm_plat_alloc_fails();
+	case PM_ARM_CB_FATAL:
+		ErrDisplayFileLineMsg("pm_arm", 0, (const char *)a1);
+		return 0;
+	}
+	return (UInt32)PM_ERR_PARAM;
+}
 
 UInt32
 armlet_call(UInt32 op, const UInt32 *args, UInt16 nargs,
@@ -190,6 +282,7 @@ armlet_call(UInt32 op, const UInt32 *args, UInt16 nargs,
 		c.a[i] = args[i];
 	}
 	c.prog = (UInt32)prog;
+	c.plat = (UInt32)plat_cb;
 	return PceNativeCall(entry, &c);
 }
 

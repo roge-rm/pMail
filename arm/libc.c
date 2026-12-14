@@ -1,5 +1,7 @@
-/* The string.h calls core/ uses, for the ARM blob (no libc there). */
+/* The libc calls core/ and mbedTLS use, for the ARM blob (no libc there). */
 #include <string.h>
+#include <stdlib.h>
+#include "arm68k.h"
 
 void *
 memcpy(void *dst, const void *src, size_t len)
@@ -72,4 +74,35 @@ strcmp(const char *a, const char *b)
 		b++;
 	}
 	return (unsigned char)*a - (unsigned char)*b;
+}
+
+char *
+strcpy(char *dst, const char *src)
+{
+	char *d = dst;
+
+	while ((*d++ = *src++) != 0) {
+	}
+	return dst;
+}
+
+char *
+strchr(const char *s, int c)
+{
+	for (;; s++) {
+		if (*s == (char)c) {
+			return (char *)s;
+		}
+		if (*s == 0) {
+			return NULL;
+		}
+	}
+}
+
+/* mbedTLS calls it when its pool is found corrupted. */
+void
+exit(int status)
+{
+	(void)status;
+	pm_arm_fatal("pMail: ARM memory pool corrupted");
 }

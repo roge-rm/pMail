@@ -4,6 +4,10 @@ PALMOS  ?= $(PALMSDK)/sdk-4/include
 CC     = m68k-palmos-gcc
 GCCINC := $(shell $(CC) -print-file-name=include)
 MBEDTLS = third_party/mbedtls
+CORE_SRC = $(wildcard core/*.c)
+# Server files, only for host/pskserver; empty under pMail's config.
+PSKSRV_MB = ssl_tls13_server.c ssl_ticket.c debug.c ssl_debug_helpers_generated.c
+MB_SRC   = $(filter-out $(addprefix $(MBEDTLS)/library/,$(PSKSRV_MB)),$(wildcard $(MBEDTLS)/library/*.c))
 BUILD_TIME := $(shell date -u -d 'today 00:00' +%s)
 
 # int is 32 bits (-mnoshort) so core/ builds as on the host.
@@ -85,29 +89,43 @@ $(B)/bin.stamp: palm/pMail.rcp palm/pMailRsc.h $(B)/art/.done
 	touch $@
 
 $(B)/pMail.prc: $(B)/pMail $(B)/bin.stamp palm/pMail.def $(ARM_STAMP)
-	$(if $(ARM),,rm -f $(B)/armh*.bin $(B)/armc*.bin $(B)/armr*.bin)
+	$(if $(ARM),,rm -f $(B)/armh*.bin $(B)/armc*.bin $(B)/armr*.bin $(B)/armf*.bin)
 	build-prc -o $@ palm/pMail.def $(B)/pMail $(B)/*.bin
 
-# ARM blob: arm-palmos-gcc 3.3 without PIC (armlet.c relocates the
-# absolute words) and with r9 left to Palm OS, linked from 0 by
-# arm/blob.ld with the relocations kept (-q) for tools/armblob.py.
+# ARM blob: all of core/ and mbedTLS, built with arm-palmos-gcc 3.3
+# without PIC (armlet.c relocates the absolute words) and with r9 left
+# to Palm OS, linked twice by arm/blob.ld, from 0 and from 0x10000000,
+# for tools/armblob.py to find the absolute words. arm/libc stands in for the libc headers
+# mbedTLS needs. arm/cacheflush.s is its own resource, 'armf'.
 ARM_CC  = arm-palmos-gcc
 AB      = $(B)/arm
-ARM_CFLAGS = -O2 -march=armv4t -mthumb-interwork -fno-pic -ffixed-r9 -ffunction-sections -Wall \
-         -nostdinc -Ipalm/libc -I$(shell $(ARM_CC) -print-file-name=include) -Icore -Iarm
-ARM_SRC = arm/pm_arm.c arm/libc.c arm/plat_arm.c core/pm_sha256.c core/pm_chacha.c \
-          core/pm_lock.c core/pm_rand.c core/pm_prog.c
-ARM_OBJ = $(addprefix $(AB)/,$(notdir $(ARM_SRC:.c=.o)))
+ARM_INC = -nostdinc -Iarm/libc -Ipalm/libc -I$(shell $(ARM_CC) -print-file-name=include) \
+          -Icore -Iarm -I$(MBEDTLS)/include -DMBEDTLS_CONFIG_FILE='"pm_mbedtls_config.h"' -DPM_ARM_BLOB
+ARM_OPT = -std=gnu99 -O2 -march=armv4t -mthumb-interwork -fno-pic -ffixed-r9 \
+          -ffunction-sections -fdata-sections
+ARM_CFLAGS = $(ARM_OPT) -Wall $(ARM_INC) -DPM_BUILD_TIME=$(BUILD_TIME)UL
+ARM_MBFLAGS = $(ARM_OPT) $(ARM_INC) -I$(MBEDTLS)/library
+ARM_SRC = $(wildcard arm/*.c) $(CORE_SRC)
+ARM_OBJ = $(addprefix $(AB)/,$(notdir $(ARM_SRC:.c=.o))) $(AB)/stack.o \
+          $(patsubst $(MBEDTLS)/library/%.c,$(AB)/mb/%.o,$(MB_SRC))
 ifeq ($(ARM),bench)
 ARM_CFLAGS += -DPM_ARM_BIG
 ARM_OBJ += $(AB)/big.o
 endif
+ARM_H   = $(wildcard arm/*.h arm/libc/*.h core/*.h)
 
-$(AB)/%.o: arm/%.c $(wildcard arm/*.h core/*.h) | $(AB)
+$(AB)/%.o: arm/%.c $(ARM_H) | $(AB)
 	$(ARM_CC) $(ARM_CFLAGS) -c $< -o $@
 
-$(AB)/%.o: core/%.c $(wildcard arm/*.h core/*.h) | $(AB)
+$(AB)/%.o: core/%.c $(ARM_H) | $(AB)
 	$(ARM_CC) $(ARM_CFLAGS) -c $< -o $@
+
+$(AB)/%.o: arm/%.s | $(AB)
+	arm-palmos-as -march=armv4t -mthumb-interwork $< -o $@
+
+$(AB)/mb/%.o: $(MBEDTLS)/library/%.c core/pm_mbedtls_config.h | $(AB)
+	@mkdir -p $(dir $@)
+	$(ARM_CC) $(ARM_MBFLAGS) -c $< -o $@
 
 $(AB)/big.c: tools/armblob.py | $(AB)
 	python3 tools/armblob.py --filler $@
@@ -115,11 +133,23 @@ $(AB)/big.c: tools/armblob.py | $(AB)
 $(AB)/big.o: $(AB)/big.c
 	$(ARM_CC) $(ARM_CFLAGS) -c $< -o $@
 
-$(AB)/blob.elf: $(ARM_OBJ) arm/blob.ld
-	arm-palmos-ld -q --gc-sections -T arm/blob.ld -o $@ $(ARM_OBJ) $(shell $(ARM_CC) -print-libgcc-file-name)
+ARM_LD  = arm-palmos-ld --gc-sections
+ARM_LIB = $(shell $(ARM_CC) -print-libgcc-file-name)
 
-$(B)/arm.stamp: $(AB)/blob.elf tools/armblob.py
-	python3 tools/armblob.py $< $(B)
+$(AB)/blob.elf: $(ARM_OBJ) arm/blob.ld
+	$(ARM_LD) -T arm/blob.ld -o $@ $(ARM_OBJ) $(ARM_LIB)
+
+$(AB)/blob-high.elf: $(ARM_OBJ) arm/blob.ld
+	sed 's/\. = 0;/. = 0x10000000;/' arm/blob.ld > $(AB)/blob-high.ld
+	$(ARM_LD) -T $(AB)/blob-high.ld -o $@ $(ARM_OBJ) $(ARM_LIB)
+
+# Linked first, as gas leaves its branches for the linker to fill in.
+$(B)/armf0000.bin: $(AB)/cacheflush.o
+	arm-palmos-ld -Ttext 0 -e pm_cache_flush -o $(AB)/cacheflush.elf $<
+	arm-palmos-objcopy -O binary -j .text $(AB)/cacheflush.elf $@
+
+$(B)/arm.stamp: $(AB)/blob.elf $(AB)/blob-high.elf tools/armblob.py $(B)/armf0000.bin
+	python3 tools/armblob.py $(AB)/blob.elf $(AB)/blob-high.elf $(B)
 	touch $@
 
 $(B) $(PB) $(PB)/raw $(PB)/obj $(AB):
@@ -139,10 +169,6 @@ HOST_INC   = -Icore -I$(MBEDTLS)/include
 HOST_CFLAGS = -O2 -Wall -Wextra $(HOST_INC) $(MB_DEFS) -DPM_BUILD_TIME=$(BUILD_TIME)UL
 MB_CFLAGS  = -O2 -Wall -Icore -I$(MBEDTLS)/include -I$(MBEDTLS)/library $(MB_DEFS)
 
-CORE_SRC = $(wildcard core/*.c)
-# Server files, only for host/pskserver; empty under pMail's config.
-PSKSRV_MB = ssl_tls13_server.c ssl_ticket.c debug.c ssl_debug_helpers_generated.c
-MB_SRC   = $(filter-out $(addprefix $(MBEDTLS)/library/,$(PSKSRV_MB)),$(wildcard $(MBEDTLS)/library/*.c))
 CORE_OBJ = $(patsubst %.c,$(HB)/%.o,$(CORE_SRC))
 MB_OBJ   = $(patsubst %.c,$(HB)/%.o,$(MB_SRC))
 CORE_H   = $(wildcard core/*.h)

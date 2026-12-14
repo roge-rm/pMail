@@ -24,6 +24,10 @@ UInt32 armlet_bss(void);
 UInt32 armlet_relocs(void);
 UInt16 armlet_pieces(void);
 
+/* 1 if the caches were cleaned after loading, 0 in user mode (not done), 2 without 'armf'. */
+UInt32 armlet_flushed(void);
+UInt32 armlet_base(void);   /* the image's address, for the log */
+
 /* Runs op with up to PM_ARM_ARGS arguments; prog is a pm_prog-style 68k function or NULL. */
 UInt32 armlet_call(UInt32 op, const UInt32 *args, UInt16 nargs,
 	int (*prog)(int what, unsigned long n, unsigned long total));
