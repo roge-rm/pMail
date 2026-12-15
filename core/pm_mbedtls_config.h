@@ -34,8 +34,18 @@
 #define MBEDTLS_MPI_MAX_SIZE                 512  /* RSA-4096 roots */
 #define MBEDTLS_MPI_WINDOW_SIZE              2
 #define MBEDTLS_ECP_C
+#ifdef PM_CE
+/*
+ * Windows CE (SH3): Gmail drops a handshake that takes over about 10 s, and
+ * the ECDSA P-256 check of its CertificateVerify was 4.7 s of 11. The
+ * built-in tables for the base point and a wider window for the other.
+ */
+#define MBEDTLS_ECP_WINDOW_SIZE              4
+#define MBEDTLS_ECP_FIXED_POINT_OPTIM        1
+#else
 #define MBEDTLS_ECP_WINDOW_SIZE              2
 #define MBEDTLS_ECP_FIXED_POINT_OPTIM        0
+#endif
 #define MBEDTLS_ECP_NIST_OPTIM
 #define MBEDTLS_ECP_DP_CURVE25519_ENABLED
 #define MBEDTLS_ECP_DP_SECP256R1_ENABLED
@@ -49,6 +59,24 @@
  */
 #if defined(PM_ARM_BLOB) || defined(PM_CE)
 #define MBEDTLS_NO_UDBL_DIVISION
+#endif
+/* CE: bignum's inner multiply in SH3 assembly (ce/mla.asm), using dmulu.l. */
+#if defined(PM_CE)
+unsigned long pm_sh_mla(unsigned long *d, const unsigned long *s, unsigned long n,
+	unsigned long b, unsigned long c);
+#define MULADDC_X1_INIT {
+#define MULADDC_X1_CORE c = pm_sh_mla(d, s, 1, b, c); d++; s++;
+#define MULADDC_X1_STOP }
+#define MULADDC_X8_INIT {
+#define MULADDC_X8_CORE c = pm_sh_mla(d, s, 8, b, c); d += 8; s += 8;
+#define MULADDC_X8_STOP }
+/*
+ * SHCL /O2 gets mbedTLS's 64-bit byte swap wrong (the masks on the high
+ * half are lost), which broke the ticket times in saved TLS sessions.
+ */
+#define MBEDTLS_BSWAP64(x) \
+	((((uint64_t)MBEDTLS_BSWAP32((uint32_t)(x))) << 32) \
+	| (uint64_t)MBEDTLS_BSWAP32((uint32_t)((uint64_t)(x) >> 32)))
 #endif
 #define MBEDTLS_PKCS1_V15
 #define MBEDTLS_PKCS1_V21

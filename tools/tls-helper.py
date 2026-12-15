@@ -3,6 +3,7 @@
 
 Usage: tls-helper.py [--listen ADDR] [--port N] [--refuse CODE] [--reset]
                      [--pair ID:KEY ...] [--psk-port N]
+       tls-helper.py --front HOST:PORT --cert PEM --key PEM [--listen ADDR] [--port N]
 
 The client opens plain TCP and sends "TLS1 host port\\r\\n" (300 bytes at
 most, within 10 s). The helper connects to host:port over TLS, checking the
@@ -22,6 +23,10 @@ psk_ke and psk_dhe_ke, ChaCha20-Poly1305 as pMail offers it, and session
 tickets. Inside it the same TLS1 protocol. This is OpenSSL, not Pollen's
 mbedTLS, so ticket details differ (it sends tickets after the handshake
 and 2 even on a resumption); host/pskserver is the closer stand-in.
+
+--front is something else: a TLS server with the certificate and key given,
+passing the plain bytes to HOST:PORT, so pMail's TLS on the device can reach
+imap-fake.py or smtp-fake.py run with --plain, as if they were Gmail.
 """
 import argparse, asyncio, base64, errno, socket, ssl, struct, sys, time
 
@@ -270,6 +275,37 @@ def psk_context(pairs):
     return ctx
 
 
+async def front(args):
+    """--front: TLS in front of a plain server."""
+    host, _, port = args.front.rpartition(':')
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(args.cert, args.key)
+    helper = Helper(args)
+    count = [0]
+
+    async def session(cr, cw):
+        count[0] += 1
+        who = f'#{count[0]}'
+        tls = cw.get_extra_info('ssl_object')
+        try:
+            sr, sw = await asyncio.open_connection(host, int(port))
+        except OSError as e:
+            log(f'{who} front: no connection to {args.front}: {e}')
+            cw.close()
+            return
+        log(f'{who} front: {tls.version()} {tls.cipher()[0]}, resumed {tls.session_reused}')
+        stats = {'client': 0, 'server': 0}
+        how, exc = await helper.pump(cr, cw, sr, sw, stats)
+        cw.close()
+        sw.close()
+        log(f'{who} front ended: {how}, {stats["client"]} bytes up, {stats["server"]} down')
+
+    server = await asyncio.start_server(session, args.listen, args.port, ssl=ctx)
+    addr = server.sockets[0].getsockname()
+    log(f'listening on {addr[0]}:{addr[1]}')
+    await server.serve_forever()
+
+
 async def main():
     ap = argparse.ArgumentParser(description='Stand-in for Pollen\'s TLS helper.')
     ap.add_argument('--listen', default='127.0.0.1', help='address to listen on (default 127.0.0.1)')
@@ -282,7 +318,15 @@ async def main():
                     help='a paired device for the PSK listener')
     ap.add_argument('--psk-port', type=int, default=4444,
                     help='PSK listener port, 0 for any free one (default 4444)')
+    ap.add_argument('--front', metavar='HOST:PORT', help='TLS in front of this plain server')
+    ap.add_argument('--cert', help='--front: the server certificate chain (PEM)')
+    ap.add_argument('--key', help='--front: its key (PEM)')
     args = ap.parse_args()
+    if args.front:
+        if not args.cert or not args.key:
+            ap.error('--front needs --cert and --key')
+        await front(args)
+        return
     pairs = {}
     for p in args.pair:
         ident, _, key = p.partition(':')

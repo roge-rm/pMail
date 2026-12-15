@@ -11,4 +11,41 @@ int pm_ce_prog(int what, unsigned long n, unsigned long total);
 /* Moves the record stores' folder and the seed file (ASCII paths, either may be NULL). */
 void pm_ce_set_dir(const char *dir, const char *seed);
 
+/* The app's HINSTANCE, set by WinMain (CE 2.0 has no GetModuleHandle). */
+extern void *pm_ce_inst;
+
+/* Where network messages go ("Looking up ...", "Dial: ..."), NULL for nowhere. */
+extern void (*pm_ce_log)(const char *msg);
+
+/*
+ * The Remote Networking link. pm_ce_net_open does nothing when a RAS
+ * connection is already up (pMail's or one the user started); else it
+ * dials entry (a Remote Networking entry name) and waits within timeout_ms
+ * (0: no limit), asking pm_prog so Escape stops it. With no entry it
+ * returns PM_OK and leaves it to the connect, as a network card has no RAS
+ * link. pm_ce_net_close hangs up a link pMail dialled.
+ */
+int pm_ce_net_open(const char *entry, unsigned long timeout_ms);
+void pm_ce_net_close(void);
+
+#define PM_CE_LINK_NONE      0   /* no RAS connection known */
+#define PM_CE_LINK_DIALLING  1
+#define PM_CE_LINK_UP        2
+#define PM_CE_LINK_DOWN      3   /* the one pMail knew has gone */
+int pm_ce_link_state(void);
+
+/* The Remote Networking entries, joined by commas into out. Returns how many, -1 on error. */
+int pm_ce_ras_entries(char *out, unsigned long max);
+
+/* The TAPI lines (modems and the like, the device names RAS takes), joined by commas. */
+int pm_ce_lines(char *out, unsigned long max);
+
+/*
+ * Makes (or replaces) a Remote Networking entry: PPP with the server's IP
+ * address and DNS, type "modem" or "direct", device a TAPI line name like
+ * "Hayes Compatible on COM1". Returns 0 or the RAS error.
+ */
+int pm_ce_ras_make(const char *entry, const char *type, const char *device,
+	const char *phone);
+
 #endif

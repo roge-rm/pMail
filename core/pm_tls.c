@@ -26,9 +26,16 @@ static const uint16_t groups[] = {
 };
 
 /* What Gmail's chains are signed with, and what its servers sign with. */
+/*
+ * The CE build leaves ECDSA out, so Gmail sends its RSA chain: verifying
+ * its ECDSA signature takes 2.7 s on the 360LX, RSA-2048 0.5 s, and
+ * Gmail drops a handshake that takes over about 10 s.
+ */
 static const uint16_t sig_algs[] = {
+#ifndef PM_CE
 	MBEDTLS_TLS1_3_SIG_ECDSA_SECP256R1_SHA256,
 	MBEDTLS_TLS1_3_SIG_ECDSA_SECP384R1_SHA384,
+#endif
 	MBEDTLS_TLS1_3_SIG_RSA_PSS_RSAE_SHA256,
 	MBEDTLS_TLS1_3_SIG_RSA_PSS_RSAE_SHA384,
 	MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA256,

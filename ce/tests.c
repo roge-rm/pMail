@@ -8,13 +8,14 @@
  *
  * The window lists the tests as they go; when all are done a black block
  * fills its lower part, which tools/frond-run.py waits for. With a command
- * line, only the tests whose names are in it run.
+ * line, only the tests whose names are in it run; "net" runs only when named.
  */
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "testce.h"
+#include "plat_ce.h"
 
 int test_core_main(int argc, char **argv);
 int test_dns_main(int argc, char **argv);
@@ -24,6 +25,7 @@ int test_psk_main(int argc, char **argv);
 int test_imap_main(int argc, char **argv);
 int test_smtp_main(int argc, char **argv);
 int bench_main(int argc, char **argv);
+int net_main(int argc, char **argv);
 
 static const struct {
 	const char *name;
@@ -37,6 +39,7 @@ static const struct {
 	{ "imap", test_imap_main },
 	{ "smtp", test_smtp_main },
 	{ "bench", bench_main },
+	{ "net", net_main },   /* only when named: it needs frond-run.py's servers */
 };
 #define NTESTS (sizeof tests / sizeof tests[0])
 
@@ -130,6 +133,118 @@ clock_after_build(void)
 	}
 }
 
+void
+pm_ce_press_escape(void)
+{
+	keybd_event(VK_ESCAPE, 0, 0, 0);
+	keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, 0);
+}
+
+int
+pm_ce_set_clock(unsigned long t)
+{
+	SYSTEMTIME st;
+	FILETIME ft;
+	unsigned __int64 v;
+
+	v = ((unsigned __int64)t + 11644473600ui64) * 10000000;
+	ft.dwLowDateTime = (DWORD)v;
+	ft.dwHighDateTime = (DWORD)(v >> 32);
+	return FileTimeToSystemTime(&ft, &st) && SetSystemTime(&st);
+}
+
+/* Prints the values of one registry key, and its subkeys below it, indented. */
+static void
+dump_key(HKEY k, int depth)
+{
+	WCHAR name[64], wval[128];
+	BYTE data[256];
+	char line[200], v[128], pad[8];
+	DWORD i, nlen, dlen, type;
+	HKEY sub;
+
+	memset(pad, ' ', sizeof pad);
+	pad[depth * 2 < 7 ? depth * 2 : 7] = 0;
+
+	for (i = 0;; i++) {
+		nlen = 64;
+		dlen = sizeof data;
+		if (RegEnumValue(k, i, name, &nlen, NULL, &type, data, &dlen) != ERROR_SUCCESS) {
+			break;
+		}
+		if (type == REG_DWORD) {
+			sprintf(v, "dword %lu", (unsigned long)*(DWORD *)data);
+		} else if (type == REG_SZ || type == REG_MULTI_SZ) {
+			memset(wval, 0, sizeof wval);
+			memcpy(wval, data, dlen < sizeof wval - 2 ? dlen : sizeof wval - 2);
+			WideCharToMultiByte(CP_ACP, 0, wval, -1, v, sizeof v, NULL, NULL);
+		} else {
+			sprintf(v, "type %lu, %lu bytes", (unsigned long)type, (unsigned long)dlen);
+		}
+		WideCharToMultiByte(CP_ACP, 0, name, -1, line, 64, NULL, NULL);
+		printf("  %s%s = %s\n", pad, line, v);
+	}
+	for (i = 0;; i++) {
+		nlen = 64;
+		if (RegEnumKeyEx(k, i, name, &nlen, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) {
+			break;
+		}
+		WideCharToMultiByte(CP_ACP, 0, name, -1, line, 64, NULL, NULL);
+		printf("  %s[%s]\n", pad, line);
+		if (depth < 3 && RegOpenKeyEx(k, name, 0, 0, &sub) == ERROR_SUCCESS) {
+			dump_key(sub, depth + 1);
+			RegCloseKey(sub);
+		}
+	}
+}
+
+void
+pm_ce_reg_dump(const char *path)
+{
+	WCHAR w[128];
+	HKEY k;
+
+	MultiByteToWideChar(CP_ACP, 0, path, -1, w, 128);
+	printf("  HKLM\\%s:\n", path);
+	if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, w, 0, 0, &k) != ERROR_SUCCESS) {
+		printf("  (none)\n");
+		return;
+	}
+	dump_key(k, 1);
+	RegCloseKey(k);
+}
+
+static int
+set_sz(HKEY k, const WCHAR *name, const char *val)
+{
+	WCHAR w[128];
+	int n;
+
+	n = MultiByteToWideChar(CP_ACP, 0, val, -1, w, 128);
+	return n > 0 && RegSetValueEx(k, name, 0, REG_SZ, (BYTE *)w, n * sizeof(WCHAR)) == ERROR_SUCCESS;
+}
+
+int
+pm_ce_ext_modem(const char *key, const char *port, const char *friendly)
+{
+	WCHAR w[128];
+	char path[100];
+	HKEY k;
+	DWORD disp, one = 1;
+	int ok;
+
+	sprintf(path, "ExtModems\\%.80s", key);
+	MultiByteToWideChar(CP_ACP, 0, path, -1, w, 128);
+	if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, w, 0, NULL, 0, 0, NULL, &k, &disp) != ERROR_SUCCESS) {
+		return 0;
+	}
+	ok = set_sz(k, L"Port", port) && set_sz(k, L"FriendlyName", friendly)
+		&& set_sz(k, L"Tsp", "unimodem.dll")
+		&& RegSetValueEx(k, L"DeviceType", 0, REG_DWORD, (BYTE *)&one, sizeof one) == ERROR_SUCCESS;
+	RegCloseKey(k);
+	return ok;
+}
+
 static DWORD code, status;
 
 static int
@@ -207,6 +322,7 @@ WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show_cmd)
 	MSG msg;
 
 	(void)prev;
+	pm_ce_inst = inst;
 	GetModuleFileNameW(inst, path, MAX_PATH);
 	for (i = wcslen(path); i > 0 && path[i] != L'\\'; i--) {
 	}
@@ -231,7 +347,7 @@ WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show_cmd)
 
 	all = cmd == NULL || cmd[0] == 0;
 	for (k = 0; k < NTESTS; k++) {
-		if (!all && !wanted(cmd, tests[k].name)) {
+		if (all ? strcmp(tests[k].name, "net") == 0 : !wanted(cmd, tests[k].name)) {
 			continue;
 		}
 		sprintf(line, "%s...", tests[k].name);

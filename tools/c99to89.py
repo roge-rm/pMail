@@ -199,10 +199,12 @@ class Conv:
                 continue
             if depth == 0 and x == '=':
                 # initialiser: to the next ',' or ';' at depth 0
+                arr = self.t(k - 1) == ']'
                 k += 1
                 if self.t(k) == '{':
                     e = self.match(k)
-                    self.init(k, e, self.decl_type(base, start))
+                    ty = self.decl_type(base, start)
+                    self.init(k, e, ['@array', ty] if arr else ty)
                     k = e + 1
                 else:
                     e = self.expr_end(k, (',', ';'))
@@ -366,12 +368,14 @@ class Conv:
             elems.append((j, e))
             j = e + 1
         desig = [(a, b) for a, b in elems if self.t(a) in ('.', '[')]
+        # an array's elements all have its element type
+        arr = ty[1] if ty and ty[0] == '@array' else None
         if not desig:
             # recurse into nested braces positionally, with what we know
-            mem = self.resolve(ty) if ty else None
+            mem = self.resolve(ty) if ty and arr is None else None
             for n, (a, b) in enumerate(elems):
                 if self.t(a) == '{':
-                    sub = None
+                    sub = arr
                     if mem is not None and n < len(mem):
                         sub = mem[n][1]
                     self.init(a, self.match(a), sub)
@@ -389,14 +393,14 @@ class Conv:
                     self.fail(a, 'array index not worked out')
                 v0 = c + 2
                 if self.t(v0) == '{':
-                    self.init(v0, self.match(v0), None)
+                    self.init(v0, self.match(v0), arr)
                 vals[n] = (v0, b)
             parts = []
             for n in range(max(vals) + 1):
                 parts.append(self.text_range(*vals[n]) if n in vals else '0')
             self.replace_inside(k, end, parts)
             return
-        mem = self.resolve(ty) if ty else None
+        mem = self.resolve(ty) if ty and arr is None else None
         if mem is None:
             self.fail(k, 'designated initialiser for a type not known')
         names = [m[0] for m in mem]

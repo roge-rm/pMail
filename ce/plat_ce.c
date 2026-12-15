@@ -1,7 +1,7 @@
 /*
  * pm_plat on Windows CE 2.0 (the HP 360LX): files in the object store, the
- * system clock and tick, timer and input entropy. No network yet (11b2):
- * the socket calls fail.
+ * system clock and tick, timer and input entropy, Winsock 1.1 sockets and
+ * the Remote Networking (RAS) link.
  *
  * Record stores are folders under \pMail, one file per record named r0, r1,
  * ..., as on the host. The random seed is \pMail\seed.bin.
@@ -11,10 +11,14 @@
  * pm_ce_set_dir move the stores and seed elsewhere.
  */
 #include <windows.h>
+#include <winsock.h>
+#include <ras.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "pm_plat.h"
 #include "pm_prog.h"
+#include "pm_dns.h"
 #include "plat_ce.h"
 
 /* In coredll on CE 2.0 but not in these SDK headers: the kernel random number and idle ms. */
@@ -74,41 +78,369 @@ pm_ce_stir(unsigned long v)
 	pool_count++;
 }
 
-/* ---- sockets, until 11b2 ---- */
+/* Socket waits ask pm_prog this often, so Escape stops them. */
+#define SLICE_MS     100UL
+/* and check the link every this many slices. */
+#define LINK_SLICES  10
+/* Largest single send. */
+#define SEND_MAX     4096
+#define MAX_SOCKS    8
+/* Longest host name, as PM_TLS_HOST_MAX. */
+#define HOST_MAX     64
+/* Tries per DNS server, and the wait for each when there's no limit. */
+#define DNS_TRIES    2
+#define DNS_TRY_MS   5000UL
+/* dns_lookup couldn't start (no server found, no UDP socket). */
+#define DNS_NOT_RUN  1
 
-long
-pm_plat_connect(const char *host, unsigned short port, unsigned long timeout_ms)
+/* ---- the link: Remote Networking (RAS) ---- */
+
+/*
+ * CE 2.0 exports the RAS API from coredll: RasEnumEntries, RasDial,
+ * RasGetConnectStatus, RasEnumConnections, RasHangUp, RasGetEntryProperties
+ * and RasSetEntryProperties. pMail can make an entry and dial it itself, or
+ * use a connection the user started from Remote Networking.
+ */
+
+/* The RAS connection pMail dialled or found, and whether it dialled it. */
+static HRASCONN ras_conn;
+static int ras_ours;
+static HWND ras_win;
+void *pm_ce_inst;
+static DWORD ras_state, ras_error;
+
+void (*pm_ce_log)(const char *msg);
+
+static void
+say(const char *msg)
 {
-	(void)host;
-	(void)port;
-	(void)timeout_ms;
-	return PM_ERR_CONNECT;
+	if (pm_ce_log != NULL) {
+		pm_ce_log(msg);
+	}
 }
 
-long
-pm_plat_send(long sock, const void *buf, unsigned long len, unsigned long timeout_ms)
+/* ASCII to wide into a fixed field, cut to max - 1. */
+static void
+wcopy(WCHAR *out, int max, const char *s)
 {
-	(void)sock;
-	(void)buf;
-	(void)len;
-	(void)timeout_ms;
-	return PM_ERR_LOST;
+	int i;
+
+	for (i = 0; s != NULL && s[i] && i + 1 < max; i++) {
+		out[i] = (WCHAR)(unsigned char)s[i];
+	}
+	out[i] = 0;
 }
 
-long
-pm_plat_recv(long sock, void *buf, unsigned long len, unsigned long timeout_ms)
+static void
+narrow(char *out, int max, const WCHAR *w)
 {
-	(void)sock;
-	(void)buf;
-	(void)len;
-	(void)timeout_ms;
-	return PM_ERR_LOST;
+	int i;
+
+	for (i = 0; w[i] && i + 1 < max; i++) {
+		out[i] = w[i] < 128 ? (char)w[i] : '?';
+	}
+	out[i] = 0;
+}
+
+static const char *ras_state_name(DWORD s);
+
+/* RasDial's WM_RASDIALEVENT: wParam the state, lParam the error. Logs each one. */
+static LRESULT CALLBACK
+ras_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
+{
+	char line[60];
+
+	if (msg == WM_RASDIALEVENT) {
+		ras_state = (DWORD)wp;
+		ras_error = (DWORD)lp;
+		sprintf(line, "Dial: %s (%lu)", ras_state_name(ras_state), (unsigned long)ras_state);
+		say(line);
+		return 0;
+	}
+	return DefWindowProcW(w, msg, wp, lp);
+}
+
+/* The connected RAS connection, if there is one (any entry). */
+static HRASCONN
+ras_connected(char *name, int max)
+{
+	RASCONN rc[4];
+	RASCONNSTATUS st;
+	DWORD size, n, i;
+
+	memset(rc, 0, sizeof rc);
+	rc[0].dwSize = sizeof rc[0];
+	size = sizeof rc;
+	n = 0;
+	if (RasEnumConnections(rc, &size, &n) != 0) {
+		return NULL;
+	}
+	for (i = 0; i < n && i < 4; i++) {
+		memset(&st, 0, sizeof st);
+		st.dwSize = sizeof st;
+		if (RasGetConnectStatus(rc[i].hrasconn, &st) == 0 && st.rasconnstate == RASCS_Connected) {
+			if (name != NULL) {
+				narrow(name, max, rc[i].szEntryName);
+			}
+			return rc[i].hrasconn;
+		}
+	}
+	return NULL;
+}
+
+int
+pm_ce_link_state(void)
+{
+	RASCONNSTATUS st;
+
+	if (ras_conn == NULL) {
+		ras_conn = ras_connected(NULL, 0);
+		return ras_conn != NULL ? PM_CE_LINK_UP : PM_CE_LINK_NONE;
+	}
+	memset(&st, 0, sizeof st);
+	st.dwSize = sizeof st;
+	if (RasGetConnectStatus(ras_conn, &st) != 0) {
+		ras_conn = NULL;
+		ras_ours = 0;
+		return PM_CE_LINK_DOWN;
+	}
+	if (st.rasconnstate == RASCS_Connected) {
+		return PM_CE_LINK_UP;
+	}
+	return st.rasconnstate == RASCS_Disconnected || st.dwError != 0
+		? PM_CE_LINK_DOWN : PM_CE_LINK_DIALLING;
+}
+
+int
+pm_ce_ras_entries(char *out, unsigned long max)
+{
+	RASENTRYNAME e[16];
+	DWORD size, n, i;
+	unsigned long at;
+	char name[RAS_MaxEntryName + 1];
+
+	memset(e, 0, sizeof e);
+	e[0].dwSize = sizeof e[0];
+	size = sizeof e;
+	n = 0;
+	if (max > 0) {
+		out[0] = 0;
+	}
+	if (RasEnumEntries(NULL, NULL, e, &size, &n) != 0) {
+		return -1;
+	}
+	at = 0;
+	for (i = 0; i < n && i < 16; i++) {
+		narrow(name, sizeof name, e[i].szEntryName);
+		if (at + strlen(name) + 2 < max) {
+			if (at > 0) {
+				out[at++] = ',';
+			}
+			strcpy(out + at, name);
+			at += strlen(name);
+		}
+	}
+	return (int)n;
+}
+
+int
+pm_ce_ras_make(const char *entry, const char *type, const char *device,
+	const char *phone)
+{
+	RASENTRY re;
+	RASDIALPARAMS dp;
+	WCHAR name[RAS_MaxEntryName + 1];
+	DWORD r;
+
+	wcopy(name, RAS_MaxEntryName + 1, entry);
+	memset(&re, 0, sizeof re);
+	re.dwSize = sizeof re;
+	re.dwfOptions = RASEO_RemoteDefaultGateway | RASEO_IpHeaderCompression
+		| RASEO_SwCompression;
+	re.dwCountryID = 1;
+	re.dwCountryCode = 1;
+	wcopy(re.szLocalPhoneNumber, RAS_MaxPhoneNumber + 1, phone);
+	re.dwfNetProtocols = RASNP_Ip;
+	re.dwFramingProtocol = RASFP_Ppp;
+	wcopy(re.szDeviceType, RAS_MaxDeviceType + 1, type);
+	wcopy(re.szDeviceName, RAS_MaxDeviceName + 1, device);
+	r = RasSetEntryProperties(NULL, name, (LPBYTE)&re, sizeof re, NULL, 0);
+	if (r != 0) {
+		return (int)r;
+	}
+	memset(&dp, 0, sizeof dp);
+	dp.dwSize = sizeof dp;
+	wcscpy(dp.szEntryName, name);
+	return (int)RasSetEntryDialParams(NULL, &dp, FALSE);
+}
+
+static void CALLBACK
+line_cb(DWORD dev, DWORD msg, DWORD inst, DWORD p1, DWORD p2, DWORD p3)
+{
+	(void)dev; (void)msg; (void)inst; (void)p1; (void)p2; (void)p3;
+}
+
+int
+pm_ce_lines(char *out, unsigned long max)
+{
+	HLINEAPP app;
+	DWORD n, i, ver;
+	LINEEXTENSIONID ext;
+	LINEDEVCAPS *caps;
+	DWORD buf[256];
+	char name[64];
+	unsigned long at;
+
+	if (max > 0) {
+		out[0] = 0;
+	}
+	n = 0;
+	if (lineInitialize(&app, (HINSTANCE)pm_ce_inst, line_cb, L"pMail", &n) != 0) {
+		return -1;
+	}
+	at = 0;
+	for (i = 0; i < n; i++) {
+		if (lineNegotiateAPIVersion(app, i, 0x00010003, 0x00020000, &ver, &ext) != 0) {
+			continue;
+		}
+		caps = (LINEDEVCAPS *)buf;
+		memset(buf, 0, sizeof buf);
+		caps->dwTotalSize = sizeof buf;
+		if (lineGetDevCaps(app, i, ver, 0, caps) != 0 || caps->dwLineNameSize == 0) {
+			continue;
+		}
+		narrow(name, sizeof name, (WCHAR *)((char *)caps + caps->dwLineNameOffset));
+		if (at + strlen(name) + 2 < max) {
+			if (at > 0) {
+				out[at++] = ',';
+			}
+			strcpy(out + at, name);
+			at += strlen(name);
+		}
+	}
+	lineShutdown(app);
+	return (int)n;
+}
+
+static const char *
+ras_state_name(DWORD s)
+{
+	switch (s) {
+	case RASCS_OpenPort: return "opening the port";
+	case RASCS_PortOpened: return "port open";
+	case RASCS_ConnectDevice: return "dialling";
+	case RASCS_DeviceConnected: return "connected to the modem";
+	case RASCS_AllDevicesConnected: return "starting PPP";
+	case RASCS_Authenticate: return "logging on";
+	case RASCS_AuthNotify: return "logon answer";
+	case RASCS_AuthProject: return "setting up IP";
+	case RASCS_Authenticated: return "logged on";
+	case RASCS_Connected: return "connected";
+	case RASCS_Disconnected: return "disconnected";
+	default: return "working";
+	}
+}
+
+int
+pm_ce_net_open(const char *entry, unsigned long timeout_ms)
+{
+	RASDIALPARAMS dp;
+	WNDCLASSW wc;
+	BOOL saved;
+	DWORD r, start;
+	char msg[80], name[RAS_MaxEntryName + 1];
+	int st;
+
+	st = pm_ce_link_state();
+	if (st == PM_CE_LINK_UP) {
+		if (ras_conn != NULL && !ras_ours) {
+			ras_connected(name, sizeof name);
+			sprintf(msg, "Using the connection %s", name);
+			say(msg);
+		}
+		return PM_OK;
+	}
+	if (entry == NULL || entry[0] == 0) {
+		/* Nothing to dial: maybe a network card, which RAS doesn't see. */
+		return PM_OK;
+	}
+	if (ras_win == NULL) {
+		memset(&wc, 0, sizeof wc);
+		wc.lpfnWndProc = ras_proc;
+		wc.hInstance = (HINSTANCE)pm_ce_inst;
+		wc.lpszClassName = L"pMailRas";
+		RegisterClassW(&wc);
+		ras_win = CreateWindowExW(0, L"pMailRas", L"", 0, 0, 0, 0, 0, NULL, NULL,
+			wc.hInstance, NULL);
+		if (ras_win == NULL) {
+			return PM_ERR_CONNECT;
+		}
+	}
+	memset(&dp, 0, sizeof dp);
+	dp.dwSize = sizeof dp;
+	wcopy(dp.szEntryName, RAS_MaxEntryName + 1, entry);
+	saved = FALSE;
+	RasGetEntryDialParams(NULL, &dp, &saved);
+	sprintf(msg, "Dialling %s", entry);
+	say(msg);
+	ras_conn = NULL;
+	ras_state = RASCS_OpenPort;
+	ras_error = 0;
+	r = RasDial(NULL, NULL, &dp, 0xFFFFFFFFUL, ras_win, &ras_conn);
+	memset(&dp, 0, sizeof dp);   /* the password, if the entry kept one */
+	if (r != 0) {
+		sprintf(msg, "RasDial: error %lu", (unsigned long)r);
+		say(msg);
+		if (ras_conn != NULL) {
+			RasHangUp(ras_conn);
+			ras_conn = NULL;
+		}
+		return PM_ERR_CONNECT;
+	}
+	ras_ours = 1;
+	start = GetTickCount();
+	for (;;) {
+		/* pm_prog pumps messages, so WM_RASDIALEVENT gets here too. */
+		if (pm_prog(PM_PROG_ALIVE, 0, 0)) {
+			pm_ce_net_close();
+			return PM_ERR_CANCEL;
+		}
+		st = pm_ce_link_state();
+		if (st == PM_CE_LINK_UP) {
+			sprintf(msg, "Dial: up in %lu ms", (unsigned long)(GetTickCount() - start));
+			say(msg);
+			return PM_OK;
+		}
+		if (st == PM_CE_LINK_DOWN || ras_error != 0) {
+			sprintf(msg, "Dial: failed, error %lu", (unsigned long)ras_error);
+			say(msg);
+			pm_ce_net_close();
+			return PM_ERR_CONNECT;
+		}
+		if (timeout_ms != 0 && GetTickCount() - start >= timeout_ms) {
+			say("Dial: no connection in time");
+			pm_ce_net_close();
+			return PM_ERR_TIMEOUT;
+		}
+		Sleep(SLICE_MS);
+	}
 }
 
 void
-pm_plat_close(long sock)
+pm_ce_net_close(void)
 {
-	(void)sock;
+	DWORD start;
+
+	if (ras_conn != NULL && ras_ours) {
+		RasHangUp(ras_conn);
+		/* The port stays busy until the hang-up is through. */
+		start = GetTickCount();
+		while (pm_ce_link_state() != PM_CE_LINK_DOWN && GetTickCount() - start < 5000) {
+			Sleep(50);
+		}
+	}
+	ras_conn = NULL;
+	ras_ours = 0;
 }
 
 int
@@ -119,7 +451,517 @@ pm_plat_link_up(void)
 		return 0;
 	}
 #endif
-	return 1;
+	/* Only a RAS link pMail knows of can be seen to go down. */
+	return ras_conn == NULL || pm_ce_link_state() != PM_CE_LINK_DOWN;
+}
+
+/* ---- sockets: Winsock 1.1 ---- */
+
+/* pm_plat handles are indexes here; a SOCKET may not fit a positive long. */
+static SOCKET socks[MAX_SOCKS];
+static int socks_used[MAX_SOCKS];
+
+static SOCKET
+sock_of(long h)
+{
+	return h >= 0 && h < MAX_SOCKS && socks_used[h] ? socks[h] : INVALID_SOCKET;
+}
+
+static int
+map_wsa(int e, int dflt)
+{
+	switch (e) {
+	case WSAETIMEDOUT:
+		return PM_ERR_TIMEOUT;
+	case WSAECONNRESET:
+	case WSAECONNABORTED:
+		return PM_ERR_RESET;
+	case WSAENOBUFS:
+		return PM_ERR_NOMEM;
+	default:
+		return dflt;
+	}
+}
+
+static void
+say_err(const char *what, int e)
+{
+	char s[64];
+
+	sprintf(s, "%s: Winsock error %ld", what, (long)e);
+	say(s);
+}
+
+/*
+ * Waits up to ms (0: no limit) for s to have data (or room, or a connect's
+ * end, for write), asking pm_prog every SLICE_MS. PM_OK when it's ready,
+ * PM_ERR_TIMEOUT, PM_ERR_CANCEL, PM_ERR_LOST when the link went, or an
+ * error. *failed (if given) says a connect failed, from the except set.
+ */
+static int
+wait_sock(SOCKET s, int write, unsigned long ms, int *failed)
+{
+	fd_set rd, wr, ex;
+	struct timeval tv;
+	DWORD start;
+	int n, slices;
+
+	if (failed != NULL) {
+		*failed = 0;
+	}
+	start = GetTickCount();
+	slices = 0;
+	for (;;) {
+		if (pm_prog(PM_PROG_ALIVE, 0, 0)) {
+			return PM_ERR_CANCEL;
+		}
+		if (++slices >= LINK_SLICES) {
+			slices = 0;
+			if (!pm_plat_link_up()) {
+				say("Link down while waiting");
+				return PM_ERR_LOST;
+			}
+		}
+		FD_ZERO(&rd);
+		FD_ZERO(&wr);
+		FD_ZERO(&ex);
+		FD_SET(s, write ? &wr : &rd);
+		FD_SET(s, &ex);
+		tv.tv_sec = 0;
+		tv.tv_usec = SLICE_MS * 1000;
+		n = select(0, &rd, &wr, &ex, &tv);
+		if (n > 0) {
+			if (FD_ISSET(s, &ex)) {
+				if (failed != NULL) {
+					*failed = 1;
+					return PM_OK;
+				}
+				return PM_ERR_LOST;
+			}
+			return PM_OK;
+		}
+		if (n < 0) {
+			say_err("Select", WSAGetLastError());
+			return map_wsa(WSAGetLastError(), PM_ERR_LOST);
+		}
+		if (ms != 0 && GetTickCount() - start >= ms) {
+			return PM_ERR_TIMEOUT;
+		}
+	}
+}
+
+/* Connects without blocking, asking pm_prog in each wait so it can be stopped. */
+static int
+connect_sock(SOCKET s, struct sockaddr_in *addr, unsigned long ms)
+{
+	u_long on;
+	DWORD start;
+	int r, e, failed, len;
+
+	on = 1;
+	if (ioctlsocket(s, FIONBIO, &on) != 0) {
+		/* Can't be stopped then, but it still connects. */
+		say_err("Non-blocking", WSAGetLastError());
+		if (connect(s, (struct sockaddr *)addr, sizeof *addr) != 0) {
+			say_err("Connect", WSAGetLastError());
+			return map_wsa(WSAGetLastError(), PM_ERR_CONNECT);
+		}
+		return PM_OK;
+	}
+	if (connect(s, (struct sockaddr *)addr, sizeof *addr) == 0) {
+		return PM_OK;
+	}
+	e = WSAGetLastError();
+	if (e != WSAEWOULDBLOCK && e != WSAEINPROGRESS) {
+		say_err("Connect", e);
+		return map_wsa(e, PM_ERR_CONNECT);
+	}
+	start = GetTickCount();
+	for (;;) {
+		r = wait_sock(s, 1, SLICE_MS, &failed);
+		if (r == PM_ERR_CANCEL) {
+			return r;
+		}
+		if (r == PM_ERR_LOST) {
+			say("Link down while connecting");
+			return PM_ERR_CONNECT;
+		}
+		if (r == PM_OK) {
+			if (!failed) {
+				return PM_OK;
+			}
+			e = 0;
+			len = sizeof e;
+			getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&e, &len);
+			say_err("Connect", e);
+			return map_wsa(e, PM_ERR_CONNECT);
+		}
+		if (r != PM_ERR_TIMEOUT) {
+			return PM_ERR_CONNECT;
+		}
+		if (ms != 0 && GetTickCount() - start >= ms) {
+			say("Connect: no answer in time");
+			return PM_ERR_CONNECT;
+		}
+	}
+}
+
+/* A DNS query ID from the entropy pool and the clock. */
+static unsigned short
+dns_id(void)
+{
+	DWORD v;
+	int i;
+
+	v = GetTickCount() ^ (Random() << 16);
+	for (i = 0; i < POOL_LEN; i++) {
+		v = ((v << 5) | (v >> 27)) ^ pool[i];
+	}
+	return (unsigned short)(v ^ (v >> 16));
+}
+
+/* "a.b.c.d" (wide) to an address in network order, 0 if it isn't one. */
+static DWORD
+wide_ip(const WCHAR *w)
+{
+	char a[20];
+	unsigned char ip[4];
+
+	narrow(a, sizeof a, w);
+	if (!pm_dns_ipv4(a, ip)) {
+		return 0;
+	}
+	return *(DWORD *)ip;
+}
+
+static void
+add_srv(DWORD *srv, int *n, DWORD v)
+{
+	if (v != 0 && v != 0xFFFFFFFFUL && *n < 2 && (*n == 0 || srv[0] != v)) {
+		srv[(*n)++] = v;
+	}
+}
+
+/*
+ * The DNS servers TCP/IP was given: HKLM\Comm\<adapter>\Parms\TcpIp\DNS
+ * (REG_MULTI_SZ, or a string), the PPP adapter's from IPCP first if it has
+ * them, then the connected RAS entry's own if it sets them.
+ */
+static int
+dns_servers(DWORD srv[2])
+{
+	WCHAR key[80], sub[40], val[64];
+	RASENTRY re;
+	RASCONN rc[1];
+	HKEY comm, k;
+	DWORD i, len, type, size, n1;
+	WCHAR *p;
+	int n;
+
+	n = 0;
+	if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Comm", 0, 0, &comm) == ERROR_SUCCESS) {
+		for (i = 0; n < 2; i++) {
+			len = sizeof sub / sizeof sub[0];
+			if (RegEnumKeyExW(comm, i, sub, &len, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) {
+				break;
+			}
+			wsprintfW(key, L"Comm\\%s\\Parms\\TcpIp", sub);
+			if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, 0, &k) != ERROR_SUCCESS) {
+				continue;
+			}
+			size = sizeof val - sizeof val[0];
+			memset(val, 0, sizeof val);
+			if (RegQueryValueExW(k, L"DNS", NULL, &type, (BYTE *)val, &size) == ERROR_SUCCESS
+				&& (type == REG_MULTI_SZ || type == REG_SZ))
+			{
+				for (p = val; *p && p < val + 60; p += wcslen(p) + 1) {
+					add_srv(srv, &n, wide_ip(p));
+				}
+			}
+			RegCloseKey(k);
+		}
+		RegCloseKey(comm);
+	}
+	if (n < 2 && ras_conn != NULL) {
+		memset(rc, 0, sizeof rc);
+		rc[0].dwSize = sizeof rc[0];
+		size = sizeof rc;
+		n1 = 0;
+		memset(&re, 0, sizeof re);
+		re.dwSize = sizeof re;
+		size = sizeof rc;
+		if (RasEnumConnections(rc, &size, &n1) == 0 && n1 > 0) {
+			size = sizeof re;
+			if (RasGetEntryProperties(NULL, rc[0].szEntryName, (LPBYTE)&re, &size, NULL, NULL) == 0
+				&& (re.dwfOptions & RASEO_SpecificNameServers))
+			{
+				add_srv(srv, &n, *(DWORD *)&re.ipaddrDns);
+				add_srv(srv, &n, *(DWORD *)&re.ipaddrDnsAlt);
+			}
+		}
+	}
+	return n;
+}
+
+static unsigned char dns_msg[PM_DNS_MSG_MAX];
+
+/*
+ * Looks host up over UDP, each server asked DNS_TRIES times in turn within
+ * ms (0: DNS_TRY_MS a try), waiting with wait_sock so Escape stops it.
+ * PM_OK with the address in addr, a PM_ERR_ code, or DNS_NOT_RUN when it
+ * couldn't start. As palm/plat_palm.c's dns_lookup.
+ */
+static int
+dns_lookup(const char *host, unsigned char addr[4], unsigned long ms)
+{
+	unsigned char q[PM_DNS_QUERY_MAX(HOST_MAX)];
+	struct sockaddr_in to, from;
+	unsigned char *b;
+	char msg[48];
+	DWORD srv[2], start, tstart, gone, each;
+	SOCKET s;
+	unsigned short id;
+	int nsrv, qlen, i, tries, r, res, n, fromlen;
+	u_long on;
+
+	nsrv = dns_servers(srv);
+	if (nsrv == 0) {
+		say("DNS: no server found, Winsock looks it up");
+		return DNS_NOT_RUN;
+	}
+	id = dns_id();
+	qlen = pm_dns_query(q, sizeof q, host, id);
+	if (qlen < 0) {
+		return PM_ERR_DNS;
+	}
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s == INVALID_SOCKET) {
+		say_err("DNS socket", WSAGetLastError());
+		return DNS_NOT_RUN;
+	}
+	on = 1;
+	ioctlsocket(s, FIONBIO, &on);
+	start = GetTickCount();
+	tries = nsrv * DNS_TRIES;
+	res = PM_ERR_TIMEOUT;
+	for (i = 0; i < tries; i++) {
+		each = DNS_TRY_MS;
+		if (ms != 0) {
+			gone = GetTickCount() - start;
+			if (gone >= ms) {
+				break;
+			}
+			each = (ms - gone) / (tries - i);
+		}
+		b = (unsigned char *)&srv[i % nsrv];
+		sprintf(msg, "Asking DNS server %u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+		say(msg);
+		memset(&to, 0, sizeof to);
+		to.sin_family = AF_INET;
+		to.sin_port = htons(53);
+		to.sin_addr.s_addr = srv[i % nsrv];
+		if (sendto(s, (char *)q, qlen, 0, (struct sockaddr *)&to, sizeof to) != qlen) {
+			say_err("DNS send", WSAGetLastError());
+			res = PM_ERR_DNS;
+			continue;
+		}
+		tstart = GetTickCount();
+		for (;;) {
+			gone = GetTickCount() - tstart;
+			if (gone >= each) {
+				res = PM_ERR_TIMEOUT;
+				break;
+			}
+			r = wait_sock(s, 0, each - gone, NULL);
+			if (r == PM_ERR_TIMEOUT) {
+				res = r;
+				break;
+			}
+			if (r != PM_OK) {
+				res = r;
+				goto done;
+			}
+			memset(&from, 0, sizeof from);
+			fromlen = sizeof from;
+			n = recvfrom(s, (char *)dns_msg, sizeof dns_msg, 0, (struct sockaddr *)&from,
+				&fromlen);
+			if (n < 0) {
+				if (WSAGetLastError() == WSAEWOULDBLOCK) {
+					continue;
+				}
+				/* An ICMP unreachable, etc.: on to the next try. */
+				say_err("DNS receive", WSAGetLastError());
+				res = PM_ERR_DNS;
+				break;
+			}
+			pm_ce_stir((unsigned long)n);
+			if (from.sin_port != htons(53) || (from.sin_addr.s_addr != srv[0]
+				&& (nsrv < 2 || from.sin_addr.s_addr != srv[1])))
+			{
+				continue;
+			}
+			r = pm_dns_reply(dns_msg, (unsigned long)n, host, id, addr);
+			if (r == PM_OK || r == PM_ERR_DNS) {
+				res = r;
+				goto done;
+			}
+			if (r == PM_DNS_FAIL) {
+				say("DNS: server failed");
+				res = PM_ERR_DNS;
+				break;
+			}
+		}
+	}
+done:
+	closesocket(s);
+	return res;
+}
+
+long
+pm_plat_connect(const char *host, unsigned short port, unsigned long timeout_ms)
+{
+	struct sockaddr_in addr;
+	struct hostent *he;
+	unsigned char ip[4];
+	char msg[24 + HOST_MAX];
+	SOCKET s;
+	long h;
+	int cr;
+
+	for (h = 0; h < MAX_SOCKS && socks_used[h]; h++) {
+	}
+	if (h == MAX_SOCKS) {
+		return PM_ERR_NOMEM;
+	}
+	if (strlen(host) >= HOST_MAX) {
+		return PM_ERR_PARAM;
+	}
+	sprintf(msg, "Looking up %s", host);
+	say(msg);
+	pm_ce_stir(1);
+	if (!pm_dns_ipv4(host, ip)) {
+		/* Winsock's own lookup has the hosts table, so names with no dot go there. */
+		cr = DNS_NOT_RUN;
+		if (strchr(host, '.') != NULL) {
+			cr = dns_lookup(host, ip, timeout_ms);
+		}
+		if (cr != PM_OK && cr != DNS_NOT_RUN && cr != PM_ERR_DNS) {
+			return cr;
+		}
+		if (cr != PM_OK) {
+			he = gethostbyname(host);
+			if (he == NULL || he->h_addr_list == NULL || he->h_addr_list[0] == NULL) {
+				say_err("gethostbyname", WSAGetLastError());
+				return PM_ERR_DNS;
+			}
+			memcpy(ip, he->h_addr_list[0], 4);
+		}
+	}
+	pm_ce_stir(2);
+	sprintf(msg, "Connecting to %u.%u.%u.%u port %u", ip[0], ip[1], ip[2], ip[3],
+		(unsigned)port);
+	say(msg);
+	s = socket(AF_INET, SOCK_STREAM, 0);
+	if (s == INVALID_SOCKET) {
+		say_err("Socket", WSAGetLastError());
+		return map_wsa(WSAGetLastError(), PM_ERR_CONNECT);
+	}
+	memset(&addr, 0, sizeof addr);
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons(port);
+	memcpy(&addr.sin_addr, ip, 4);
+	cr = connect_sock(s, &addr, timeout_ms);
+	if (cr != PM_OK) {
+		closesocket(s);
+		return cr;
+	}
+	pm_ce_stir(3);
+	socks[h] = s;
+	socks_used[h] = 1;
+	return h;
+}
+
+long
+pm_plat_send(long sock, const void *buf, unsigned long len, unsigned long timeout_ms)
+{
+	SOCKET s;
+	DWORD start, gone;
+	int n, r, e;
+
+	s = sock_of(sock);
+	if (s == INVALID_SOCKET) {
+		return PM_ERR_PARAM;
+	}
+	if (len > SEND_MAX) {
+		len = SEND_MAX;
+	}
+	start = GetTickCount();
+	for (;;) {
+		n = send(s, (const char *)buf, (int)len, 0);
+		if (n > 0) {
+			pm_ce_stir((unsigned long)n);
+			return n;
+		}
+		e = n < 0 ? WSAGetLastError() : 0;
+		if (n == 0 || e != WSAEWOULDBLOCK) {
+			say_err("Send", e);
+			return map_wsa(e, PM_ERR_LOST);
+		}
+		gone = GetTickCount() - start;
+		if (timeout_ms != 0 && gone >= timeout_ms) {
+			return PM_ERR_TIMEOUT;
+		}
+		r = wait_sock(s, 1, timeout_ms != 0 ? timeout_ms - gone : 0, NULL);
+		if (r != PM_OK) {
+			return r;
+		}
+	}
+}
+
+long
+pm_plat_recv(long sock, void *buf, unsigned long len, unsigned long timeout_ms)
+{
+	SOCKET s;
+	int n, r, e;
+
+	s = sock_of(sock);
+	if (s == INVALID_SOCKET) {
+		return PM_ERR_PARAM;
+	}
+	if (len > 0x7FFF) {
+		len = 0x7FFF;
+	}
+	for (;;) {
+		r = wait_sock(s, 0, timeout_ms, NULL);
+		if (r != PM_OK) {
+			return r;
+		}
+		n = recv(s, (char *)buf, (int)len, 0);
+		if (n > 0) {
+			pm_ce_stir((unsigned long)n);
+			return n;
+		}
+		if (n == 0) {
+			return PM_ERR_CLOSED;
+		}
+		e = WSAGetLastError();
+		if (e != WSAEWOULDBLOCK) {
+			say_err("Receive", e);
+			return map_wsa(e, PM_ERR_LOST);
+		}
+	}
+}
+
+void
+pm_plat_close(long sock)
+{
+	SOCKET s;
+
+	s = sock_of(sock);
+	if (s != INVALID_SOCKET) {
+		closesocket(s);
+		socks_used[sock] = 0;
+	}
 }
 
 /* ---- clock ---- */

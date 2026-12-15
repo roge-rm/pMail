@@ -197,20 +197,23 @@ $(CEB)/pMail.exe: $(CEB)/pmail.obj $(CE_LIBS)
 # files (ce/plat_ce.c and the test runner) use windows.h and go straight to
 # SHCL. ce/rt.c has the division and __int64 helpers SHCL calls, ce/libc.c the
 # C library. pmtests.exe runs the host tests and the timings (ce/tests.c);
-# tools/frond-run.py --ce --tests runs it in Frond.
+# tools/frond-run.py --ce --tests runs it in Frond, and --ce --net its net
+# group (ce/nettest.c) against servers on the host. The TLS pool is 64 KB here:
+# Gmail's handshake needs over 48 KB on CE.
 CE_CPP    = cpp -undef -nostdinc -w -U__has_builtin -U__has_attribute \
             -Ice/libc -Icore -I$(MBEDTLS)/include -I$(MBEDTLS)/library \
             -DMBEDTLS_CONFIG_FILE='"pm_mbedtls_config.h"' -D_SH3_ -DSHx -DSH3 \
-            -DUNDER_CE=200 -D_WIN32_WCE=200 -DPM_CE -DPM_CE_CPP -DPM_BUILD_TIME=$(BUILD_TIME)UL
+            -DUNDER_CE=200 -D_WIN32_WCE=200 -DPM_CE -DPM_CE_CPP -DPM_BUILD_TIME=$(BUILD_TIME)UL \
+            -DPM_TLS_BUFSIZE=65536UL
 CE_C89    = $(CE_WINE) "$(CE_BIN)\SHCL.EXE" /nologo /c /O2 $(CE_DEFS)
 CE_DIRECT = $(CE_WINE) "$(CE_BIN)\SHCL.EXE" /nologo /c /W3 /O2 /D_CRTIMP= /I"$(CE_INC)" /Icore \
             $(CE_DEFS) /DPM_CE
 CE_TESTS  = core dns crypto lock psk imap smtp
-CE_CORE_OBJ = $(patsubst core/%.c,$(CEB)/core/%.obj,$(filter-out core/pm_eng.c,$(CORE_SRC)))
+CE_CORE_OBJ = $(patsubst core/%.c,$(CEB)/core/%.obj,$(CORE_SRC))
 CE_MB_OBJ   = $(patsubst $(MBEDTLS)/library/%.c,$(CEB)/mb/%.obj,$(MB_SRC))
 CE_TEST_OBJ = $(patsubst %,$(CEB)/test/test_%.obj,$(CE_TESTS)) $(CEB)/test/bench.obj \
-              $(CEB)/plat_ce_t.obj $(CEB)/testio.obj $(CEB)/tests.obj
-CE_RT_OBJ   = $(CEB)/libc.obj $(CEB)/rt.obj
+              $(CEB)/test/net.obj $(CEB)/test/anchors_b.obj $(CEB)/plat_ce_t.obj $(CEB)/testio.obj $(CEB)/tests.obj
+CE_RT_OBJ   = $(CEB)/libc.obj $(CEB)/rt.obj $(CEB)/mla.obj
 
 $(CEB)/core/%.c: core/%.c tools/c99to89.py | $(CEB)
 	@mkdir -p $(dir $@)
@@ -232,6 +235,18 @@ $(CEB)/test/bench.c: ce/bench.c tools/c99to89.py | $(CEB)
 	$(CE_CPP) -Dmain=bench_main -MMD -MF $@.d -MT $@ $< > $@.i
 	python3 tools/c99to89.py $@.i $@
 
+# The net group (ce/nettest.c) adds a test CA to the anchors, so it has the
+# built-in ones under another name.
+$(CEB)/test/net.c: ce/nettest.c tools/c99to89.py | $(CEB)
+	@mkdir -p $(dir $@)
+	$(CE_CPP) -Dmain=net_main -MMD -MF $@.d -MT $@ $< > $@.i
+	python3 tools/c99to89.py $@.i $@
+
+$(CEB)/test/anchors_b.c: core/trust_anchors.c tools/c99to89.py | $(CEB)
+	@mkdir -p $(dir $@)
+	$(CE_CPP) -Dpm_trust_anchors=pm_trust_anchors_builtin -MMD -MF $@.d -MT $@ $< > $@.i
+	python3 tools/c99to89.py $@.i $@
+
 $(CEB)/core/%.obj: $(CEB)/core/%.c
 	$(CE_C89) /W3 /Fo$(call win,$@) $(call win,$<)
 
@@ -248,6 +263,9 @@ $(CEB)/test/%.obj: $(CEB)/test/%.c
 $(CEB)/libc.obj $(CEB)/rt.obj: $(CEB)/%.obj: ce/%.c $(wildcard ce/libc/*.h) | $(CEB)
 	$(CE_WINE) "$(CE_BIN)\SHCL.EXE" /nologo /c /W3 /O2 /Ice\\libc $(CE_DEFS) /Fo$(call win,$@) $(call win,$<)
 
+$(CEB)/mla.obj: ce/mla.asm | $(CEB)
+	$(CE_WINE) "$(CE_BIN)\SHASM.EXE" -nologo -cpu=SH3 -Fo$(call win,$@) $(call win,$<)
+
 $(CEB)/plat_ce.obj $(CEB)/testio.obj $(CEB)/tests.obj: $(CEB)/%.obj: ce/%.c $(wildcard ce/*.h ce/libc/*.h core/*.h) | $(CEB)
 	$(CE_DIRECT) /DPM_BUILD_TIME=$(BUILD_TIME)UL /Fo$(call win,$@) $(call win,$<)
 
@@ -262,7 +280,8 @@ $(CEB)/core.lib: $(CE_CORE_OBJ)
 	rm -f $@
 	$(CE_WINE) "$(CE_BIN)\LIB.EXE" /nologo /machine:SH3 /out:$(call win,$@) $(call win,$^)
 
-$(CEB)/pmtests.exe: $(CE_TEST_OBJ) $(CE_RT_OBJ) $(CEB)/core.lib $(CEB)/mbedtls.lib $(CEB)/coredll.lib
+$(CEB)/pmtests.exe: $(CE_TEST_OBJ) $(CE_RT_OBJ) $(CEB)/core.lib $(CEB)/mbedtls.lib $(CEB)/coredll.lib \
+                   $(CEB)/winsock.lib
 	$(CE_LINK) /stack:0x40000 /map:$(call win,$(CEB)/pmtests.map) /out:$(call win,$@) $(call win,$^)
 
 -include $(wildcard $(CEB)/core/*.d $(CEB)/mb/*.d $(CEB)/test/*.d)

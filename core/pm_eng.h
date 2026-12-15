@@ -236,7 +236,7 @@ int pm_eng_reseal(const char *id, const unsigned char *key, const char *store,
 void pm_eng_log(int show, const char *s);
 /* The progress dialog's stage. */
 void pm_eng_stage(const char *s);
-/* Called as bytes come and go: 0 to stop. sending: an SMTP send. */
+/* Called as bytes come and go: nonzero to stop. sending: an SMTP send. */
 int pm_eng_alive(int sending, unsigned long bytes);
 /* Bring up the network: 0, or the platform's error. */
 unsigned long pm_eng_net_open(void);
