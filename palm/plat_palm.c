@@ -947,12 +947,26 @@ pm_plat_entropy(unsigned char *buf, unsigned long len)
 	v[POOL_LEN + 6] = (UInt32)&x;
 	v[POOL_LEN + 7] = TimGetTicks();
 
-	/* Pack as bytes; pm_rand hashes whatever it gets. */
-	n = 0;
-	for (i = 0; i < POOL_LEN + 8 && n + 4 <= len; i ++) {
-		put32(buf + n, v[i]);
-		n += 4;
+	/* XOR every word into the first n bytes, so a buffer shorter than the
+	 * pool still gets the fresh samples; pm_rand hashes whatever it gets. */
+	n = len & ~3UL;
+	if (n > sizeof v) {
+		n = sizeof v;
 	}
+	if (n > 0) {
+		unsigned char w[4];
+		unsigned long j, k;
+
+		MemSet(buf, n, 0);
+		for (i = 0; i < POOL_LEN + 8; i ++) {
+			put32(w, v[i]);
+			j = (i * 4) % n;
+			for (k = 0; k < 4; k ++) {
+				buf[j + k] ^= w[k];
+			}
+		}
+	}
+	MemSet(v, sizeof v, 0);
 	MemSet(pool, sizeof pool, 0);
 	return n;
 }
