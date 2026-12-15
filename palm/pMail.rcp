@@ -20,6 +20,15 @@ BEGIN
   BUTTON "Reply" ID BtnReply AT (46 145 40 12) NONUSABLE
   BUTTON "\001" ID BtnPrev AT (91 145 15 12) NONUSABLE FONT 5
   BUTTON "\002" ID BtnNext AT (110 145 15 12) NONUSABLE FONT 5
+  BUTTON "New" ID BtnNewA AT (51 145 40 12) NONUSABLE
+  BUTTON "Labels" ID BtnLabelsA AT (96 145 40 12) NONUSABLE
+  BUTTON "\001" ID BtnPrevA AT (46 145 15 12) NONUSABLE FONT 5
+  BUTTON "\002" ID BtnNextA AT (65 145 15 12) NONUSABLE FONT 5
+  // The icons have the button frame in them (make_icons.py), so they're a pixel bigger all round.
+  BUTTON "" ID BtnReplyPop AT (115 144 22 14) NONUSABLE NOFRAME GRAPHICAL BITMAPID BmpBtnReply SELECTEDBITMAPID BmpBtnReplyOn
+  BUTTON "" ID BtnMsgArchive AT (140 144 18 14) NONUSABLE NOFRAME GRAPHICAL BITMAPID BmpBtnArchive SELECTEDBITMAPID BmpBtnArchiveOn
+  BUTTON "" ID BtnMsgDelete AT (161 144 18 14) NONUSABLE NOFRAME GRAPHICAL BITMAPID BmpBtnDelete SELECTEDBITMAPID BmpBtnDeleteOn
+  LIST "Reply" "Reply all" "Forward" ID LstReplyPop AT (116 110 50 33) NONUSABLE VISIBLEITEMS 3
   REPEATBUTTON "\001" ID BtnScrUp AT (546 144 13 8) NONUSABLE NOFRAME FONT 5
   REPEATBUTTON "\002" ID BtnScrDown AT (546 152 13 8) NONUSABLE NOFRAME FONT 5
 END
@@ -286,6 +295,33 @@ BITMAP ID BmpCmdReply "../build/art/icon-cmd-reply-1.bmp" BPP 1
 BITMAP ID BmpCmdReplyAll "../build/art/icon-cmd-replyall-1.bmp" BPP 1
 BITMAP ID BmpCmdForward "../build/art/icon-cmd-forward-1.bmp" BPP 1
 BITMAP ID BmpCmdArchive "../build/art/icon-cmd-archive-1.bmp" BPP 1
+#ifdef PM_OS5
+// Action buttons, with a double-density version for OS 5.
+BITMAPFAMILYEX ID BmpBtnArchive
+BEGIN
+  BITMAP "../build/art/icon-btn-archive-1.bmp" BPP 1 DENSITY 1
+  BITMAP "../build/art/icon-btn-archive-1-hd.bmp" BPP 1 DENSITY 2
+END
+BITMAPFAMILYEX ID BmpBtnDelete
+BEGIN
+  BITMAP "../build/art/icon-btn-delete-1.bmp" BPP 1 DENSITY 1
+  BITMAP "../build/art/icon-btn-delete-1-hd.bmp" BPP 1 DENSITY 2
+END
+BITMAPFAMILYEX ID BmpBtnReply
+BEGIN
+  BITMAP "../build/art/icon-btn-reply-1.bmp" BPP 1 DENSITY 1
+  BITMAP "../build/art/icon-btn-reply-1-hd.bmp" BPP 1 DENSITY 2
+END
+#else
+// Action buttons, framed and pressed (OS 4 draws a 1-bit bitmap over the
+// corners of the button's own frame).
+BITMAP ID BmpBtnArchive "../build/art/icon-btn-archive-1-framed.bmp" BPP 1
+BITMAP ID BmpBtnDelete "../build/art/icon-btn-delete-1-framed.bmp" BPP 1
+BITMAP ID BmpBtnReply "../build/art/icon-btn-reply-1-framed.bmp" BPP 1
+BITMAP ID BmpBtnArchiveOn "../build/art/icon-btn-archive-1-framed-on.bmp" BPP 1
+BITMAP ID BmpBtnDeleteOn "../build/art/icon-btn-delete-1-framed-on.bmp" BPP 1
+BITMAP ID BmpBtnReplyOn "../build/art/icon-btn-reply-1-framed-on.bmp" BPP 1
+#endif
 
 #ifndef PM_OS5
 // Marks the app as wide screen aware on the Dana (WideTallApp.rcp in its SDK).

@@ -110,6 +110,7 @@ UInt16 acct_n;                  /* accounts there are */
 static UInt16 ndrafts;          /* drafts of the account shown */
 static char form_title[40];     /* the title tab's text; FrmSetTitle keeps the pointer */
 static int drawn_for = -1;      /* the screen the form's title and buttons are drawn for */
+static UInt32 drawn_btns;       /* and the buttons shown (btn_mask) */
 static UInt8 arrows_now;        /* scroll arrows shown: 1 up, 2 down, 0x80 set */
 Boolean head_due;               /* the title row has a status cleared but still shown */
 Coord view_h;                   /* a view row in row units, in the message font */
@@ -402,23 +403,58 @@ title_for(int scr, char *t)
 	}
 }
 
-/* The buttons each screen shows; the scroll arrows go with all but the log. */
+/*
+ * The buttons each screen shows; the scroll arrows go with all but the
+ * log. With Action buttons on, the list's New and Labels and the view's
+ * arrows are the copies placed to leave room for the icons.
+ */
 static const UInt16 btn_ids[] = {
 	BtnGetMail, BtnNew, BtnLabels, BtnDone, BtnReply, BtnPrev, BtnNext,
-	BtnScrUp, BtnScrDown
+	BtnScrUp, BtnScrDown, BtnNewA, BtnLabelsA, BtnPrevA, BtnNextA,
+	BtnReplyPop, BtnMsgArchive, BtnMsgDelete
 };
+#define BTN_N  (sizeof btn_ids / sizeof btn_ids[0])
 
 static Boolean
-btn_on(int scr, UInt16 id)
+btn_on(int scr, UInt16 id, Boolean act)
 {
+	if (id == BtnScrUp || id == BtnScrDown) {
+		return scr == SCR_LIST || scr == SCR_VIEW;
+	}
+	if (id == BtnMsgArchive) {
+		return act && (scr == SCR_LIST || scr == SCR_VIEW) && can_archive();
+	}
+	if (id == BtnMsgDelete) {
+		return act && (scr == SCR_LIST || scr == SCR_VIEW);
+	}
 	switch (scr) {
 	case SCR_LIST:
-		return id == BtnGetMail || id == BtnNew || id == BtnLabels || id >= BtnScrUp;
+		return id == BtnGetMail || id == (act ? BtnNewA : BtnNew)
+			|| id == (act ? BtnLabelsA : BtnLabels);
 	case SCR_VIEW:
-		return (id >= BtnDone && id <= BtnNext) || id >= BtnScrUp;
+		return id == BtnDone || id == (act ? BtnReplyPop : BtnReply)
+			|| id == (act ? BtnPrevA : BtnPrev) || id == (act ? BtnNextA : BtnNext);
 	default:
 		return false;
 	}
+}
+
+/* The buttons screen scr shows, a bit each in btn_ids order. */
+static UInt32
+btn_mask(int scr)
+{
+	UInt32 m;
+	UInt16 i;
+	Boolean act;
+
+	act = prefs_action_buttons();
+	m = 0;
+	for (i = 0; i < BTN_N; i ++) {
+		if (btn_on(scr, btn_ids[i], act)) {
+			m |= 1UL << i;
+		}
+	}
+	return m;
 }
 
 /*
@@ -436,7 +472,7 @@ chrome_due(int scr)
 		return false;
 	}
 	title_for(scr, t);
-	return scr != drawn_for || StrCompare(t, form_title) != 0;
+	return scr != drawn_for || btn_mask(scr) != drawn_btns || StrCompare(t, form_title) != 0;
 }
 
 /*
@@ -449,21 +485,24 @@ chrome(int scr)
 	FormPtr f;
 	char t[sizeof form_title];
 	UInt16 i;
+	UInt32 m;
 
 	if (!chrome_due(scr)) {
 		return;
 	}
 	f = FrmGetActiveForm();
 	title_for(scr, t);
-	for (i = 0; i < sizeof btn_ids / sizeof btn_ids[0]; i ++) {
+	m = btn_mask(scr);
+	for (i = 0; i < BTN_N; i ++) {
 		CtlSetUsable((ControlType *)FrmGetObjectPtr(f, FrmGetObjectIndex(f, btn_ids[i])),
-			btn_on(scr, btn_ids[i]));
+			(m & (1UL << i)) != 0);
 	}
 	StrCopy(form_title, t);
 	FrmSetTitle(f, form_title);
 	WinEraseWindow();
 	FrmDrawForm(f);
 	drawn_for = scr;
+	drawn_btns = m;
 	arrows_now = 0;
 }
 
@@ -967,7 +1006,7 @@ text_full(void)
 static void
 view_row(UInt16 i, Coord y)
 {
-	char s[PM_IMAP_SUBJ + 20], a[16], b[16], d[PM_IMAP_DATE];
+	char s[PM_IMAP_SUBJ + 20], a[16], d[PM_IMAP_DATE];
 	UInt32 start, end;
 
 	erase(0, y, SCR_W, VIEW_H);
@@ -1032,9 +1071,13 @@ view_row(UInt16 i, Coord y)
 		fmt_size(a, shown_bytes());
 		StrPrintF(s, "Cut off at %s, the limit for one message", a);
 	} else {
-		fmt_size(a, shown_bytes());
-		fmt_size(b, V.body_size);
-		StrPrintF(s, "%s of %s loaded. Space loads the rest", a, b);
+		/* A link: a tap, Space at the end or the 5-way centre loads the rest. */
+		fmt_size(a, V.body_size > shown_bytes() ? V.body_size - shown_bytes() : 0);
+		StrPrintF(s, "Load the rest (%s more)", a);
+		WinSetUnderlineMode(solidUnderline);
+		lay_trunc(s, (Int16)StrLen(s), TEXT_X, y, TEXT_W);
+		WinSetUnderlineMode(noUnderline);
+		return;
 	}
 	lay_trunc(s, (Int16)StrLen(s), TEXT_X, y, TEXT_W);
 }
@@ -1233,6 +1276,19 @@ Boolean
 view_more(void)
 {
 	return V.has_text && V.more;
+}
+
+/* The screen row of the "Load the rest" line, or -1 when it isn't on screen. */
+int
+view_rest_row(void)
+{
+	int r;
+
+	if (screen != SCR_VIEW || loading || !view_more() || text_full()) {
+		return -1;
+	}
+	r = (int)view_rows() - 1 - (int)vtop;
+	return r >= 0 && r < (int)VIEW_ROWS ? r : -1;
 }
 
 /* The next (older, by 1) or previous message in the list. */

@@ -12,6 +12,16 @@
 #define BtnLblCancel 1028
 #define BtnScrUp 1029
 #define BtnScrDown 1030
+/* Action buttons (Preferences): icons for Archive, Delete and a Reply pop-up, and the
+   list's New and Labels and the view's arrows where they sit with them */
+#define BtnMsgArchive 1031
+#define BtnMsgDelete 1032
+#define BtnReplyPop 1033
+#define LstReplyPop 1034
+#define BtnNewA 1035
+#define BtnLabelsA 1036
+#define BtnPrevA 1037
+#define BtnNextA 1038
 #define MainMenu 1200
 #define MnNew 1201
 #define MnReply 1202
@@ -135,6 +145,14 @@
 #define BmpCmdReplyAll 1401
 #define BmpCmdForward 1402
 #define BmpCmdArchive 1403
+
+/* Action button icons on MainForm, from art/icon-btn-*.txt; on the Dana framed, with a pressed look */
+#define BmpBtnArchive 1430
+#define BmpBtnDelete 1431
+#define BmpBtnReply 1432
+#define BmpBtnArchiveOn 1433
+#define BmpBtnDeleteOn 1434
+#define BmpBtnReplyOn 1435
 
 /* Action buttons check box on PrefsForm (prefs.c) */
 #define ChkPrAction 1517

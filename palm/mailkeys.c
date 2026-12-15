@@ -36,7 +36,7 @@
 
 enum { K_NONE, K_UP, K_DOWN, K_PGUP, K_PGDN, K_SPACE, K_OLDER, K_NEWER, K_OPEN,
 	K_BACK, K_SYNC, K_READ, K_UNREAD, K_COMPOSE, K_REPLY, K_REPLYALL, K_FORWARD,
-	K_ARCHIVE, K_DELETE, K_GO, K_ACCT, K_ACCTPREV, K_HELP, K_IGNORE };
+	K_ARCHIVE, K_DELETE, K_GO, K_ACCT, K_ACCTPREV, K_HELP, K_REST, K_IGNORE };
 
 static UInt32 g_at;             /* ticks when G was pressed, 0 if none is waiting */
 
@@ -60,7 +60,8 @@ map_key(EventPtr e)
 	 * The 5-way navigator (OS 5): up and down move the selection or page
 	 * the view (down at the end of a cut message loads the rest), left
 	 * and right the newer and older message in the view or back from the
-	 * labels, centre opens or, in the view, goes back to the list.
+	 * labels, centre opens or, in the view, loads the rest when the "Load
+	 * the rest" line is on screen and otherwise goes back to the list.
 	 */
 	switch (lay_nav(e)) {
 	case NAV_UP:
@@ -72,7 +73,7 @@ map_key(EventPtr e)
 	case NAV_RIGHT:
 		return screen == SCR_VIEW ? K_OLDER : K_IGNORE;
 	case NAV_SELECT:
-		return screen == SCR_VIEW ? K_BACK : K_OPEN;
+		return screen != SCR_VIEW ? K_OPEN : view_rest_row() >= 0 ? K_REST : K_BACK;
 	case NAV_OTHER:
 		return K_IGNORE;
 	default:
@@ -443,6 +444,8 @@ mail_key(EventPtr e)
 			view_scroll(VIEW_ROWS - 1);
 		} else if (k == K_SPACE) {
 			view_space();
+		} else if (k == K_REST) {
+			load_rest();
 		} else if (k == K_OLDER) {
 			view_step(1);
 		} else if (k == K_NEWER) {
@@ -498,8 +501,9 @@ pen_up_on(int r)
 
 /*
  * A tap on a row of the list or labels selects it at once and opens it
- * when the pen comes up on the same row, as Palm lists do. Taps above and
- * below the rows go to the form (the title's menu, the buttons).
+ * when the pen comes up on the same row, as Palm lists do. A tap on the
+ * view's "Load the rest" line loads it. Taps above and below the rows go
+ * to the form (the title's menu, the buttons).
  */
 Boolean
 mail_pen(Coord x, Coord y)
@@ -528,8 +532,35 @@ mail_pen(Coord x, Coord y)
 		if (pen_up_on(r)) {
 			open_msg(i);
 		}
+	} else if (screen == SCR_VIEW && r == view_rest_row() && pen_up_on(r)) {
+		load_rest();
 	}
 	return screen != SCR_LOG;
+}
+
+/* The Reply pop-up over its button in the view: Reply, Reply all or Forward. */
+static void
+reply_pop(void)
+{
+	static const UInt8 kinds[] = { RE_REPLY, RE_ALL, RE_FWD };
+	FormPtr f;
+	RectangleType b, l;
+	UInt16 li;
+	ListPtr lp;
+	Int16 i;
+
+	f = FrmGetActiveForm();
+	li = FrmGetObjectIndex(f, LstReplyPop);
+	lp = (ListPtr)FrmGetObjectPtr(f, li);
+	/* Just above the button, wherever the layout moved it. */
+	FrmGetObjectBounds(f, FrmGetObjectIndex(f, BtnReplyPop), &b);
+	FrmGetObjectBounds(f, li, &l);
+	FrmSetObjectPosition(f, li, b.topLeft.x, (Coord)(b.topLeft.y - l.extent.y - 2));
+	LstSetSelection(lp, 0);
+	i = LstPopupList(lp);
+	if (i >= 0 && i < 3) {
+		reply(kinds[i]);
+	}
 }
 
 /* A page of the list: the rows and the selection move together. */
@@ -641,10 +672,12 @@ mail_cmd(UInt16 id)
 		reload();
 		break;
 	case BtnNew:
+	case BtnNewA:
 	case MnNew:
 		compose_new();
 		break;
 	case BtnLabels:
+	case BtnLabelsA:
 	case MnLabels:
 		labels_show();
 		break;
@@ -667,18 +700,28 @@ mail_cmd(UInt16 id)
 			reply(id == MnReplyAll ? RE_ALL : id == MnForward ? RE_FWD : RE_REPLY);
 		}
 		break;
+	case BtnReplyPop:
+		if (screen == SCR_VIEW) {
+			reply_pop();
+		}
+		break;
 	case BtnPrev:
 	case BtnNext:
+	case BtnPrevA:
+	case BtnNextA:
 		if (screen == SCR_VIEW) {
-			view_step(id == BtnNext ? 1 : -1);
+			view_step(id == BtnNext || id == BtnNextA ? 1 : -1);
 		}
 		break;
 	case MnArchive:
 	case MnDelete:
+	case BtnMsgArchive:
+	case BtnMsgDelete:
+		t = id == MnArchive || id == BtnMsgArchive ? PM_Q_ARCHIVE : PM_Q_TRASH;
 		if (screen == SCR_VIEW) {
-			view_remove(id == MnArchive ? PM_Q_ARCHIVE : PM_Q_TRASH);
+			view_remove(t);
 		} else if (screen == SCR_LIST) {
-			list_remove(id == MnArchive ? PM_Q_ARCHIVE : PM_Q_TRASH);
+			list_remove(t);
 		}
 		break;
 	case MnLoadRest:

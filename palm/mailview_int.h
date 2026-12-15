@@ -59,6 +59,7 @@ void view_step(int by);
 void view_remove(int op);
 void load_rest(void);
 Boolean view_more(void);
+int view_rest_row(void);        /* the screen row of the "Load the rest" line, -1 if not shown */
 void reply(int kind);
 void mark_read(Boolean read);
 Boolean can_archive(void);
