@@ -29,7 +29,7 @@
 enum {
 	ID_OPEN = 101, ID_DELETE, ID_LABELS, ID_EXIT, ID_CLOSE, ID_REST, ID_PREV, ID_NEXT,
 	ID_COPY = 201, ID_SELALL,
-	ID_NEW = 301, ID_REPLY, ID_REPLYALL, ID_FORWARD, ID_ARCHIVE, ID_OPTIONS,
+	ID_NEW = 301, ID_REPLY, ID_REPLYALL, ID_FORWARD, ID_ARCHIVE, ID_OPTIONS, ID_LABEL, ID_READ, ID_UNREAD,
 	ID_GET = 401, ID_REFRESH,
 	ID_INBOX = 501, ID_SENT, ID_ALLMAIL
 };
@@ -46,6 +46,9 @@ enum { COL_ICON, COL_FROM, COL_SUBJ, COL_DATE, COL_SIZE };
 enum { VH_FROM, VH_TOCC, VH_SUBJ, VH_ATT };
 
 #define TIMER_G      1
+#define HOLD_MS      500UL       /* a tap and hold on a list row */
+#define HOLD_PX      4           /* how far the pen may wander while held */
+#define CONFIRM_DELETE 1         /* Confirm before delete, on until Preferences (11c3) */
 #define G_WAIT_MS    2000UL      /* for the key after G */
 #define EXIT_MS      2000UL      /* each LOGOUT read or write when leaving */
 #define DIAL_MS      120000UL
@@ -94,6 +97,8 @@ static int hdr_at = -1;          /* the header in hdr_c, -1 none */
 static pm_imap_hdr hdr_c;
 
 static void act(int k);
+static void enable_buttons(void);
+static const pm_imap_hdr *hdr(int i);
 
 /* ---- text ---- */
 
@@ -215,6 +220,7 @@ show_status(void)
 	SendMessageW(sbar, SB_SETTEXTW, 0, (LPARAM)w);
 	app_wide(w, 160, ready ? acct.address : "", -1);
 	SendMessageW(sbar, SB_SETTEXTW, 1, (LPARAM)w);
+	enable_buttons();
 }
 
 static void
@@ -234,30 +240,83 @@ say_status(const char *s, int err)
 
 /* ---- the command bars' buttons and menus ---- */
 
+/*
+ * Can the server archive? What the session found, else the kept list:
+ * \Archive or All Mail, or not listed yet (the queue gives it up if not).
+ */
+static int
+can_archive(void)
+{
+	int i;
+
+	if (V.specials) {
+		return V.allmail[0] != 0;
+	}
+	if (V.folders.n <= 1) {
+		return 1;
+	}
+	for (i = 0; i < V.folders.n; i++) {
+		if (V.folders.b[i].flags & (PM_BOX_ARCHIVE | PM_BOX_ALL)) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* The message the actions are for: the open one, or the selected row on the list. NULL for none. */
+static const pm_imap_hdr *
+act_hdr(void)
+{
+	if (!ready) {
+		return NULL;
+	}
+	if (screen == SCR_VIEW) {
+		return &V.cur;
+	}
+	if (screen == SCR_LIST && nhdr > 0) {
+		return hdr(sel);
+	}
+	return NULL;
+}
+
 static void
 enable_buttons(void)
 {
+	int on = act_hdr() != NULL, i;
+
 	SendMessageW(bar_view, TB_ENABLEBUTTON, ID_REST, MAKELONG(can_rest(), 0));
 	SendMessageW(bar_view, TB_ENABLEBUTTON, ID_PREV, MAKELONG(screen == SCR_VIEW && cur > 0, 0));
 	SendMessageW(bar_view, TB_ENABLEBUTTON, ID_NEXT, MAKELONG(screen == SCR_VIEW && cur + 1 < nhdr, 0));
 	SendMessageW(bar_list, TB_ENABLEBUTTON, ID_GET, MAKELONG(ready, 0));
-	SendMessageW(bar_list, TB_ENABLEBUTTON, ID_LABELS, MAKELONG(ready, 0));
+	for (i = 0; i < 2; i++) {
+		HWND b = i == 0 ? bar_list : bar_view;
+
+		SendMessageW(b, TB_ENABLEBUTTON, ID_ARCHIVE, MAKELONG(on && can_archive(), 0));
+		SendMessageW(b, TB_ENABLEBUTTON, ID_LABEL, MAKELONG(on, 0));
+		SendMessageW(b, TB_ENABLEBUTTON, ID_DELETE, MAKELONG(on, 0));
+	}
 }
 
 static void
 enable_menu(HMENU m)
 {
-	static const int later[] = { ID_DELETE, ID_NEW, ID_REPLY, ID_REPLYALL, ID_FORWARD, ID_ARCHIVE };
+	static const int later[] = { ID_NEW, ID_REPLY, ID_REPLYALL, ID_FORWARD };
 	static const int go[] = { ID_INBOX, ID_SENT, ID_ALLMAIL };
-	int i;
+	const pm_imap_hdr *h = act_hdr();
+	int i, seen = h != NULL && (h->flags & PM_IMAP_SEEN);
 
-	/* Delete, archive, compose, reply and forward are step 11c2's. */
 	for (i = 0; i < 3; i++) {
 		EnableMenuItem(m, go[i], MF_BYCOMMAND | (ready ? MF_ENABLED : MF_GRAYED));
 	}
+	/* Compose, reply and forward are step 11c2b's. */
 	for (i = 0; i < (int)(sizeof later / sizeof later[0]); i++) {
 		EnableMenuItem(m, later[i], MF_BYCOMMAND | MF_GRAYED);
 	}
+	EnableMenuItem(m, ID_ARCHIVE, MF_BYCOMMAND | (h != NULL && can_archive() ? MF_ENABLED : MF_GRAYED));
+	EnableMenuItem(m, ID_DELETE, MF_BYCOMMAND | (h != NULL ? MF_ENABLED : MF_GRAYED));
+	EnableMenuItem(m, ID_LABEL, MF_BYCOMMAND | (h != NULL ? MF_ENABLED : MF_GRAYED));
+	EnableMenuItem(m, ID_READ, MF_BYCOMMAND | (h != NULL && !seen ? MF_ENABLED : MF_GRAYED));
+	EnableMenuItem(m, ID_UNREAD, MF_BYCOMMAND | (h != NULL && seen ? MF_ENABLED : MF_GRAYED));
 	EnableMenuItem(m, ID_OPEN, MF_BYCOMMAND | (ready && nhdr > 0 ? MF_ENABLED : MF_GRAYED));
 	EnableMenuItem(m, ID_LABELS, MF_BYCOMMAND | (ready ? MF_ENABLED : MF_GRAYED));
 	EnableMenuItem(m, ID_GET, MF_BYCOMMAND | (ready ? MF_ENABLED : MF_GRAYED));
@@ -1164,6 +1223,471 @@ view_step(int by)
 	open_msg(to);
 }
 
+/* ---- acting on a message: archive, delete, label, read or unread ---- */
+
+static int pick_idx[PM_FOLDERS_MAX], npick, pick_sel;
+
+/* Back where the keys were after a dialog or message box. */
+static void
+focus_back(void)
+{
+	SetFocus(screen == SCR_LIST ? lv : screen == SCR_LABELS ? pane : app_main);
+}
+
+/* Flags of the open folder in the label list, 0 if it isn't there. */
+static int
+folder_flags(void)
+{
+	int i = pm_folders_find(&V.folders, V.folder);
+
+	return i >= 0 ? V.folders.b[i].flags : 0;
+}
+
+/* Is the open folder the archive (PM_BOX_ALL) or Trash (PM_BOX_TRASH)? Gmail's names if not listed yet. */
+static int
+folder_is(int which)
+{
+	if (which == PM_BOX_ALL && V.specials) {
+		return strcmp(V.folder, V.allmail) == 0;
+	}
+	if (folder_flags() & (which == PM_BOX_ALL ? PM_BOX_ALL | PM_BOX_ARCHIVE : which)) {
+		return 1;
+	}
+	return strcmp(V.folder, which == PM_BOX_ALL ? "[Gmail]/All Mail" : "[Gmail]/Trash") == 0;
+}
+
+/*
+ * Sends what's queued for uid now if there's a session; else it waits for
+ * the next check. 1 if nothing for this folder is left waiting.
+ */
+static int
+queue_now(unsigned long uid)
+{
+	int err;
+
+	if (!V.online) {
+		return 0;
+	}
+	busy("Sending changes");
+	err = pm_eng_queue_now(uid);
+	prog_end();
+	list_fix();
+	return err == PM_OK && V.qfolder == 0;
+}
+
+static int
+confirm_delete(void)
+{
+	int r = MessageBoxW(app_main, L"Delete this message?", L"Delete", MB_YESNO | MB_ICONQUESTION);
+
+	focus_back();
+	return r == IDYES;
+}
+
+/* A change the queue couldn't take: the log and the status bar. */
+static void
+not_queued(const char *what, unsigned long uid, int err, const char *full)
+{
+	char s[120];
+
+	sprintf(s, "%s uid %lu not queued: %s (%d)", what, uid, pm_err_text(err), err);
+	applog(s);
+	say_status(err == PM_ERR_NOMEM ? "Too many changes waiting, get mail first" : full, 1);
+}
+
+/*
+ * Deletes (moves to Trash) or archives message uid: out of the cache and
+ * the list at once, through the queue, sent now if connected. 0 if it
+ * wasn't, which the status bar says.
+ */
+static int
+remove_msg(int op, unsigned long uid)
+{
+	char s[100];
+	const char *what = op == PM_Q_TRASH ? "Deleted" : "Archived";
+	int err, waiting, sent;
+
+	if (op == PM_Q_ARCHIVE && !can_archive()) {
+		say_status("This server has no archive folder", 0);
+		return 0;
+	}
+	/* Nothing to do for these; deleting forever is left out. */
+	if (folder_is(op == PM_Q_TRASH ? PM_BOX_TRASH : PM_BOX_ALL)) {
+		say_status(op == PM_Q_TRASH ? "Already in Trash" : "Already archived", 0);
+		return 0;
+	}
+	if (op == PM_Q_TRASH && CONFIRM_DELETE && !confirm_delete()) {
+		applog("Delete not confirmed");
+		return 0;
+	}
+	err = pm_eng_change(op, uid);
+	list_fix();
+	if (err != PM_OK) {
+		not_queued(what, uid, err, op == PM_Q_TRASH ? "Storage full, not deleted" : "Storage full, not archived");
+		return 0;
+	}
+	sent = queue_now(uid);
+	waiting = V.qfolder;
+	sprintf(s, "%s uid %lu, %s, %d waiting, %d in the list", what, uid, sent ? "sent" : "queued", waiting,
+		nhdr);
+	applog(s);
+	if (waiting > 0) {
+		sprintf(s, "%s, %d change%s to send", what, waiting, waiting > 1 ? "s" : "");
+	} else {
+		strcpy(s, what);
+	}
+	pane_fill();
+	say_status(s, 0);
+	return 1;
+}
+
+/* E, D or # on the list: the selected message goes, and the next one is selected. */
+static void
+list_remove(int op)
+{
+	const pm_imap_hdr *h;
+
+	if (screen != SCR_LIST || nhdr == 0 || (h = hdr(sel)) == NULL || !remove_msg(op, h->uid)) {
+		return;
+	}
+	list_select(sel);
+	SetFocus(lv);
+	show_status();
+}
+
+/*
+ * E, D or # in the view: the open message goes, then the next (older) one
+ * opens. Back to the list when there's none, or when it isn't cached and
+ * there's no connection.
+ */
+static void
+view_remove(int op)
+{
+	const pm_imap_hdr *h;
+	char keep[sizeof status];
+	int err, at = cur;
+
+	if (!remove_msg(op, V.cur.uid)) {
+		return;
+	}
+	strcpy(keep, status);
+	err = status_err;
+	/* The message after it now has its place in the list. */
+	h = at < nhdr ? hdr(at) : NULL;
+	if (h != NULL && (V.online || pm_eng_has_body(h->uid))) {
+		open_msg(at);
+	} else {
+		sel = at < nhdr ? at : nhdr - 1;
+		if (sel < 0) {
+			sel = 0;
+		}
+		back_to_list();
+	}
+	if (status[0] == 0) {
+		say_status(keep, err);
+	}
+}
+
+static void
+act_remove(int op)
+{
+	if (screen == SCR_VIEW) {
+		view_remove(op);
+	} else {
+		list_remove(op);
+	}
+}
+
+/* Shift+I and Shift+U: the selected message on the list, or the open one, read or unread. */
+static void
+mark_read(int read)
+{
+	const pm_imap_hdr *h = act_hdr();
+	unsigned long uid;
+	char s[60];
+	int err;
+
+	if (h == NULL) {
+		return;
+	}
+	uid = h->uid;
+	if (((h->flags & PM_IMAP_SEEN) != 0) != read) {
+		err = pm_eng_change(read ? PM_Q_SEEN : PM_Q_UNSEEN, uid);
+		if (err != PM_OK) {
+			list_fix();
+			not_queued(read ? "Mark read" : "Mark unread", uid, err, "Storage full, not marked");
+			return;
+		}
+		unread += read ? -1 : 1;
+		if (unread < 0) {
+			unread = 0;
+		}
+		list_fix();
+		sprintf(s, "Marked uid %lu %s", uid, read ? "read" : "unread");
+		applog(s);
+		queue_now(uid);
+	}
+	say_status(read ? "Marked read" : "Marked unread", 0);
+}
+
+/* The labels a message can be given: not Inbox, the system folders or the one open. */
+static void
+pick_build(void)
+{
+	const pm_imap_box *b;
+	int i;
+
+	npick = 0;
+	for (i = 0; i < V.folders.n; i++) {
+		b = &V.folders.b[i];
+		if (b->flags == 0 && !pm_folders_is_inbox(b->name) && strcmp(b->name, V.folder) != 0) {
+			pick_idx[npick++] = i;
+		}
+	}
+}
+
+#define IDC_PICK 10
+
+static void
+pick_init(HWND d)
+{
+	char name[PM_IMAP_BOX];
+	WCHAR w[PM_IMAP_BOX];
+	const pm_imap_box *b;
+	HWND l;
+	RECT cr;
+	int i, wd = 280, ht = 180;
+
+	SetWindowTextW(d, L"Label as");
+	MoveWindow(d, app_area.left + (app_area.right - app_area.left - wd) / 2,
+		app_area.top + (app_area.bottom - app_area.top - ht) / 2, wd, ht, FALSE);
+	GetClientRect(d, &cr);
+	l = CreateWindowExW(0, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | WS_TABSTOP
+		| LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, 4, 4, cr.right - 8, cr.bottom - 8, d, (HMENU)IDC_PICK,
+		app_inst, NULL);
+	SendMessageW(l, WM_SETFONT, (WPARAM)app_ui, 0);
+	for (i = 0; i < npick; i++) {
+		b = &V.folders.b[pick_idx[i]];
+		pm_folders_show(b->name, b->flags, V.folders.delim, name, PM_IMAP_BOX);
+		app_wide(w, PM_IMAP_BOX, name, -1);
+		SendMessageW(l, LB_ADDSTRING, 0, (LPARAM)w);
+	}
+	SendMessageW(l, LB_SETCURSEL, 0, 0);
+	SetFocus(l);
+}
+
+static BOOL CALLBACK
+pick_proc(HWND d, UINT msg, WPARAM wp, LPARAM lp)
+{
+	(void)lp;
+	switch (msg) {
+	case WM_INITDIALOG:
+		pick_init(d);
+		return FALSE;
+	case WM_COMMAND:
+		if (LOWORD(wp) == IDOK || (LOWORD(wp) == IDC_PICK && HIWORD(wp) == LBN_DBLCLK)) {
+			pick_sel = (int)SendMessageW(GetDlgItem(d, IDC_PICK), LB_GETCURSEL, 0, 0);
+			EndDialog(d, IDOK);
+			return TRUE;
+		}
+		if (LOWORD(wp) == IDCANCEL) {
+			EndDialog(d, IDCANCEL);
+			return TRUE;
+		}
+		break;
+	}
+	return FALSE;
+}
+
+/* The label picker: a titled dialog with the list and OK in its caption. The pick_idx index, -1 for none. */
+static int
+pick_run(void)
+{
+	/* A DLGTEMPLATE with no controls, no menu, class or title (set in pick_init); DWORD aligned. */
+	static DWORD tmpl[8];
+	DLGTEMPLATE *t = (DLGTEMPLATE *)tmpl;
+	int r;
+
+	memset(tmpl, 0, sizeof tmpl);
+	t->style = WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME;
+	t->dwExtendedStyle = WS_EX_CAPTIONOKBTN;
+	t->cx = 150;
+	t->cy = 100;
+	pick_sel = -1;
+	r = DialogBoxIndirectParamW(app_inst, t, app_main, pick_proc, 0);
+	focus_back();
+	return r == IDOK && pick_sel >= 0 && pick_sel < npick ? pick_sel : -1;
+}
+
+/* A label picked: added to message uid through the queue, sent now if connected. */
+static void
+label_add(unsigned long uid, int k)
+{
+	char name[PM_IMAP_BOX], show[PM_IMAP_BOX], s[60 + 2 * PM_IMAP_BOX];
+	int err, waiting, sent;
+
+	strcpy(name, V.folders.b[k].name);
+	pm_folders_show(name, V.folders.b[k].flags, V.folders.delim, show, sizeof show);
+	err = pm_eng_label(uid, name);
+	list_fix();
+	if (err != PM_OK) {
+		not_queued("Label", uid, err, "Storage full, not labelled");
+		return;
+	}
+	waiting = V.qfolder;
+	queue_now(uid);
+	/* Sent when it left the queue; the count is of all waiting. */
+	sent = V.qfolder < waiting;
+	waiting = V.qfolder;
+	sprintf(s, "Labelled uid %lu %s, %s, %d waiting", uid, name, sent ? "sent" : "queued", waiting);
+	applog(s);
+	if (!sent) {
+		sprintf(s, "Labelled, %d change%s to send", waiting, waiting > 1 ? "s" : "");
+	} else {
+		sprintf(s, "Labelled %.*s", PM_IMAP_BOX - 1, show);
+	}
+	pane_fill();
+	say_status(s, 0);
+}
+
+/*
+ * L or Label...: the selected message on the list, or the open one, gets a
+ * label picked from the cached ones, listed first if there are none yet
+ * and there's a session.
+ */
+static void
+label_msg(void)
+{
+	const pm_imap_hdr *h = act_hdr();
+	unsigned long uid;
+	int k;
+
+	if (h == NULL) {
+		return;
+	}
+	uid = h->uid;
+	if (V.folders.n <= 1 && V.online) {
+		busy("Getting the labels");
+		shown(pm_eng_labels());
+		prog_end();
+		list_fix();
+		pane_fill();
+	}
+	pick_build();
+	if (npick == 0) {
+		say_status(V.folders.n <= 1 ? "No labels yet, get mail first" : "No labels to add", 0);
+		return;
+	}
+	applog("Showing labels to add");
+	k = pick_run();
+	if (k < 0) {
+		applog("Label cancelled");
+		return;
+	}
+	label_add(uid, pick_idx[k]);
+}
+
+/* The actions for the selected row, as a menu at x, y in the list; its commands come back through command(). */
+static void
+row_pop(int x, int y)
+{
+	const pm_imap_hdr *h = hdr(sel);
+	HMENU m;
+	POINT p;
+	char s[48];
+	int seen;
+
+	if (h == NULL) {
+		return;
+	}
+	seen = (h->flags & PM_IMAP_SEEN) != 0;
+	m = CreatePopupMenu();
+	AppendMenuW(m, MF_STRING, ID_ARCHIVE, L"Archive");
+	AppendMenuW(m, MF_STRING, ID_DELETE, L"Delete");
+	AppendMenuW(m, MF_STRING, ID_LABEL, L"Label...");
+	AppendMenuW(m, MF_STRING, seen ? ID_UNREAD : ID_READ, seen ? L"Mark as Unread" : L"Mark as Read");
+	AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+	AppendMenuW(m, MF_STRING, ID_REPLY, L"Reply");
+	AppendMenuW(m, MF_STRING, ID_FORWARD, L"Forward");
+	enable_menu(m);
+	p.x = x;
+	p.y = y;
+	ClientToScreen(lv, &p);
+	sprintf(s, "Row pop-up at %d,%d", (int)p.x, (int)p.y);
+	applog(s);
+	if (!TrackPopupMenuEx(m, TPM_LEFTALIGN | TPM_TOPALIGN, p.x, p.y, app_main, NULL)) {
+		sprintf(s, "Row pop-up failed: %lu", (unsigned long)GetLastError());
+		applog(s);
+	}
+	DestroyMenu(m);
+}
+
+/*
+ * A tap and hold on a list row (CE 2.0 has no gesture call for it): the pen
+ * held HOLD_MS within HOLD_PX selects the row, and once it's lifted the
+ * row's actions pop up there. 0 when the pen came up or moved first, so the
+ * list takes the tap as usual.
+ */
+static int
+list_hold(LPARAM lp)
+{
+	LVHITTESTINFO hit;
+	DWORD t0 = GetTickCount();
+	int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+	MSG m;
+
+	if (!ready || screen == SCR_VIEW || prog_busy()) {
+		return 0;
+	}
+	/* Hit the first column, as rows only count as hit there. */
+	memset(&hit, 0, sizeof hit);
+	hit.pt.x = W_ICON + 4;
+	hit.pt.y = y;
+	if ((int)SendMessageW(lv, LVM_HITTEST, 0, (LPARAM)&hit) < 0 || hit.iItem < 0 || hit.iItem >= nhdr) {
+		return 0;
+	}
+	SetCapture(lv);
+	for (;;) {
+		if (PeekMessageW(&m, lv, WM_MOUSEFIRST, WM_MOUSELAST, PM_NOREMOVE)) {
+			if (m.message == WM_MOUSEMOVE && abs((short)LOWORD(m.lParam) - x) <= HOLD_PX
+				&& abs((short)HIWORD(m.lParam) - y) <= HOLD_PX)
+			{
+				PeekMessageW(&m, lv, WM_MOUSEMOVE, WM_MOUSEMOVE, PM_REMOVE);
+				continue;
+			}
+			ReleaseCapture();
+			return 0;
+		}
+		if (GetTickCount() - t0 >= HOLD_MS) {
+			break;
+		}
+		Sleep(20);
+	}
+	if (screen == SCR_LABELS) {
+		screen = SCR_LIST;
+		status[0] = 0;
+	}
+	SetFocus(lv);
+	list_select(hit.iItem);
+	show_status();
+	UpdateWindow(lv);
+	/* Until the pen comes up, which the list doesn't see. */
+	t0 = GetTickCount();
+	while (GetTickCount() - t0 < 30000UL) {
+		if (PeekMessageW(&m, lv, WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE)) {
+			if (m.message == WM_LBUTTONUP) {
+				break;
+			}
+			continue;
+		}
+		Sleep(20);
+	}
+	ReleaseCapture();
+	applog("Hold: pen up");
+	row_pop(x, y);
+	return 1;
+}
+
 /* ---- the account and starting ---- */
 
 static void
@@ -1393,7 +1917,7 @@ g_key(WCHAR c)
 }
 
 enum { K_NONE, K_UP, K_DOWN, K_PGUP, K_PGDN, K_TOP, K_END, K_OPEN, K_BACK, K_SPACE,
-	K_OLDER, K_NEWER, K_SYNC, K_GO, K_TAB };
+	K_OLDER, K_NEWER, K_SYNC, K_GO, K_TAB, K_ARCHIVE, K_DELETE, K_LABEL, K_READ, K_UNREAD };
 
 /* k: a K_*, or -1 for a double tap on the list (open what's selected). */
 static void
@@ -1420,6 +1944,16 @@ act(int k)
 	}
 	if (k != K_NONE) {
 		status_err = 0;
+	}
+	if ((screen == SCR_LIST || screen == SCR_VIEW) && k >= K_ARCHIVE) {
+		if (k == K_ARCHIVE || k == K_DELETE) {
+			act_remove(k == K_ARCHIVE ? PM_Q_ARCHIVE : PM_Q_TRASH);
+		} else if (k == K_LABEL) {
+			label_msg();
+		} else {
+			mark_read(k == K_READ);
+		}
+		return;
 	}
 	switch (screen) {
 	case SCR_LIST:
@@ -1559,7 +2093,19 @@ ckey(WCHAR c)
 	case 'u':
 		return K_BACK;
 	case 'U':
-		return shift_down() ? K_NONE : K_BACK;
+		return shift_down() ? K_UNREAD : K_BACK;
+	case 'I':
+		return shift_down() ? K_READ : K_NONE;
+	case 'e':
+	case 'E':
+		return K_ARCHIVE;
+	case '#':
+	case 'd':
+	case 'D':
+		return K_DELETE;
+	case 'l':
+	case 'L':
+		return K_LABEL;
 	case 'j':
 	case 'J':
 	case 'n':
@@ -1674,6 +2220,9 @@ sub_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 	}
 	if (msg == WM_LBUTTONDOWN) {
 		pm_ce_stir((unsigned long)lp);
+		if (w == lv && list_hold(lp)) {
+			return 0;
+		}
 	}
 	r = CallWindowProcW(old, w, msg, wp, lp);
 	if (msg == WM_LBUTTONUP && w == body) {
@@ -1716,6 +2265,8 @@ help(void)
 		L"Escape, Backspace or u: back to the list\n"
 		L"Tab: the labels and the list\n"
 		L"Shift+N: get mail\n"
+		L"E: archive, D or #: delete, L: label\n"
+		L"Shift+I, Shift+U: mark read, unread\n"
 		L"G then I, L, T or A: Inbox, labels, Sent, All Mail\n"
 		L"Ctrl+T: the account",
 		L"pMail keys", MB_OK);
@@ -1770,6 +2321,17 @@ command(int id)
 	case ID_OPTIONS:
 		accounts();
 		break;
+	case ID_ARCHIVE:
+	case ID_DELETE:
+		act_remove(id == ID_ARCHIVE ? PM_Q_ARCHIVE : PM_Q_TRASH);
+		break;
+	case ID_LABEL:
+		label_msg();
+		break;
+	case ID_READ:
+	case ID_UNREAD:
+		mark_read(id == ID_READ);
+		break;
 	case ID_GET:
 		if (ready) {
 			reload();
@@ -1809,6 +2371,8 @@ popup(const WCHAR *const *items)
 
 #define MI(text, id) text, (const WCHAR *)(id)
 #define SEP L"", NULL
+#define ACTIONS MI(L"Arc&hive\tE", ID_ARCHIVE), MI(L"&Delete\tD", ID_DELETE), MI(L"La&bel...\tL", ID_LABEL), SEP, \
+	MI(L"&Mark as Read\tShift+I", ID_READ), MI(L"Mark as &Unread\tShift+U", ID_UNREAD)
 
 static void
 add_button(HWND bar, int bmp, int id, int on)
@@ -1840,11 +2404,11 @@ make_bar(HWND w, int id, int view)
 	static const WCHAR *const list_mail[] = {
 		MI(L"&Check for Mail\tShift+N", ID_GET), SEP, MI(L"&New Message", ID_NEW),
 		MI(L"&Reply", ID_REPLY), MI(L"Reply to A&ll", ID_REPLYALL), MI(L"&Forward", ID_FORWARD), SEP,
-		MI(L"Arc&hive", ID_ARCHIVE), MI(L"&Delete", ID_DELETE), NULL
+		ACTIONS, NULL
 	};
 	static const WCHAR *const view_mail[] = {
 		MI(L"&New Message", ID_NEW), MI(L"&Reply", ID_REPLY), MI(L"Reply to A&ll", ID_REPLYALL),
-		MI(L"&Forward", ID_FORWARD), SEP, MI(L"Arc&hive", ID_ARCHIVE), MI(L"&Delete", ID_DELETE), NULL
+		MI(L"&Forward", ID_FORWARD), SEP, ACTIONS, NULL
 	};
 	static const WCHAR *const labels[] = {
 		MI(L"&Inbox\tG I", ID_INBOX), MI(L"&Sent\tG T", ID_SENT), MI(L"&All Mail\tG A", ID_ALLMAIL), SEP,
@@ -1869,7 +2433,6 @@ make_bar(HWND w, int id, int view)
 	add_button(bar, 0, 0, 0);
 	if (!view) {
 		add_button(bar, tools + BMP_GET, ID_GET, 1);
-		add_button(bar, tools + BMP_LABEL, ID_LABELS, 1);
 		add_button(bar, 0, 0, 0);
 	}
 	add_button(bar, tools + BMP_REPLY, ID_REPLY, 0);
@@ -1877,6 +2440,7 @@ make_bar(HWND w, int id, int view)
 	add_button(bar, tools + BMP_FORWARD, ID_FORWARD, 0);
 	add_button(bar, 0, 0, 0);
 	add_button(bar, tools + BMP_ARCHIVE, ID_ARCHIVE, 0);
+	add_button(bar, tools + BMP_LABEL, ID_LABEL, 0);
 	add_button(bar, tools + BMP_DELETE, ID_DELETE, 0);
 	if (view) {
 		add_button(bar, 0, 0, 0);
@@ -1969,6 +2533,7 @@ make_controls(HWND w)
 	/* Not ES_READONLY, which CE draws grey: sub_proc keeps the text from changing. */
 	body = make(L"EDIT", WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL, 0, IDC_BODY);
 	SendMessageW(body, EM_LIMITTEXT, 0, 0);
+	SendMessageW(body, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(4, 2));
 
 	old_lv = subclass(lv);
 	old_pane = subclass(pane);
