@@ -128,6 +128,7 @@ int mail_test_login(ce_acct *a, char *server, unsigned long max);
 const ce_acct *mail_acct(void);
 /* The progress dialog for title, with the last dial failure cleared. */
 void mail_busy(const char *title);
+void mail_modal(int on);
 /* What the last dial said when it failed, "" if it didn't. */
 const char *mail_net_fail(void);
 /* The main window's controls hidden while compose covers it (on), or back (off). */

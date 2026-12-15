@@ -1289,7 +1289,11 @@ queue_now(unsigned long uid)
 static int
 confirm_delete(void)
 {
-	int r = MessageBoxW(app_main, L"Delete this message?", L"Delete", MB_YESNO | MB_ICONQUESTION);
+	int r;
+
+	mail_modal(1);
+	r = MessageBoxW(app_main, L"Delete this message?", L"Delete", MB_YESNO | MB_ICONQUESTION);
+	mail_modal(0);
 
 	focus_back();
 	return r == IDYES;
@@ -1525,7 +1529,9 @@ pick_run(void)
 	t->cx = 150;
 	t->cy = 100;
 	pick_sel = -1;
+	mail_modal(1);
 	r = DialogBoxIndirectParamW(app_inst, t, app_main, pick_proc, 0);
+	mail_modal(0);
 	focus_back();
 	return r == IDOK && pick_sel >= 0 && pick_sel < npick ? pick_sel : -1;
 }
@@ -2363,6 +2369,20 @@ subclass(HWND w)
 
 /* ---- the window ---- */
 
+static int modal;        /* message boxes and dialogs up */
+static int quit_wanted;  /* a close came while one was */
+
+/* Brackets a box that runs its own loop; a close that came meanwhile is done once the last returns. */
+void
+mail_modal(int on)
+{
+	modal += on ? 1 : -1;
+	if (modal == 0 && quit_wanted) {
+		quit_wanted = 0;
+		PostMessageW(app_main, WM_CLOSE, 0, 0);
+	}
+}
+
 static void
 quit(void)
 {
@@ -2417,7 +2437,7 @@ command(int id)
 		}
 		break;
 	case ID_EXIT:
-		quit();
+		PostMessageW(app_main, WM_CLOSE, 0, 0);
 		break;
 	case ID_CLOSE:
 		if (screen == SCR_VIEW) {
@@ -2767,7 +2787,9 @@ wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 		command(LOWORD(wp));
 		return 0;
 	case WM_CLOSE:
-		if (!prog_busy()) {
+		if (modal > 0) {
+			quit_wanted = 1;
+		} else if (!prog_busy()) {
 			quit();
 		}
 		return 0;

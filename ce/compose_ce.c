@@ -432,7 +432,8 @@ close_compose(const char *s, int err)
 	is_open = 0;
 	cw = NULL;
 	draft_idx = -1;
-	DestroyWindow(w);
+	ShowWindow(w, SW_HIDE);
+	PostMessageW(w, WM_APP, 0, 0);   /* destroyed there: we may be inside the command bar's click */
 	mail_compose_done(s, err);
 }
 
@@ -505,7 +506,9 @@ do_send(void)
 	int err;
 
 	if (!get_fields(t)) {
+		mail_modal(1);
 		MessageBoxW(cw, L"Not enough memory to send it", L"Not sent", MB_OK | MB_ICONEXCLAMATION);
+		mail_modal(0);
 		focus_to(F_BODY);
 		return;
 	}
@@ -539,8 +542,12 @@ do_send(void)
 	}
 	set_note("Not sent", 1);
 	app_wide(w, 400, errtext, -1);
+	mail_modal(1);
 	MessageBoxW(cw, w, L"Not sent", MB_OK | MB_ICONEXCLAMATION);
-	SetFocus(ed[last_k]);
+	mail_modal(0);
+	if (is_open) {
+		SetFocus(ed[last_k]);
+	}
 }
 
 /* Ctrl+S or Save Draft: the draft is kept and compose goes on. */
@@ -576,7 +583,9 @@ cancel(void)
 		close_compose("", 0);   /* a reply or forward with nothing typed */
 	} else {
 		applog("Compose: asking to save");
+		mail_modal(1);
 		r = MessageBoxW(cw, L"Save this message as a draft?", L"Close", MB_YESNOCANCEL | MB_ICONQUESTION);
+		mail_modal(0);
 		if (r == IDYES) {
 			if (save_fields() != PM_OK) {
 				set_note("Storage full, the draft can't be saved. Send it or make room", 1);
@@ -831,6 +840,9 @@ compose_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 			cancel();
 		}
 		return 0;
+	case WM_APP:
+		DestroyWindow(w);
+		return 0;
 	case WM_CTLCOLORSTATIC:
 		/* The labels on the window's white, not the dialog grey. */
 		SetBkColor((HDC)wp, GetSysColor(COLOR_WINDOW));
@@ -1038,8 +1050,19 @@ compose_stop(void)
 	if (!is_open) {
 		return;
 	}
-	if (!sending && any_text() && any_dirty() && save_fields() == PM_OK) {
-		applog("Compose: draft saved");
+	if (!sending && any_text() && any_dirty()) {
+		int err = save_fields();
+
+		if (err == PM_OK) {
+			applog("Compose: draft saved");
+		} else {
+			WCHAR w[120];
+
+			sprintf(errtext, "Couldn't save the draft: %.60s", pm_err_text(err));
+			applog(errtext);
+			app_wide(w, 120, errtext, -1);
+			MessageBoxW(cw, w, L"Draft", MB_OK | MB_ICONEXCLAMATION);
+		}
 	}
 	is_open = 0;
 	DestroyWindow(cw);
