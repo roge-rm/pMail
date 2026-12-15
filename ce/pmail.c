@@ -6,7 +6,8 @@
  * with its own command bar, pMail's header drawn at the top as on the Palm
  * (From and the date, To and Cc, the subject) and the text in a read-only
  * edit, ending in a "Load the rest" line when there's more. pMail's keys
- * (j, k, G L, Shift+N and the rest) work on top of the controls' own. The
+ * (j, k, G L, Shift+N and the rest) work on top of the controls' own.
+ * Writing mail is compose_ce.c's window, over this one while it's open. The
  * mail engine (core/pm_eng.h) does the work; the progress dialog
  * (prog_ce.c) is up while it waits on the network.
  *
@@ -29,7 +30,7 @@
 enum {
 	ID_OPEN = 101, ID_DELETE, ID_LABELS, ID_EXIT, ID_CLOSE, ID_REST, ID_PREV, ID_NEXT,
 	ID_COPY = 201, ID_SELALL,
-	ID_NEW = 301, ID_REPLY, ID_REPLYALL, ID_FORWARD, ID_ARCHIVE, ID_OPTIONS, ID_LABEL, ID_READ, ID_UNREAD,
+	ID_NEW = 301, ID_REPLY, ID_REPLYALL, ID_FORWARD, ID_ARCHIVE, ID_OPTIONS, ID_LABEL, ID_READ, ID_UNREAD, ID_DRAFT,
 	ID_GET = 401, ID_REFRESH,
 	ID_INBOX = 501, ID_SENT, ID_ALLMAIL
 };
@@ -95,6 +96,9 @@ static char net_fail[80];
 static char *net_dial = "";
 static int hdr_at = -1;          /* the header in hdr_c, -1 none */
 static pm_imap_hdr hdr_c;
+static int ndrafts;              /* the account's drafts */
+static int covered;              /* compose is over the window */
+static int reply_list;           /* the reply open came from the list */
 
 static void act(int k);
 static void enable_buttons(void);
@@ -206,6 +210,9 @@ show_status(void)
 			sprintf(s, "%d message%s", nhdr, nhdr == 1 ? "" : "s");
 		}
 		sprintf(s + strlen(s), ", %d unread", unread);
+		if (ndrafts > 0) {
+			sprintf(s + strlen(s), ", %d draft%s", ndrafts, ndrafts == 1 ? "" : "s");
+		}
 	} else if (screen == SCR_VIEW) {
 		sprintf(s, "%d of %d", cur + 1, nhdr);
 		if (V.more) {
@@ -291,6 +298,9 @@ enable_buttons(void)
 	for (i = 0; i < 2; i++) {
 		HWND b = i == 0 ? bar_list : bar_view;
 
+		SendMessageW(b, TB_ENABLEBUTTON, ID_REPLY, MAKELONG(on, 0));
+		SendMessageW(b, TB_ENABLEBUTTON, ID_REPLYALL, MAKELONG(on, 0));
+		SendMessageW(b, TB_ENABLEBUTTON, ID_FORWARD, MAKELONG(on, 0));
 		SendMessageW(b, TB_ENABLEBUTTON, ID_ARCHIVE, MAKELONG(on && can_archive(), 0));
 		SendMessageW(b, TB_ENABLEBUTTON, ID_LABEL, MAKELONG(on, 0));
 		SendMessageW(b, TB_ENABLEBUTTON, ID_DELETE, MAKELONG(on, 0));
@@ -300,7 +310,7 @@ enable_buttons(void)
 static void
 enable_menu(HMENU m)
 {
-	static const int later[] = { ID_NEW, ID_REPLY, ID_REPLYALL, ID_FORWARD };
+	static const int re[] = { ID_REPLY, ID_REPLYALL, ID_FORWARD };
 	static const int go[] = { ID_INBOX, ID_SENT, ID_ALLMAIL };
 	const pm_imap_hdr *h = act_hdr();
 	int i, seen = h != NULL && (h->flags & PM_IMAP_SEEN);
@@ -308,9 +318,10 @@ enable_menu(HMENU m)
 	for (i = 0; i < 3; i++) {
 		EnableMenuItem(m, go[i], MF_BYCOMMAND | (ready ? MF_ENABLED : MF_GRAYED));
 	}
-	/* Compose, reply and forward are step 11c2b's. */
-	for (i = 0; i < (int)(sizeof later / sizeof later[0]); i++) {
-		EnableMenuItem(m, later[i], MF_BYCOMMAND | MF_GRAYED);
+	EnableMenuItem(m, ID_NEW, MF_BYCOMMAND | (ready ? MF_ENABLED : MF_GRAYED));
+	EnableMenuItem(m, ID_DRAFT, MF_BYCOMMAND | (ready && ndrafts > 0 ? MF_ENABLED : MF_GRAYED));
+	for (i = 0; i < 3; i++) {
+		EnableMenuItem(m, re[i], MF_BYCOMMAND | (h != NULL ? MF_ENABLED : MF_GRAYED));
 	}
 	EnableMenuItem(m, ID_ARCHIVE, MF_BYCOMMAND | (h != NULL && can_archive() ? MF_ENABLED : MF_GRAYED));
 	EnableMenuItem(m, ID_DELETE, MF_BYCOMMAND | (h != NULL ? MF_ENABLED : MF_GRAYED));
@@ -1688,6 +1699,93 @@ list_hold(LPARAM lp)
 	return 1;
 }
 
+/* ---- writing mail: compose_ce.c's window over this one ---- */
+
+const ce_acct *
+mail_acct(void)
+{
+	return &acct;
+}
+
+void
+mail_busy(const char *title)
+{
+	busy(title);
+}
+
+const char *
+mail_net_fail(void)
+{
+	return net_fail;
+}
+
+void
+mail_cover(int on)
+{
+	if (on && !covered) {
+		covered = 1;
+		CommandBar_Show(bar_list, FALSE);
+		CommandBar_Show(bar_view, FALSE);
+		ShowWindow(head, SW_HIDE);
+		ShowWindow(pane, SW_HIDE);
+		ShowWindow(lv, SW_HIDE);
+		ShowWindow(vhead, SW_HIDE);
+		ShowWindow(body, SW_HIDE);
+		ShowWindow(sbar, SW_HIDE);
+	} else if (!on && covered) {
+		covered = 0;
+		ShowWindow(sbar, SW_SHOW);
+		layout();
+	}
+}
+
+void
+mail_compose_done(const char *note, int err)
+{
+	mail_cover(0);
+	if (ready) {
+		ndrafts = compose_drafts(acct.address);
+	}
+	list_fix();
+	if (reply_list && screen == SCR_VIEW) {
+		back_to_list();
+	} else {
+		focus_back();
+	}
+	reply_list = 0;
+	say_status(note, err);
+}
+
+/* C or New Message. */
+static void
+write_new(void)
+{
+	if (ready && !compose_active()) {
+		compose_new();
+	}
+}
+
+/* R, A or F (PM_ENG_RE_*): from the list the message opens first, as the Palm's pop-up does. */
+static void
+write_reply(int kind)
+{
+	const pm_imap_hdr *h = act_hdr();
+	unsigned long uid;
+
+	if (h == NULL || compose_active()) {
+		return;
+	}
+	uid = h->uid;
+	if (screen != SCR_VIEW) {
+		open_msg(sel);
+		if (screen != SCR_VIEW || V.cur.uid != uid) {
+			return;
+		}
+		reply_list = 1;
+	}
+	compose_reply(kind);
+}
+
 /* ---- the account and starting ---- */
 
 static void
@@ -1752,6 +1850,7 @@ open_account(int idx)
 	cache_ok = 1;
 	ready = 1;
 	sel = 0;
+	ndrafts = compose_drafts(acct.address);
 	list_fill();
 	return 1;
 }
@@ -1911,13 +2010,18 @@ g_key(WCHAR c)
 	case 'a':
 		go_folder(PM_BOX_ALL);
 		break;
+	case 'd':
+		if (!compose_active()) {
+			compose_draft();
+		}
+		break;
 	default:
 		break;
 	}
 }
 
 enum { K_NONE, K_UP, K_DOWN, K_PGUP, K_PGDN, K_TOP, K_END, K_OPEN, K_BACK, K_SPACE,
-	K_OLDER, K_NEWER, K_SYNC, K_GO, K_TAB, K_ARCHIVE, K_DELETE, K_LABEL, K_READ, K_UNREAD };
+	K_OLDER, K_NEWER, K_SYNC, K_GO, K_TAB, K_COMPOSE, K_REPLY, K_REPLYALL, K_FORWARD, K_ARCHIVE, K_DELETE, K_LABEL, K_READ, K_UNREAD };
 
 /* k: a K_*, or -1 for a double tap on the list (open what's selected). */
 static void
@@ -1944,6 +2048,14 @@ act(int k)
 	}
 	if (k != K_NONE) {
 		status_err = 0;
+	}
+	if (k == K_COMPOSE && screen != SCR_NONE) {
+		write_new();
+		return;
+	}
+	if (k >= K_REPLY && k <= K_FORWARD) {
+		write_reply(k == K_REPLY ? PM_ENG_RE_REPLY : k == K_REPLYALL ? PM_ENG_RE_ALL : PM_ENG_RE_FWD);
+		return;
 	}
 	if ((screen == SCR_LIST || screen == SCR_VIEW) && k >= K_ARCHIVE) {
 		if (k == K_ARCHIVE || k == K_DELETE) {
@@ -2106,6 +2218,18 @@ ckey(WCHAR c)
 	case 'l':
 	case 'L':
 		return K_LABEL;
+	case 'c':
+	case 'C':
+		return K_COMPOSE;
+	case 'r':
+	case 'R':
+		return K_REPLY;
+	case 'a':
+	case 'A':
+		return K_REPLYALL;
+	case 'f':
+	case 'F':
+		return K_FORWARD;
 	case 'j':
 	case 'J':
 	case 'n':
@@ -2244,6 +2368,7 @@ quit(void)
 {
 	applog("Quit");
 	g_done();
+	compose_stop();
 	if (ready) {
 		mail_close();
 	}
@@ -2255,10 +2380,10 @@ quit(void)
 	DestroyWindow(app_main);
 }
 
-static void
-help(void)
+void
+mail_help(HWND owner)
 {
-	MessageBoxW(app_main,
+	MessageBoxW(owner,
 		L"j or n, k or p: older, newer\n"
 		L"Enter or o: open, or load the rest at the end of a message\n"
 		L"Space: a page down, then load the rest\n"
@@ -2268,6 +2393,9 @@ help(void)
 		L"E: archive, D or #: delete, L: label\n"
 		L"Shift+I, Shift+U: mark read, unread\n"
 		L"G then I, L, T or A: Inbox, labels, Sent, All Mail\n"
+		L"C: new message, R: reply, A: reply to all, F: forward\n"
+		L"G then D: the newest draft\n"
+		L"Writing: Tab next field, Ctrl+Enter send, Ctrl+S save draft, Escape close\n"
 		L"Ctrl+T: the account",
 		L"pMail keys", MB_OK);
 }
@@ -2331,6 +2459,19 @@ command(int id)
 	case ID_READ:
 	case ID_UNREAD:
 		mark_read(id == ID_READ);
+		break;
+	case ID_NEW:
+		write_new();
+		break;
+	case ID_DRAFT:
+		if (ready && !compose_active()) {
+			compose_draft();
+		}
+		break;
+	case ID_REPLY:
+	case ID_REPLYALL:
+	case ID_FORWARD:
+		write_reply(id == ID_REPLY ? PM_ENG_RE_REPLY : id == ID_REPLYALL ? PM_ENG_RE_ALL : PM_ENG_RE_FWD);
 		break;
 	case ID_GET:
 		if (ready) {
@@ -2402,13 +2543,13 @@ make_bar(HWND w, int id, int view)
 		MI(L"&Copy\tCtrl+C", ID_COPY), MI(L"Select &All\tCtrl+A", ID_SELALL), NULL
 	};
 	static const WCHAR *const list_mail[] = {
-		MI(L"&Check for Mail\tShift+N", ID_GET), SEP, MI(L"&New Message", ID_NEW),
-		MI(L"&Reply", ID_REPLY), MI(L"Reply to A&ll", ID_REPLYALL), MI(L"&Forward", ID_FORWARD), SEP,
+		MI(L"&Check for Mail\tShift+N", ID_GET), SEP, MI(L"&New Message\tC", ID_NEW),
+		MI(L"Newest &Draft\tG D", ID_DRAFT), MI(L"&Reply\tR", ID_REPLY), MI(L"Reply to A&ll\tA", ID_REPLYALL), MI(L"&Forward\tF", ID_FORWARD), SEP,
 		ACTIONS, NULL
 	};
 	static const WCHAR *const view_mail[] = {
-		MI(L"&New Message", ID_NEW), MI(L"&Reply", ID_REPLY), MI(L"Reply to A&ll", ID_REPLYALL),
-		MI(L"&Forward", ID_FORWARD), SEP, ACTIONS, NULL
+		MI(L"&New Message\tC", ID_NEW), MI(L"&Reply\tR", ID_REPLY), MI(L"Reply to A&ll\tA", ID_REPLYALL),
+		MI(L"&Forward\tF", ID_FORWARD), SEP, ACTIONS, NULL
 	};
 	static const WCHAR *const labels[] = {
 		MI(L"&Inbox\tG I", ID_INBOX), MI(L"&Sent\tG T", ID_SENT), MI(L"&All Mail\tG A", ID_ALLMAIL), SEP,
@@ -2574,7 +2715,9 @@ wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 		start();
 		return 0;
 	case WM_SETFOCUS:
-		if (screen == SCR_LIST) {
+		if (compose_active()) {
+			compose_focus();
+		} else if (screen == SCR_LIST) {
 			SetFocus(lv);
 		} else if (screen == SCR_LABELS) {
 			SetFocus(pane);
@@ -2599,7 +2742,7 @@ wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 		break;
 	case WM_HELP:
 		if (!prog_busy()) {
-			help();
+			mail_help(app_main);
 		}
 		return 0;
 	case WM_INITMENUPOPUP:

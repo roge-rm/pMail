@@ -1,7 +1,7 @@
 /*
  * pMail for Windows CE 2.0 (the HP 360LX): what the app's files share.
  * ce/pmail.c is the main window (the labels, the list and the message),
- * ce/setup_ce.c the account form, ce/prog_ce.c the progress dialog,
+ * ce/compose_ce.c writing mail, ce/setup_ce.c the account form, ce/prog_ce.c the progress dialog,
  * ce/acct_ce.c the accounts and ce/applog.c the log.
  */
 #ifndef APP_H
@@ -32,7 +32,9 @@ extern HFONT app_ui;
 #define BMP_ARCHIVE 7
 #define BMP_LABEL   8
 #define BMP_DELETE  9
-#define BMP_COUNT   10
+#define BMP_SEND    10
+#define BMP_SAVE    11
+#define BMP_COUNT   12
 
 /* ---- accounts (acct_ce.c) ---- */
 
@@ -121,6 +123,39 @@ int setup_run(HWND owner, int i, int first_run);
 
 /* Connect, log in and out with a, for setup; server gets the server's words. */
 int mail_test_login(ce_acct *a, char *server, unsigned long max);
+
+/* The account open, for compose's From and signature. */
+const ce_acct *mail_acct(void);
+/* The progress dialog for title, with the last dial failure cleared. */
+void mail_busy(const char *title);
+/* What the last dial said when it failed, "" if it didn't. */
+const char *mail_net_fail(void);
+/* The main window's controls hidden while compose covers it (on), or back (off). */
+void mail_cover(int on);
+/* Compose has closed (or didn't open): the list or message again, with note in the status bar. */
+void mail_compose_done(const char *note, int err);
+/* The box of pMail's keys. */
+void mail_help(HWND owner);
+
+/* ---- writing mail (compose_ce.c) ---- */
+
+/*
+ * A window over the main one with its own command bar: To, Cc, Subject and
+ * the body in edits, Send and Save Draft. Drafts are the Palm's "pMail
+ * Drafts" records. One compose at a time; the calls do nothing while one is open.
+ */
+void compose_new(void);
+/* A reply, reply all or forward (PM_ENG_RE_*) of the message open in the engine. */
+void compose_reply(int kind);
+/* The account's newest draft (G then D). */
+void compose_draft(void);
+int compose_active(void);
+/* The focus back in compose's field. */
+void compose_focus(void);
+/* Leaving the app: unsaved text kept as a draft, and the window gone. */
+void compose_stop(void);
+/* Drafts kept for the account at address. */
+int compose_drafts(const char *address);
 
 /* ---- text helpers (pmail.c) ---- */
 

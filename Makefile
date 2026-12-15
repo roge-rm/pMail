@@ -182,9 +182,9 @@ CE_LINK   = $(CE_WINE) "$(CE_BIN)\LINK.EXE" /nologo /subsystem:windowsce,2.00 /m
             /entry:WinMain /nodefaultlib
 win = $(subst /,\\,$(1))
 
-# The app: ce/pmail.c (the main window), setup_ce.c, prog_ce.c, acct_ce.c and
+# The app: ce/pmail.c (the main window), compose_ce.c, setup_ce.c, prog_ce.c, acct_ce.c and
 # applog.c over the mail engine in core.lib, with plat_ce.c and the C library.
-CE_APP_OBJ = $(patsubst %,$(CEB)/%.obj,pmail setup_ce prog_ce acct_ce applog plat_ce)
+CE_APP_OBJ = $(patsubst %,$(CEB)/%.obj,pmail compose_ce setup_ce prog_ce acct_ce applog plat_ce)
 
 $(CE_APP_OBJ): $(CEB)/%.obj: ce/%.c $(wildcard ce/*.h ce/libc/*.h core/*.h) | $(CEB)
 	$(CE_DIRECT) /I$(call win,$(MBEDTLS)/include) /Ice\\libc /DMBEDTLS_CONFIG_FILE=\"pm_mbedtls_config.h\" \
