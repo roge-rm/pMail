@@ -54,7 +54,11 @@ PALM_A = $(wildcard palm/*.s)
 endif
 PB = $(B)/palm
 
+ifneq ($(CE),)
+all: build/ce/pMail.exe
+else
 all: $(B)/$(PRC)
+endif
 
 $(B)/art/.done: tools/make_icons.py art/*.txt
 	python3 tools/make_icons.py
@@ -159,6 +163,36 @@ $(B) $(PB) $(PB)/raw $(PB)/obj $(AB):
 run: $(B)/$(PRC)
 	@test -f tools/frond-run.py || { echo "make run needs tools/frond-run.py"; exit 1; }
 	python3 tools/frond-run.py $<
+
+# Windows CE 2.0 build for the HP 360LX (SH3): make CE=1, build/ce/pMail.exe.
+# The WCE200 SH compiler and linker from eMbedded Visual Tools 3.0 under Wine,
+# set up by tools/ce-toolchain.sh, with the H/PC 2000 SDK's headers. The
+# import libraries are made from ce/*.def, the 360LX ROM's own coredll and
+# commctrl exports by ordinal (tools/ce-exports.py), so a call CE 2.0
+# doesn't have fails to link. No C runtime: WinMain is the entry point.
+CE_PREFIX ?= /mnt/scratch/pMail/wine-evc3
+CE_WINE   = WINEPREFIX=$(CE_PREFIX) WINEDEBUG=-all wine
+CE_BIN    = C:\evc3\cd1\WCE\WCE200\BIN
+CE_INC    = C:\evc3\cd2\HPC30SDK\INCLUDE
+CEB       = build/ce
+CE_DEFS   = /DSHx /DSH3 /D_SH3_ /DUNDER_CE=200 /D_WIN32_WCE=200 /DUNICODE /D_UNICODE
+CE_CFLAGS = /nologo /c /W3 /O2 /I"$(CE_INC)" $(CE_DEFS)
+CE_OBJ    = $(patsubst ce/%.c,$(CEB)/%.obj,$(wildcard ce/*.c))
+CE_LIBS   = $(CEB)/coredll.lib $(CEB)/commctrl.lib
+win = $(subst /,\\,$(1))
+
+$(CEB)/%.obj: ce/%.c $(wildcard ce/*.h) | $(CEB)
+	$(CE_WINE) "$(CE_BIN)\SHCL.EXE" $(CE_CFLAGS) /Fo$(call win,$@) $(call win,$<)
+
+$(CEB)/%.lib: ce/%.def | $(CEB)
+	$(CE_WINE) "$(CE_BIN)\LIB.EXE" /nologo /machine:SH3 /def:$(call win,$<) /out:$(call win,$@)
+
+$(CEB)/pMail.exe: $(CE_OBJ) $(CE_LIBS)
+	$(CE_WINE) "$(CE_BIN)\LINK.EXE" /nologo /subsystem:windowsce,2.00 /machine:SH3 \
+		/entry:WinMain /nodefaultlib /out:$(call win,$@) $(call win,$^)
+
+$(CEB):
+	mkdir -p $@
 
 # Host build of core/ and mbedTLS, for tests on Linux. PM_TLS_MEMSTATS
 # turns on mbedTLS's allocator statistics for tlsprobe's pool reading.
