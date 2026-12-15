@@ -24,7 +24,7 @@ enum {
 	ID_L_VIA, ID_L_HELP, ID_L_PID, ID_L_PKEY, ID_L_FS, ID_L_DIAL
 };
 
-#define ROW_Y(r)  (18 + (r) * 22)
+#define ROW_Y(r)  (17 + (r) * 21)
 #define ROW_H     20
 #define LX        12
 #define CX        104
@@ -312,8 +312,9 @@ init(HWND d)
 	make(d, L"BUTTON", "Mail account", BS_GROUPBOX | WS_CLIPSIBLINGS, ID_G_MAIL, 4, 0, RLX - 12, GROUP_H);
 	make(d, L"BUTTON", "Connection", BS_GROUPBOX | WS_CLIPSIBLINGS, ID_G_CONN, RLX - 4, 0, cr.right - RLX,
 		GROUP_H);
-	make(d, L"STATIC", "", SS_LEFT | SS_NOPREFIX, ID_INTRO, 8, cr.bottom - 36, cr.right - 16, 16);
-	make(d, L"STATIC", "", SS_LEFT | SS_NOPREFIX, ID_NOTE, 8, cr.bottom - 19, cr.right - 16, 16);
+	/* The two text lines go under the group boxes, not over them. */
+	make(d, L"STATIC", "", SS_LEFT | SS_NOPREFIX, ID_INTRO, 8, GROUP_H + 3, cr.right - 16, 16);
+	make(d, L"STATIC", "", SS_LEFT | SS_NOPREFIX, ID_NOTE, 8, GROUP_H + 19, cr.right - 16, 16);
 
 	set_text(d, ID_ADDR, a->address);
 	set_text(d, ID_NAME, a->name);
