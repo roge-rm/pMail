@@ -38,6 +38,7 @@ int px_fetch(void);
 int px_rest(void);
 int px_change(int op, UInt32 uid);
 int px_queue_now(UInt32 uid);
+int px_label(UInt32 uid, const char *label);
 int px_labels(void);
 int px_folder(const char *name);
 int px_env(void);

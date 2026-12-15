@@ -13,7 +13,7 @@
  * stops it (and drops the connection; the next action reconnects). The
  * folder open is kept per account across launches.
  *
- * Archive, delete, read and unread go through the account's queue
+ * Archive, delete, labels, read and unread go through the account's queue
  * (core/pm_queue): the cache changes at once, and they're sent at once if
  * connected, else when a connection is next opened, before the sync.
  *
@@ -114,6 +114,13 @@ static UInt32 drawn_btns;       /* and the buttons shown (btn_mask) */
 static UInt8 arrows_now;        /* scroll arrows shown: 1 up, 2 down, 0x80 set */
 Boolean head_due;               /* the title row has a status cleared but still shown */
 Coord view_h;                   /* a view row in row units, in the message font */
+
+/* The label screen as a picker of a label to add to message pick_uid. */
+static Boolean picking;
+static unsigned long pick_uid;
+static int pick_from;           /* the screen it came from, SCR_LIST or SCR_VIEW */
+static int npick;
+static UInt8 pick_idx[PM_FOLDERS_MAX];   /* the folders it offers, in V.folders */
 
 static void draw_list(void);
 static void to_main(void);
@@ -1149,6 +1156,7 @@ to_main(void)
 		drawn_for = -1;
 		keys_menu_reset();
 	}
+	picking = false;
 }
 
 /* Shows the list again, at the row last on screen. */
@@ -1518,13 +1526,13 @@ labels_head(void)
 {
 	char l[PM_IMAP_USER_MAX + 40], r[48];
 
-	StrCopy(form_title, "Labels");
+	StrCopy(form_title, picking ? "Label as" : "Labels");
 	title_left(l);
 	if (status[0] != 0) {
 		StrNCopy(r, status, sizeof r - 1);
 		r[sizeof r - 1] = 0;
 	} else {
-		StrPrintF(r, "%ld of %ld", (long)lsel + 1, (long)V.folders.n);
+		StrPrintF(r, "%ld of %ld", (long)lsel + 1, (long)labels_n());
 	}
 	draw_head(l, r);
 }
@@ -1535,10 +1543,16 @@ labels_row(int i, char *name, UInt16 max, Boolean *is_open, int *waiting)
 {
 	const pm_imap_box *b;
 
-	b = &V.folders.b[i];
+	if (picking) {
+		b = &V.folders.b[pick_idx[i]];
+		*is_open = false;
+		*waiting = 0;
+	} else {
+		b = &V.folders.b[i];
+		*is_open = StrCompare(b->name, V.folder) == 0;
+		*waiting = V.qwait[i];
+	}
 	pm_folders_show(b->name, b->flags, V.folders.delim, name, max);
-	*is_open = StrCompare(b->name, V.folder) == 0;
-	*waiting = V.qwait[i];
 }
 
 /* Partial drawing */
@@ -1675,17 +1689,44 @@ draw_test(void)
 	mail_draw();
 }
 
+/* The labels a message can be given: not Inbox, the system folders or the one open. */
+static void
+pick_build(void)
+{
+	const pm_imap_box *b;
+	int i;
+
+	npick = 0;
+	for (i = 0; i < V.folders.n; i ++) {
+		b = &V.folders.b[i];
+		if (b->flags == 0 && !pm_folders_is_inbox(b->name)
+			&& StrCompare(b->name, V.folder) != 0)
+		{
+			pick_idx[npick ++] = (UInt8)i;
+		}
+	}
+}
+
 /* G then L: the labels, with the open folder selected. */
 void
 labels_show(void)
 {
+	Boolean was;
 	int i;
 
 	screen = SCR_LABELS;
 	say_on_screen = false;
+	was = picking;
+	picking = false;
 	i = pm_folders_find(&V.folders, V.folder);
 	lsel = i >= 0 ? i : 0;
-	labels_enter();
+	if (was) {
+		/* The picker's form shows the labels now. */
+		labels_reset();
+		labels_move(lsel);
+	} else {
+		labels_enter();
+	}
 	applog("Showing labels");
 }
 
@@ -1696,6 +1737,9 @@ labels_refresh(void)
 	busy("Getting the labels");
 	shown(px_labels());
 	prog_end();
+	if (picking) {
+		pick_build();
+	}
 	if (screen == SCR_LABELS) {
 		labels_reset();
 	}
@@ -1732,13 +1776,121 @@ open_folder(const char *name)
 int
 labels_n(void)
 {
-	return V.folders.n;
+	return picking ? npick : V.folders.n;
+}
+
+Boolean
+labels_picking(void)
+{
+	return picking;
+}
+
+/* Cancel or Escape on the labels: back to the list, or where the picker came from. */
+void
+labels_back(void)
+{
+	if (picking && pick_from == SCR_VIEW) {
+		screen = SCR_VIEW;
+		to_main();
+		mail_draw();
+		applog("Showing message");
+		return;
+	}
+	back_to_list();
+}
+
+/* A label picked: added to the message through the queue, sent now if connected. */
+static void
+label_add(int k)
+{
+	char name[PM_IMAP_BOX], show[PM_IMAP_BOX], s[ERR_LINE];
+	unsigned long uid;
+	int err, waiting;
+	Boolean sent;
+
+	uid = pick_uid;
+	StrCopy(name, V.folders.b[k].name);
+	pm_folders_show(name, V.folders.b[k].flags, V.folders.delim, show, sizeof show);
+	labels_back();
+	err = px_label(uid, name);
+	list_fix();
+	if (err != PM_OK) {
+		StrPrintF(s, "Label uid %lu not queued: %s (%ld)", uid, pm_err_text(err), (long)err);
+		say(s);
+		StrCopy(status, err == PM_ERR_NOMEM ? "Too many changes waiting, get mail first"
+			: "Storage full, not labelled. Make the cache smaller in Accounts");
+		status_err = true;
+		head_refresh();
+		return;
+	}
+	sent = queue_now(uid);
+	waiting = V.qfolder;
+	StrPrintF(s, "Labelled uid %lu %s, %s, %ld waiting", uid, name,
+		sent ? "sent" : "queued", (long)waiting);
+	say(s);
+	if (waiting > 0) {
+		StrPrintF(status, "Labelled, %ld change%s to send", (long)waiting,
+			waiting > 1 ? "s" : "");
+	} else {
+		StrCopy(status, "Labelled ");
+		StrNCat(status, show, sizeof status);
+	}
+	status_err = false;
+	head_refresh();
 }
 
 void
 labels_open(void)
 {
+	if (picking) {
+		if (lsel >= 0 && lsel < npick) {
+			label_add(pick_idx[lsel]);
+		}
+		return;
+	}
 	open_folder(V.folders.b[lsel].name);
+}
+
+/*
+ * L or Label...: the selected message on the list, or the open one, gets
+ * a label picked on the label screen. The labels are the cached ones,
+ * listed first if there are none yet and there's a session.
+ */
+void
+label_msg(void)
+{
+	unsigned long uid;
+
+	if (screen == SCR_VIEW) {
+		uid = V.cur.uid;
+	} else if (screen == SCR_LIST && nhdr > 0 && px_hdr(sel, &ms->rowh) == PM_OK) {
+		uid = ms->rowh.uid;
+	} else {
+		return;
+	}
+	if (V.folders.n <= 1 && V.online) {
+		busy("Getting the labels");
+		shown(px_labels());
+		prog_end();
+		list_fix();
+	}
+	pick_build();
+	if (npick == 0) {
+		StrCopy(status, V.folders.n <= 1 ? "No labels yet, get mail first"
+			: "No labels to add");
+		status_err = false;
+		applog(status);
+		head_refresh();
+		return;
+	}
+	pick_uid = uid;
+	pick_from = screen;
+	picking = true;
+	screen = SCR_LABELS;
+	say_on_screen = false;
+	lsel = 0;
+	labels_enter();
+	applog("Showing labels to add");
 }
 
 /*
@@ -1885,6 +2037,7 @@ mail_draw(void)
 		break;
 	case SCR_LABELS:
 		/* Back from compose or settings: the list. */
+		picking = false;
 		screen = SCR_LIST;
 		ndrafts = compose_drafts(ms->acct.address);
 		draw_list();

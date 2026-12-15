@@ -3,8 +3,9 @@
  * Trash, or expunge without one), archive (move to the archive folder,
  * All Mail on Gmail, which takes it out of the Inbox or off the label
  * it's in), \Seen set from reading or marking read and \Seen cleared
- * from marking unread, each in the folder it was made in.
- * Archive in the archive and delete in Trash do nothing.
+ * from marking unread, and a label added (UID COPY to the label's
+ * folder, the message staying where it is), each in the folder it was
+ * made in. Archive in the archive and delete in Trash do nothing.
  *
  * The queue is one record in its own pm_plat store, read whole when it's
  * opened and written whole after each change, so it outlives the app and
@@ -29,11 +30,13 @@
 #define PM_Q_TRASH    2
 #define PM_Q_ARCHIVE  3
 #define PM_Q_UNSEEN   4     /* \Seen cleared */
+#define PM_Q_LABEL    5     /* copied to dest */
 
 typedef struct {
 	unsigned long uid, uidvalidity;
 	unsigned char op, tries;
 	char folder[PM_CACHE_NAME];
+	char dest[PM_CACHE_NAME];      /* PM_Q_LABEL's label, else "" */
 } pm_queue_ent;
 
 typedef struct {
@@ -53,12 +56,17 @@ int pm_queue_open(pm_queue *q, const char *store);
 int pm_queue_add(pm_queue *q, int op, const char *folder,
 	unsigned long uidvalidity, unsigned long uid);
 
+/* Add PM_Q_LABEL: copy uid to label. The same label twice is kept once. */
+int pm_queue_add_label(pm_queue *q, const char *folder, unsigned long uidvalidity,
+	unsigned long uid, const char *label);
+
 /* Entries waiting for the folder, all of them with folder NULL. */
 int pm_queue_count(const pm_queue *q, const char *folder);
 
 /*
  * Show what's waiting in the cache's current folder (named folder): deleted
- * and archived messages dropped, \Seen set or cleared. Only entries with the cache's
+ * and archived messages dropped, \Seen set or cleared, labels left as
+ * they are (the message stays). Only entries with the cache's
  * UIDVALIDITY count.
  */
 int pm_queue_apply(const pm_queue *q, pm_cache *c, const char *folder);

@@ -160,6 +160,9 @@ int pm_eng_rest(void);
 /* Read or unread, archive or delete (PM_Q_*), through the queue; PM_OK once it's queued. */
 int pm_eng_change(int op, unsigned long uid);
 
+/* Adds label to uid (UID COPY to it) through the queue; PM_OK once it's queued. */
+int pm_eng_label(unsigned long uid, const char *label);
+
 /* Sends what's queued for uid now, quietly: PM_OK, or what failed (it waits). */
 int pm_eng_queue_now(unsigned long uid);
 

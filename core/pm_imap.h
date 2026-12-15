@@ -319,6 +319,12 @@ int pm_imap_list(pm_imap *im, pm_imap_box *b, int max, int *n, char *delim);
 int pm_imap_move(pm_imap *im, unsigned long uid, const char *mailbox);
 
 /*
+ * Copy a message from the selected mailbox to another with UID COPY,
+ * leaving it where it is. On Gmail that adds the label.
+ */
+int pm_imap_copy(pm_imap *im, unsigned long uid, const char *mailbox);
+
+/*
  * Delete: move to Trash, or with no Trash, \Deleted and UID EXPUNGE.
  * Without UIDPLUS, UID SEARCH DELETED and EXPUNGE only if this is the only
  * \Deleted message, else it's left marked (PM_OK all the same).

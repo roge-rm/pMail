@@ -22,15 +22,17 @@ The first time you open pMail it walks you through adding an account: the mail s
 The keys follow Gmail's:
 - J or N and K or P move to the older and newer message: the selection on the list, the next or previous message when one is open. Up and Down do the same on the list and scroll a message, Fn with them moves a page.
 - O or Enter opens, U or Escape goes back to the list.
-- Space pages; at the end of a message that was cut off it loads the rest.
+- Space pages; at the end of a message that was cut off it loads the rest. A cut off message ends with a Load the rest line you can tap, or open with the 5-way centre.
 - C writes a new message, R replies, A replies to all, F forwards (without its attachments).
-- E archives, # deletes (moves to Trash).
+- E archives, # or D deletes (moves to Trash), L adds a label.
 - Shift-I and Shift-U mark read and unread, Shift-N gets new mail.
 - G then I goes to the Inbox, G then L to your folders or labels, G then T to Sent, G then A to All Mail, G then D opens your newest draft.
 - Tab switches to the next account, Shift-Tab the one before.
 - ? shows the keys.
 
-Accounts, Preferences and the rest are on the menu (the Menu key or a tap on the title).
+Accounts, Preferences and the rest are on the menu (the Menu key or a tap on the title). The Command stroke (or Command key) shows a toolbar with Reply, Reply all and Forward in a message, and Archive, Label and Delete.
+
+With the pen, tap a message to open it, or hold the pen on it for half a second for its actions: Archive, Delete, Label..., Mark read or unread, Reply and Forward.
 
 On Palm OS 5 the 5-way's up and down move through the list or scroll a message, left and right go to the older and newer message, and the centre opens.
 
@@ -38,11 +40,13 @@ In compose, Tab or Enter moves to the next field, Ctrl-Enter sends, Ctrl-S saves
 
 Archive moves a message to the server's archive folder (All Mail on Gmail). A server with no archive folder has no archive. Delete moves it to Trash, or deletes it for good on a server with no Trash folder.
 
-Archives, deletes and messages marked read or unread while you're offline wait in a queue and go to the server the next time pMail connects.
+Label picks one of your labels and adds it to the message, which stays where it is. On other servers it copies the message to that folder. The labels are the ones pMail got last time it connected.
+
+Archives, deletes, labels and messages marked read or unread while you're offline wait in a queue and go to the server the next time pMail connects.
 
 Accounts has your accounts (add, edit, delete). Each has your name for outgoing mail and a signature for new messages, replies and forwards, and in Details how much of each message to fetch (2 to 16 KB, Space at the end fetches more), the cache size (100 KB, 300 KB or 1 MB) and how much of it is used.
 
-Preferences has whether to get mail at launch, checking for mail every 5, 15 or 30 minutes while pMail is open, marking messages read when you open them, asking before a delete, the message font, one or two lines per message in the list (Palm OS 5) and the passphrase.
+Preferences has whether to get mail at launch, checking for mail every 5, 15 or 30 minutes while pMail is open, marking messages read when you open them, asking before a delete, Action buttons (Archive, Delete and Reply buttons along the bottom, on by default but on the Dana), the message font, one or two lines per message in the list (Palm OS 5) and the passphrase.
 
 Attachments stay on the server; pMail shows their names and sizes.
 

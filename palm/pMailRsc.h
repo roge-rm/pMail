@@ -22,6 +22,8 @@
 #define BtnLabelsA 1036
 #define BtnPrevA 1037
 #define BtnNextA 1038
+/* The actions popped up by holding the pen on a list row (mailkeys.c) */
+#define LstRowPop 1039
 #define MainMenu 1200
 #define MnNew 1201
 #define MnReply 1202
@@ -40,6 +42,7 @@
 #define MnKeys 1222
 #define MnPrefs 1223
 #define MnLoadRest 1224
+#define MnLabel 1225
 #define LabelsForm 1320
 #define LstLabels 1321
 #define AboutForm 1300
@@ -145,6 +148,7 @@
 #define BmpCmdReplyAll 1401
 #define BmpCmdForward 1402
 #define BmpCmdArchive 1403
+#define BmpCmdLabel 1404
 
 /* Action button icons on MainForm, from art/icon-btn-*.txt; on the Dana framed, with a pressed look */
 #define BmpBtnArchive 1430

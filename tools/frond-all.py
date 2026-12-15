@@ -54,10 +54,12 @@ MODES = [
     ('cache',         ['--cache', '--ir'],           {'full'}),
     ('resets',        ['--resets', '--ir'],          {'full'}),
     ('prefs',         ['--prefs', '--ir'],           {'full'}),
+    ('label',         ['--label', '--ir'],           {'full'}),
     ('crypto',        ['--crypto', 'build/check/pMail.prc'], {'full', 'quick'}),
     ('tx',            ['--tx'],                      {'full', 'quick'}),
     ('tx-imap',       ['--tx', '--imap'],            {'full', 'quick'}),
     ('tx-prefs',      ['--tx', '--prefs'],           {'full'}),
+    ('tx-label',      ['--tx', '--label'],           {'full'}),
     ('tx-gmail',      ['--tx', '--gmail'],           {'full'}),
 ]
 

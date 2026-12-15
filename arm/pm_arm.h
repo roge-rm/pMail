@@ -64,6 +64,7 @@ typedef struct pm_arm_call {
 #define PM_ARM_OP_ENG_RESEAL      49  /* id, key, store, from */
 #define PM_ARM_OP_ENG_QUIT        50
 #define PM_ARM_OP_ENG_PAIR_WIPE   51  /* store */
+#define PM_ARM_OP_ENG_LABEL       52  /* uid, label */
 
 /*
  * Calls from the ARM blob to the 68k side (arm/plat_arm.c to

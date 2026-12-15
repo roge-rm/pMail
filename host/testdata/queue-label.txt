@@ -1,0 +1,22 @@
+# Labels through the queue: 104 sent at once, then 105 to Work, 105 to a
+# label the server refuses (still there, so kept), and 103 to the folder
+# it's in (nothing to send). Then the refused one for the last time, given up.
+S: * OK [CAPABILITY IMAP4rev1 UIDPLUS MOVE X-GM-EXT-1] ready
+C: a1 SELECT "INBOX"
+S: * 6 EXISTS
+S: * OK [UIDVALIDITY 7] UIDs valid.
+S: a1 OK [READ-WRITE] INBOX selected.
+C: a2 UID COPY 104 "Work"
+S: a2 OK [COPYUID 3 104 12] Done
+C: a3 UID COPY 105 "Work"
+S: a3 OK [COPYUID 3 105 13] Done
+C: a4 UID COPY 105 "Travel"
+S: a4 NO [TRYCREATE] No folder Travel
+C: a5 UID FETCH 105:105 (FLAGS)
+S: * 6 FETCH (UID 105 FLAGS ())
+S: a5 OK Success
+C: a6 UID COPY 105 "Travel"
+S: a6 NO [TRYCREATE] No folder Travel
+C: a7 UID FETCH 105:105 (FLAGS)
+S: * 6 FETCH (UID 105 FLAGS ())
+S: a7 OK Success

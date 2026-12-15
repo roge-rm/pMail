@@ -2351,6 +2351,20 @@ pm_imap_move(pm_imap *im, unsigned long uid, const char *mailbox)
 }
 
 int
+pm_imap_copy(pm_imap *im, unsigned long uid, const char *mailbox)
+{
+	char q[2 * PM_IMAP_BOX + 4];
+
+	if (uid == 0 || !pm_imap_quote(mailbox, q, sizeof q)) {
+		return PM_ERR_PARAM;
+	}
+	cmd_uid(im, "UID COPY ", uid);
+	cmd_add(im, " ");
+	cmd_add(im, q);
+	return command(im);
+}
+
+int
 pm_imap_trash(pm_imap *im, unsigned long uid)
 {
 	int err;

@@ -1719,6 +1719,76 @@ test_queue_other(int chunk)
 	pm_cache_close(&c);
 }
 
+/* Labels: UID COPY through the queue, kept with their label, and older queue records. */
+static void
+test_queue_label(int chunk)
+{
+	static unsigned char rec[6 + 58];
+	pm_queue q, q2;
+	pm_cache c;
+	pm_imap im;
+	int sent;
+	long h;
+
+	store_wipe();
+	queue_cache(&c);
+	CHECK(pm_queue_open(&q, "q5") == PM_OK && q.n == 0);
+	/* Offline: queued, and the message stays in the list. */
+	CHECK(pm_queue_add_label(&q, "INBOX", 7, 105, "Work") == PM_OK);
+	CHECK(pm_queue_add_label(&q, "INBOX", 7, 105, "Work") == PM_OK);   /* kept once */
+	CHECK(pm_queue_add_label(&q, "INBOX", 7, 105, "Travel") == PM_OK);
+	CHECK(pm_queue_add_label(&q, "INBOX", 7, 103, "INBOX") == PM_OK);
+	CHECK(pm_queue_add_label(&q, "INBOX", 7, 103, "") == PM_ERR_PARAM);
+	CHECK(pm_queue_add(&q, PM_Q_LABEL, "INBOX", 7, 103) == PM_ERR_PARAM);
+	CHECK(q.n == 3 && q.e[0].op == PM_Q_LABEL);
+	CHECK_STR(q.e[1].dest, "Travel");
+	CHECK(pm_queue_apply(&q, &c, "INBOX") == PM_OK && pm_cache_count(&c) == 6);
+	CHECK(pm_queue_open(&q2, "q5") == PM_OK && q2.n == 3 && q2.e[0].uid == 105);
+	CHECK_STR(q2.e[0].dest, "Work");
+	CHECK_STR(q2.e[1].dest, "Travel");
+
+	if (fake_load(&fk, "queue-label.txt", chunk)) {
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_select(&im, "INBOX") == PM_OK);
+		/* Online: queued and sent at once, on its own. */
+		CHECK(pm_queue_add_label(&q, "INBOX", 7, 104, "Work") == PM_OK);
+		CHECK(pm_queue_send(&q, &im, &c, "INBOX", 104, &sent) == PM_OK);
+		CHECK(sent == 1 && q.n == 3);
+		/* The rest on the next sync: Travel refused and kept, INBOX to itself dropped. */
+		CHECK(pm_queue_send(&q, &im, &c, "INBOX", 0, &sent) == PM_OK);
+		CHECK(sent == 1 && q.n == 1 && q.e[0].tries == 1);
+		CHECK_STR(q.e[0].dest, "Travel");
+		/* Refused the last time: given up, and the list isn't fetched again. */
+		q.e[0].tries = PM_QUEUE_TRIES - 1;
+		CHECK(pm_queue_send(&q, &im, &c, "INBOX", 0, &sent) == PM_OK);
+		CHECK(sent == 0 && q.n == 0);
+		CHECK(pm_cache_count(&c) == 6 && pm_cache_highuid(&c) != 0);
+		check_done(&fk, __LINE__);
+	}
+
+	/* A "pMQ2" record (no label in it) still loads. */
+	memcpy(rec, "pMQ2", 4);
+	rec[4] = 0;
+	rec[5] = 1;
+	rec[6 + 3] = 100;
+	rec[6 + 7] = 7;
+	rec[6 + 8] = PM_Q_TRASH;
+	memcpy(rec + 6 + 10, "INBOX", 5);
+	h = pm_plat_store_open("q6");
+	CHECK(h >= 0 && pm_plat_store_put(h, 0, rec, sizeof rec, NULL, 0) == PM_OK);
+	pm_plat_store_close(h);
+	CHECK(pm_queue_open(&q, "q6") == PM_OK && q.n == 1);
+	CHECK(q.e[0].uid == 100 && q.e[0].uidvalidity == 7 && q.e[0].op == PM_Q_TRASH);
+	CHECK_STR(q.e[0].folder, "INBOX");
+	CHECK_STR(q.e[0].dest, "");
+	/* Written back as "pMQ3" with a label added, and read again. */
+	CHECK(pm_queue_add_label(&q, "INBOX", 7, 101, "Work") == PM_OK);
+	CHECK(pm_queue_open(&q2, "q6") == PM_OK && q2.n == 2 && q2.e[1].op == PM_Q_LABEL);
+	CHECK_STR(q2.e[1].dest, "Work");
+	pm_cache_close(&c);
+}
+
 /* The reply fields kept with a body, and a body from before them. */
 static void
 test_cache_env(void)
@@ -2556,6 +2626,7 @@ main(void)
 		test_queue(chunk);
 		test_queue_unseen(chunk);
 		test_queue_other(chunk);
+		test_queue_label(chunk);
 		test_queue_folders(chunk);
 		test_sess(chunk);
 	}

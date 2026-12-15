@@ -6,15 +6,17 @@
 #include "pm_prog.h"
 
 /*
- * Record 0: "pMQ2", entry count (2 bytes), then each entry: uid 4,
- * uidvalidity 4, op 1, tries 1, folder (PM_CACHE_NAME, NUL padded).
- * "pMQ1" had 24 bytes for the folder and still reads.
+ * Record 0: "pMQ3", entry count (2 bytes), then each entry: uid 4,
+ * uidvalidity 4, op 1, tries 1, folder and dest (PM_CACHE_NAME each, NUL
+ * padded). "pMQ2" had no dest and "pMQ1" 24 bytes for the folder and no
+ * dest; both still read.
  */
-#define MAGIC     "pMQ2"
+#define MAGIC     "pMQ3"
+#define MAGIC2    "pMQ2"
 #define MAGIC1    "pMQ1"
 #define NAME1     24
 #define HEAD      6
-#define ENT       (10 + PM_CACHE_NAME)
+#define ENT       (10 + 2 * PM_CACHE_NAME)
 #define REC_MAX   (HEAD + PM_QUEUE_MAX * ENT)
 
 static unsigned char b[REC_MAX];   /* the record, read or being written */
@@ -41,7 +43,7 @@ pm_queue_open(pm_queue *q, const char *store)
 	pm_queue_ent *e;
 	unsigned long len, ent, name;
 	long h;
-	int i, n;
+	int i, n, dest;
 
 	memset(q, 0, sizeof *q);
 	if (strlen(store) >= sizeof q->store) {
@@ -54,14 +56,16 @@ pm_queue_open(pm_queue *q, const char *store)
 	}
 	if (pm_plat_store_get(h, 0, b, sizeof b, &len) != PM_OK || len < HEAD
 		|| len > sizeof b
-		|| (memcmp(b, MAGIC, 4) != 0 && memcmp(b, MAGIC1, 4) != 0))
+		|| (memcmp(b, MAGIC, 4) != 0 && memcmp(b, MAGIC2, 4) != 0
+		&& memcmp(b, MAGIC1, 4) != 0))
 	{
 		pm_plat_store_close(h);
 		return PM_OK;
 	}
 	pm_plat_store_close(h);
-	name = memcmp(b, MAGIC, 4) == 0 ? PM_CACHE_NAME : NAME1;
-	ent = 10 + name;
+	name = memcmp(b, MAGIC1, 4) == 0 ? NAME1 : PM_CACHE_NAME;
+	dest = memcmp(b, MAGIC, 4) == 0;
+	ent = 10 + name + (dest ? PM_CACHE_NAME : 0);
 	n = (b[4] << 8) | b[5];
 	if (n > PM_QUEUE_MAX || len != HEAD + (unsigned long)n * ent) {
 		return PM_OK;
@@ -76,7 +80,14 @@ pm_queue_open(pm_queue *q, const char *store)
 		e->tries = p[9];
 		memcpy(e->folder, p + 10, name);
 		e->folder[name - 1] = 0;
-		if (e->op >= PM_Q_SEEN && e->op <= PM_Q_UNSEEN && e->uid != 0) {
+		e->dest[0] = 0;
+		if (dest) {
+			memcpy(e->dest, p + 10 + name, PM_CACHE_NAME);
+			e->dest[PM_CACHE_NAME - 1] = 0;
+		}
+		if (e->op >= PM_Q_SEEN && e->op <= PM_Q_LABEL && e->uid != 0
+			&& (e->op == PM_Q_LABEL) == (e->dest[0] != 0))
+		{
 			q->n ++;
 		}
 	}
@@ -102,8 +113,9 @@ save(const pm_queue *q)
 		put32(p + 4, e->uidvalidity);
 		p[8] = e->op;
 		p[9] = e->tries;
-		memset(p + 10, 0, PM_CACHE_NAME);
+		memset(p + 10, 0, 2 * PM_CACHE_NAME);
 		strcpy((char *)p + 10, e->folder);
+		strcpy((char *)p + 10 + PM_CACHE_NAME, e->dest);
 	}
 	len = HEAD + (unsigned long)q->n * ENT;
 	h = pm_plat_store_open(q->store);
@@ -115,15 +127,16 @@ save(const pm_queue *q)
 	return err == PM_OK ? PM_OK : PM_ERR_STORE;
 }
 
-int
-pm_queue_add(pm_queue *q, int op, const char *folder,
-	unsigned long uidvalidity, unsigned long uid)
+static int
+add(pm_queue *q, int op, const char *folder, unsigned long uidvalidity,
+	unsigned long uid, const char *dest)
 {
 	pm_queue_ent *e, old;
 	int i, other, at;
 
-	if (uid == 0 || op < PM_Q_SEEN || op > PM_Q_UNSEEN
-		|| strlen(folder) >= PM_CACHE_NAME)
+	if (uid == 0 || op < PM_Q_SEEN || op > PM_Q_LABEL
+		|| strlen(folder) >= PM_CACHE_NAME || strlen(dest) >= PM_CACHE_NAME
+		|| (op == PM_Q_LABEL) != (dest[0] != 0))
 	{
 		return PM_ERR_PARAM;
 	}
@@ -136,7 +149,7 @@ pm_queue_add(pm_queue *q, int op, const char *folder,
 		{
 			continue;
 		}
-		if (e->op == op) {
+		if (e->op == op && strcmp(e->dest, dest) == 0) {
 			return PM_OK;
 		}
 		if (e->op == other) {
@@ -157,6 +170,7 @@ pm_queue_add(pm_queue *q, int op, const char *folder,
 	e->uidvalidity = uidvalidity;
 	e->op = (unsigned char)op;
 	strcpy(e->folder, folder);
+	strcpy(e->dest, dest);
 	if (save(q) != PM_OK) {
 		/* Back as it was, with the entry this one replaced in its place. */
 		q->n --;
@@ -169,6 +183,20 @@ pm_queue_add(pm_queue *q, int op, const char *folder,
 		return PM_ERR_STORE;
 	}
 	return PM_OK;
+}
+
+int
+pm_queue_add(pm_queue *q, int op, const char *folder,
+	unsigned long uidvalidity, unsigned long uid)
+{
+	return op == PM_Q_LABEL ? PM_ERR_PARAM : add(q, op, folder, uidvalidity, uid, "");
+}
+
+int
+pm_queue_add_label(pm_queue *q, const char *folder, unsigned long uidvalidity,
+	unsigned long uid, const char *label)
+{
+	return add(q, PM_Q_LABEL, folder, uidvalidity, uid, label);
 }
 
 int
@@ -200,7 +228,7 @@ pm_queue_apply(const pm_queue *q, pm_cache *c, const char *folder)
 			continue;
 		}
 		k = pm_cache_hdr_find(c, e->uid);
-		if (k < 0) {
+		if (k < 0 || e->op == PM_Q_LABEL) {
 			continue;
 		}
 		if (e->op == PM_Q_SEEN || e->op == PM_Q_UNSEEN) {
@@ -308,15 +336,21 @@ pm_queue_send(pm_queue *q, pm_imap *im, pm_cache *c, const char *folder,
 			gave = 1;
 		} else if (e->uidvalidity == im->uidvalidity && (e->op == PM_Q_SEEN
 			|| e->op == PM_Q_UNSEEN
-			|| strcmp(folder, e->op == PM_Q_TRASH ? im->trash : im->allmail) != 0))
+			|| strcmp(folder, e->op == PM_Q_LABEL ? e->dest
+				: e->op == PM_Q_TRASH ? im->trash : im->allmail) != 0))
 		{
-			/* Above, nothing to do for archive in the archive or delete in Trash. */
+			/*
+			 * Above, nothing to do for archive in the archive, delete in
+			 * Trash or a label in its own folder.
+			 */
 			if (err != PM_OK) {
 				/* A refused LIST counts as a refusal of this one. */
 			} else if (e->op == PM_Q_SEEN) {
 				err = pm_imap_seen(im, e->uid);
 			} else if (e->op == PM_Q_UNSEEN) {
 				err = pm_imap_unseen(im, e->uid);
+			} else if (e->op == PM_Q_LABEL) {
+				err = pm_imap_copy(im, e->uid, e->dest);
 			} else if (e->op == PM_Q_TRASH) {
 				err = pm_imap_trash(im, e->uid);
 			} else {
@@ -333,7 +367,8 @@ pm_queue_send(pm_queue *q, pm_imap *im, pm_cache *c, const char *folder,
 				if (there && e->tries + 1 < PM_QUEUE_TRIES) {
 					e->tries ++;
 					drop = 0;
-				} else if (there) {
+				} else if (there && e->op != PM_Q_LABEL) {
+					/* The message comes back to the list; a label leaves it there anyway. */
 					gave = 1;
 				}
 				changed = 1;

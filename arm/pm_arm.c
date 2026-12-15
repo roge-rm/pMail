@@ -289,6 +289,8 @@ eng(unsigned long op, unsigned long *a)
 		return R(pm_eng_change(I(a[0]), a[1]));
 	case PM_ARM_OP_ENG_QUEUE_NOW:
 		return R(pm_eng_queue_now(a[0]));
+	case PM_ARM_OP_ENG_LABEL:
+		return R(pm_eng_label(a[0], S(a[1])));
 	case PM_ARM_OP_ENG_LABELS:
 		return R(pm_eng_labels());
 	case PM_ARM_OP_ENG_FOLDER:

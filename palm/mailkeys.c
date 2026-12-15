@@ -3,7 +3,7 @@
  * in their own code section.
  *
  * The keys follow Gmail's: C compose, R reply, A reply all, F forward,
- * E archive, # delete, J and N older, K and P newer (the selection on the
+ * E archive, # or D delete, L label, J and N older, K and P newer (the selection on the
  * list and labels, the next or previous message in the view), O or Enter
  * opens, U or Escape goes back to the list, Space pages and at the end of
  * a cut message loads the rest, Shift-N gets mail (lists the labels again
@@ -22,6 +22,7 @@
 #include "setup.h"
 #include "pm_imap.h"
 #include "pm_queue.h"
+#include "px.h"
 
 /* Dana keyboard events: chr AS_VIRTUAL_KEY, keyCode an icode with modifiers. */
 #define AS_VIRTUAL_KEY    0x2000
@@ -33,10 +34,11 @@
 #define ICODE_FUNCTION    0x2000
 
 #define G_WAIT_MS  2000UL      /* for the key after G */
+#define HOLD_MS    500UL       /* the pen held this long on a list row pops up its actions */
 
 enum { K_NONE, K_UP, K_DOWN, K_PGUP, K_PGDN, K_SPACE, K_OLDER, K_NEWER, K_OPEN,
 	K_BACK, K_SYNC, K_READ, K_UNREAD, K_COMPOSE, K_REPLY, K_REPLYALL, K_FORWARD,
-	K_ARCHIVE, K_DELETE, K_GO, K_ACCT, K_ACCTPREV, K_HELP, K_REST, K_IGNORE };
+	K_ARCHIVE, K_DELETE, K_LABEL, K_GO, K_ACCT, K_ACCTPREV, K_HELP, K_REST, K_IGNORE };
 
 static UInt32 g_at;             /* ticks when G was pressed, 0 if none is waiting */
 
@@ -155,6 +157,9 @@ map_key(EventPtr e)
 	case 'D':
 	case chrDelete:
 		return K_DELETE;
+	case 'l':
+	case 'L':
+		return K_LABEL;
 	case 'g':
 	case 'G':
 		return K_GO;
@@ -408,6 +413,8 @@ mail_key(EventPtr e)
 			list_remove(PM_Q_ARCHIVE);
 		} else if (k == K_DELETE) {
 			list_remove(PM_Q_TRASH);
+		} else if (k == K_LABEL) {
+			label_msg();
 		} else if (k == K_READ || k == K_UNREAD) {
 			mark_read(k == K_READ);
 		} else if (head_due) {
@@ -428,7 +435,7 @@ mail_key(EventPtr e)
 		} else if (k == K_SYNC) {
 			labels_refresh();
 		} else if (k == K_BACK) {
-			back_to_list();
+			labels_back();
 		} else if (head_due) {
 			head_refresh();
 		}
@@ -465,6 +472,8 @@ mail_key(EventPtr e)
 			view_remove(PM_Q_ARCHIVE);
 		} else if (k == K_DELETE) {
 			view_remove(PM_Q_TRASH);
+		} else if (k == K_LABEL) {
+			label_msg();
 		} else if (k == K_READ || k == K_UNREAD) {
 			mark_read(k == K_READ);
 		} else if (k == K_BACK) {
@@ -485,18 +494,123 @@ mail_key(EventPtr e)
 	return true;
 }
 
-/* The pen is down on screen row r: true if it comes up on the same row. */
-static Boolean
-pen_up_on(int r)
+enum { PEN_OFF, PEN_TAP, PEN_HOLD };
+
+/*
+ * The pen is down on screen row r: PEN_TAP if it comes up on the same
+ * row, PEN_HOLD (with hold) once it has stayed on the row for HOLD_MS,
+ * still down, else PEN_OFF.
+ */
+static int
+pen_wait(int r, Boolean hold)
 {
 	Coord x, y;
-	Boolean down;
+	Boolean down, on, left;
+	UInt32 t0, wait;
 
+	t0 = TimGetTicks();
+	wait = HOLD_MS * SysTicksPerSecond() / 1000;
+	left = false;
 	do {
 		EvtGetPen(&x, &y, &down);
+		y = (Coord)(y * LAY_S);
+		on = y >= ROW_TOP + r * SCR_ROW_H && y < ROW_TOP + (r + 1) * SCR_ROW_H;
+		if (!on) {
+			left = true;
+		}
+		if (down && hold && !left && TimGetTicks() - t0 >= wait) {
+			return PEN_HOLD;
+		}
 	} while (down);
-	y = (Coord)(y * LAY_S);
-	return y >= ROW_TOP + r * SCR_ROW_H && y < ROW_TOP + (r + 1) * SCR_ROW_H;
+	return on ? PEN_TAP : PEN_OFF;
+}
+
+/* What the row pop-up offers. */
+enum { A_ARCHIVE, A_DELETE, A_LABEL, A_READ, A_UNREAD, A_REPLY, A_FORWARD };
+
+/*
+ * The selected list row's actions as a pop-up list beside row r, under it
+ * or over it where there's room, at the pen's x. Reply and Forward open
+ * the message first, as they need it.
+ */
+static void
+row_pop(int r, Coord px)
+{
+	static const char *const names[] = { "Archive", "Delete", "Label...", "Mark read",
+		"Mark unread", "Reply", "Forward" };
+	const char *items[7];
+	UInt8 acts[7];
+	pm_imap_hdr h;
+	FormPtr f;
+	ListPtr lp;
+	RectangleType b;
+	UInt16 li;
+	Int16 n, i;
+	Coord x, y, top, bottom;
+	unsigned long uid;
+	char s[48];
+
+	if (px_hdr(sel, &h) != PM_OK) {
+		return;
+	}
+	n = 0;
+	if (can_archive()) {
+		acts[n ++] = A_ARCHIVE;
+	}
+	acts[n ++] = A_DELETE;
+	acts[n ++] = A_LABEL;
+	acts[n ++] = (h.flags & PM_IMAP_SEEN) ? A_UNREAD : A_READ;
+	acts[n ++] = A_REPLY;
+	acts[n ++] = A_FORWARD;
+	for (i = 0; i < n; i ++) {
+		items[i] = names[acts[i]];
+	}
+	f = FrmGetActiveForm();
+	li = FrmGetObjectIndex(f, LstRowPop);
+	lp = (ListPtr)FrmGetObjectPtr(f, li);
+	LstSetListChoices(lp, (Char **)items, n);
+	LstSetHeight(lp, n);
+	FrmGetObjectBounds(f, li, &b);
+	top = (Coord)((ROW_TOP + r * LIST_H) / LAY_S);
+	bottom = (Coord)((ROW_TOP + (r + 1) * LIST_H) / LAY_S);
+	y = bottom + b.extent.y <= BTN_Y / LAY_S ? bottom : (Coord)(top - b.extent.y);
+	if (y < 0) {
+		y = 0;
+	}
+	x = px;
+	if (x + b.extent.x > LAY_W - 2) {
+		x = (Coord)(LAY_W - 2 - b.extent.x);
+	}
+	FrmSetObjectPosition(f, li, x, y);
+	LstSetSelection(lp, 0);
+	StrPrintF(s, "Row pop-up, %ld actions at %ld,%ld", (long)n, (long)x, (long)y);
+	applog(s);
+	i = LstPopupList(lp);
+	if (i < 0 || i >= n) {
+		return;
+	}
+	uid = h.uid;
+	switch (acts[i]) {
+	case A_ARCHIVE:
+		list_remove(PM_Q_ARCHIVE);
+		break;
+	case A_DELETE:
+		list_remove(PM_Q_TRASH);
+		break;
+	case A_LABEL:
+		label_msg();
+		break;
+	case A_READ:
+	case A_UNREAD:
+		mark_read(acts[i] == A_READ);
+		break;
+	default:
+		open_msg(sel);
+		if (screen == SCR_VIEW && pm_eng_v.cur.uid == uid) {
+			reply(acts[i] == A_REPLY ? RE_REPLY : RE_FWD);
+		}
+		break;
+	}
 }
 
 /*
@@ -510,7 +624,6 @@ mail_pen(Coord x, Coord y)
 {
 	int r, i;
 
-	(void)x;
 	y = (Coord)(y * LAY_S);   /* row units */
 	if (g_at != 0) {
 		g_done();
@@ -529,10 +642,17 @@ mail_pen(Coord x, Coord y)
 		if (i != sel) {
 			list_move(i);
 		}
-		if (pen_up_on(r)) {
+		switch (pen_wait(r, true)) {
+		case PEN_TAP:
 			open_msg(i);
+			break;
+		case PEN_HOLD:
+			row_pop(r, x);
+			break;
+		default:
+			break;
 		}
-	} else if (screen == SCR_VIEW && r == view_rest_row() && pen_up_on(r)) {
+	} else if (screen == SCR_VIEW && r == view_rest_row() && pen_wait(r, false) == PEN_TAP) {
 		load_rest();
 	}
 	return screen != SCR_LOG;
@@ -683,7 +803,9 @@ mail_cmd(UInt16 id)
 		break;
 	case BtnDone:
 	case BtnLblCancel:
-		if (screen != SCR_LOG) {
+		if (screen == SCR_LABELS) {
+			labels_back();
+		} else if (screen != SCR_LOG) {
 			back_to_list();
 		}
 		break;
@@ -723,6 +845,9 @@ mail_cmd(UInt16 id)
 		} else if (screen == SCR_LIST) {
 			list_remove(t);
 		}
+		break;
+	case MnLabel:
+		label_msg();
 		break;
 	case MnLoadRest:
 		if (screen == SCR_VIEW) {
@@ -772,13 +897,14 @@ mail_cmdbar(void)
 	if (can_archive()) {
 		MenuCmdBarAddButton(menuCmdBarOnRight, BmpCmdArchive, menuCmdBarResultMenuItem, MnArchive, 0);
 	}
+	MenuCmdBarAddButton(menuCmdBarOnRight, BmpCmdLabel, menuCmdBarResultMenuItem, MnLabel, 0);
 	MenuCmdBarAddButton(menuCmdBarOnRight, BarDeleteBitmap, menuCmdBarResultMenuItem, MnDelete, 0);
 }
 
 /* The menu items mail_menu_open can hide, and which of them are hidden now. */
 static const UInt16 menu_ids[] = {
 	MnReply, MnReplyAll, MnForward, MnArchive, MnDelete, MnRead, MnUnread,
-	MnGetMail, MnLabels, MnNextAcct, MnPrevAcct, MnLoadRest
+	MnGetMail, MnLabels, MnNextAcct, MnPrevAcct, MnLoadRest, MnLabel
 };
 #define MENU_IDS  (sizeof menu_ids / sizeof menu_ids[0])
 static UInt16 menu_hidden;
@@ -822,6 +948,7 @@ mail_menu_open(void)
 	on[7] = on[8] = ready;
 	on[9] = on[10] = ready && acct_n > 1;
 	on[11] = msg && view_more();
+	on[12] = row;
 	want = 0;
 	for (i = 0; i < MENU_IDS; i ++) {
 		if (!on[i]) {

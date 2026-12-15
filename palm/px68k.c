@@ -101,6 +101,12 @@ px_queue_now(UInt32 uid)
 }
 
 int
+px_label(UInt32 uid, const char *label)
+{
+	return pm_eng_label(uid, label);
+}
+
+int
 px_labels(void)
 {
 	return pm_eng_labels();

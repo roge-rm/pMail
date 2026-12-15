@@ -66,6 +66,9 @@ Boolean can_archive(void);
 void labels_show(void);
 void labels_refresh(void);
 void labels_open(void);
+void labels_back(void);                 /* Cancel: the list, or back where the picker came from */
+Boolean labels_picking(void);           /* the label screen picks a label to add */
+void label_msg(void);                   /* L: pick a label for the message */
 int labels_n(void);
 void labels_head(void);
 void labels_row(int i, char *name, UInt16 max, Boolean *is_open, int *waiting);

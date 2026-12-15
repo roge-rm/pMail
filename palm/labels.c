@@ -92,6 +92,9 @@ list_set(FormPtr f)
 {
 	ListPtr lp;
 
+	/* The picker: "Label as" on the tab and a Label button. FrmSetTitle keeps the pointer. */
+	FrmSetTitle(f, labels_picking() ? "Label as" : "Labels");
+	CtlSetLabel((ControlType *)obj(f, BtnLblOpen), labels_picking() ? "Label" : "Open");
 	lp = (ListPtr)obj(f, LstLabels);
 	LstSetDrawFunction(lp, label_item);
 	LstSetListChoices(lp, NULL, (Int16)labels_n());

@@ -1060,15 +1060,24 @@ pm_eng_rest(void)
 
 /* Changes */
 
+/* A change into the queue (label for PM_Q_LABEL), the cache trimmed once if storage is full. */
 static int
-queue_add(int op, unsigned long uid)
+queue_add(int op, unsigned long uid, const char *label)
 {
-	int err;
+	unsigned long uv;
+	int err, tries;
 
-	err = pm_queue_add(&ms->queue, op, ms->folder, pm_cache_uidvalidity(&ms->cache), uid);
-	if (err == PM_ERR_STORE && pm_cache_squeeze(&ms->cache, 1024) == PM_OK) {
-		say(0, "Queue: storage full, cache trimmed");
-		err = pm_queue_add(&ms->queue, op, ms->folder, pm_cache_uidvalidity(&ms->cache), uid);
+	uv = pm_cache_uidvalidity(&ms->cache);
+	err = PM_ERR_STORE;
+	for (tries = 0; tries < 2 && err == PM_ERR_STORE; tries ++) {
+		if (tries > 0) {
+			if (pm_cache_squeeze(&ms->cache, 1024) != PM_OK) {
+				break;
+			}
+			say(0, "Queue: storage full, cache trimmed");
+		}
+		err = op == PM_Q_LABEL ? pm_queue_add_label(&ms->queue, ms->folder, uv, uid, label)
+			: pm_queue_add(&ms->queue, op, ms->folder, uv, uid);
 	}
 	return err;
 }
@@ -1099,7 +1108,7 @@ pm_eng_change(int op, unsigned long uid)
 	if (ms == NULL || !cache_ok) {
 		return PM_ERR_PARAM;
 	}
-	err = queue_add(op, uid);
+	err = queue_add(op, uid, "");
 	if (err == PM_OK) {
 		if (op == PM_Q_SEEN || op == PM_Q_UNSEEN) {
 			set_seen(uid, op == PM_Q_SEEN);
@@ -1110,6 +1119,19 @@ pm_eng_change(int op, unsigned long uid)
 			}
 		}
 	}
+	view_counts();
+	return err;
+}
+
+int
+pm_eng_label(unsigned long uid, const char *label)
+{
+	int err;
+
+	if (ms == NULL || !cache_ok) {
+		return PM_ERR_PARAM;
+	}
+	err = queue_add(PM_Q_LABEL, uid, label);
 	view_counts();
 	return err;
 }
