@@ -7,6 +7,7 @@
 #include "pm_plat.h"
 #include "pm_conn.h"
 #include "pm_prog.h"
+#include "pm_dns.h"
 
 #define SEED_DB_NAME  "pMail Seed"
 #define SEED_DB_TYPE  'seed'
@@ -23,6 +24,13 @@
 
 /* Socket waits check the link every this many slices. */
 #define LINK_SLICES  10
+
+/* Tries per DNS server, and the wait for each when there's no limit. */
+#define DNS_TRIES    2
+#define DNS_TRY_MS   5000UL
+
+/* dns_lookup couldn't start (no server set, no UDP socket). */
+#define DNS_NOT_RUN  1
 
 /* Interfaces looked at, and how many can have their idle timeout held off. */
 #define IF_MAX    4
@@ -55,6 +63,7 @@ static UInt32 pool[POOL_LEN];
 static UInt16 pool_pos;
 static UInt32 pool_count;
 static NetHostInfoBufType hostbuf;
+static UInt8 dns_msg[PM_DNS_MSG_MAX];
 
 static void
 status(const char *msg)
@@ -533,6 +542,179 @@ connect_sock(NetSocketRef sock, NetSocketAddrINType *addr, unsigned long ms)
 	return PM_OK;
 }
 
+/* Where NetLib keeps DNS servers, in the order they're tried. */
+static const UInt16 dns_settings[4] = {
+	netSettingRTPrimaryDNS, netSettingRTSecondaryDNS,
+	netSettingPrimaryDNS, netSettingSecondaryDNS
+};
+
+/* A DNS query ID from the entropy pool and the clock. */
+static UInt16
+dns_id(void)
+{
+	UInt32 v;
+	UInt16 i;
+
+	v = TimGetTicks() ^ ((UInt32)SysRandom(0) << 16);
+	for (i = 0; i < POOL_LEN; i ++) {
+		v = ((v << 5) | (v >> 27)) ^ pool[i];
+	}
+	return (UInt16)(v ^ (v >> 16));
+}
+
+/* ms since start, in ticks from TimGetTicks. */
+static unsigned long
+ms_since(UInt32 start)
+{
+	UInt32 t, tps;
+
+	t = TimGetTicks() - start;
+	tps = SysTicksPerSecond();
+	return (unsigned long)((t / tps) * 1000 + (t % tps) * 1000 / tps);
+}
+
+/*
+ * Looks host up over UDP on NetLib's DNS servers, each asked DNS_TRIES
+ * times in turn within ms (0: DNS_TRY_MS a try), waiting with wait_sock
+ * so Escape or Cancel stops it. PM_OK with the address in addr, a
+ * PM_ERR_ code, or DNS_NOT_RUN when it couldn't start. The socket is
+ * closed on every way out.
+ */
+static int
+dns_lookup(const char *host, UInt8 addr[4], unsigned long ms)
+{
+	UInt8 q[PM_DNS_QUERY_MAX(PM_TLS_HOST_MAX)];
+	char say[40];
+	UInt32 srv[2], v, start, tstart;
+	NetSocketAddrINType to, from;
+	NetSocketRef sock;
+	UInt16 len, nsrv, id, fromlen, i, tries;
+	Int16 n;
+	int qlen, r, res;
+	unsigned long gone, each;
+	Err err, cerr;
+
+	/*
+	 * The servers the interface was given (DHCP, PPP) come first, then
+	 * those set in Preferences; the first two different ones are asked.
+	 */
+	nsrv = 0;
+	for (i = 0; i < 4 && nsrv < 2; i ++) {
+		v = 0;
+		len = sizeof v;
+		if (NetLibSettingGet(pm_palm_netref, dns_settings[i], &v, &len) == errNone
+			&& len == sizeof v && v != 0 && (nsrv == 0 || v != srv[0]))
+		{
+			srv[nsrv ++] = v;
+		}
+	}
+	if (nsrv == 0) {
+		status("DNS: no server set, NetLib looks it up");
+		return DNS_NOT_RUN;
+	}
+	id = dns_id();
+	qlen = pm_dns_query(q, sizeof q, host, id);
+	if (qlen < 0) {
+		return PM_ERR_DNS;
+	}
+	err = 0;
+	sock = NetLibSocketOpen(pm_palm_netref, netSocketAddrINET,
+		netSocketTypeDatagram, 0, ticks_for(DNS_TRY_MS), &err);
+	if (sock < 0) {
+		say_err("DNS socket", err);
+		return DNS_NOT_RUN;
+	}
+	start = TimGetTicks();
+	tries = (UInt16)(nsrv * DNS_TRIES);
+	res = PM_ERR_TIMEOUT;
+	for (i = 0; i < tries; i ++) {
+		/* What's left is shared by the tries still to go. */
+		each = DNS_TRY_MS;
+		if (ms != 0) {
+			gone = ms_since(start);
+			if (gone >= ms) {
+				break;
+			}
+			each = (ms - gone) / (tries - i);
+		}
+		v = srv[i % nsrv];
+		StrPrintF(say, "Asking DNS server %ld.%ld.%ld.%ld", (long)(v >> 24),
+			(long)((v >> 16) & 0xFF), (long)((v >> 8) & 0xFF), (long)(v & 0xFF));
+		status(say);
+		MemSet(&to, sizeof to, 0);
+		to.family = netSocketAddrINET;
+		to.port = 53;               /* big-endian host, so already NBO */
+		to.addr = v;
+		err = 0;
+		n = NetLibSend(pm_palm_netref, sock, q, (UInt16)qlen, 0, &to, sizeof to,
+			ticks_for(each > 0 ? each : 1), &err);
+		if (n < 0) {
+			say_err("DNS send", err);
+			res = map_net_err(err, PM_ERR_DNS);
+			if (link_gone(err)) {
+				goto done;
+			}
+			continue;
+		}
+		tstart = TimGetTicks();
+		for (;;) {
+			gone = ms_since(tstart);
+			if (gone >= each) {
+				res = PM_ERR_TIMEOUT;
+				break;
+			}
+			r = wait_sock(sock, false, each - gone);
+			if (r == PM_ERR_TIMEOUT) {
+				res = r;
+				break;
+			}
+			if (r != PM_OK) {
+				res = r;
+				goto done;
+			}
+			MemSet(&from, sizeof from, 0);
+			fromlen = sizeof from;
+			err = 0;
+			/* What's left of the try, a tick at least. */
+			gone = ms_since(tstart);
+			n = NetLibReceive(pm_palm_netref, sock, dns_msg, sizeof dns_msg, 0,
+				&from, &fromlen, ticks_for(gone < each ? each - gone : 1), &err);
+			if (n < 0) {
+				if (in_progress(err)) {
+					continue;
+				}
+				/* An ICMP unreachable, etc.: on to the next try. */
+				say_err("DNS receive", err);
+				res = map_net_err(err, PM_ERR_DNS);
+				if (link_gone(err)) {
+					goto done;
+				}
+				break;
+			}
+			pm_palm_stir((UInt32)n);
+			/* Only from port 53 of a server asked. */
+			if (fromlen < sizeof from || from.port != 53
+				|| (from.addr != srv[0] && (nsrv < 2 || from.addr != srv[1])))
+			{
+				continue;
+			}
+			r = pm_dns_reply(dns_msg, (unsigned long)n, host, id, addr);
+			if (r == PM_OK || r == PM_ERR_DNS) {
+				res = r;
+				goto done;
+			}
+			if (r == PM_DNS_FAIL) {
+				status("DNS: server failed");
+				res = PM_ERR_DNS;
+				break;
+			}
+		}
+	}
+done:
+	NetLibSocketClose(pm_palm_netref, sock, ticks_for(pm_palm_close_ms), &cerr);
+	return res;
+}
+
 long
 pm_plat_connect(const char *host, unsigned short port,
 	unsigned long timeout_ms)
@@ -541,6 +723,7 @@ pm_plat_connect(const char *host, unsigned short port,
 	NetSocketAddrINType addr;
 	NetSocketRef sock;
 	char msg[16 + PM_TLS_HOST_MAX];
+	UInt8 ip[4];
 	UInt8 *a;
 	Err err;
 	int cr;
@@ -552,13 +735,32 @@ pm_plat_connect(const char *host, unsigned short port,
 	status(msg);
 	pm_palm_stir(1);
 	err = 0;
-	hi = NetLibGetHostByName(pm_palm_netref, host, &hostbuf,
-		ticks_for(timeout_ms), &err);
-	pm_palm_stir(2);
-	if (hi == NULL || hi->addrListP == NULL || hi->addrListP[0] == NULL) {
-		return map_net_err(err, PM_ERR_DNS);
+	if (pm_dns_ipv4(host, ip)) {
+		a = ip;
+	} else {
+		/*
+		 * NetLib's own lookup also has the host table and the default
+		 * domain, so a name with no dot goes to it, and so does one our
+		 * lookup didn't find.
+		 */
+		cr = DNS_NOT_RUN;
+		if (StrChr(host, '.') != NULL) {
+			cr = dns_lookup(host, ip, timeout_ms);
+		}
+		if (cr == PM_OK) {
+			a = ip;
+		} else if (cr != DNS_NOT_RUN && cr != PM_ERR_DNS) {
+			return cr;
+		} else {
+			hi = NetLibGetHostByName(pm_palm_netref, host, &hostbuf,
+				ticks_for(timeout_ms), &err);
+			if (hi == NULL || hi->addrListP == NULL || hi->addrListP[0] == NULL) {
+				return map_net_err(err, PM_ERR_DNS);
+			}
+			a = hi->addrListP[0];
+		}
 	}
-	a = hi->addrListP[0];
+	pm_palm_stir(2);
 	/* Palm's StrPrintF takes %ld for 32-bit values; int is 32 bits here. */
 	StrPrintF(msg, "Connecting to %ld.%ld.%ld.%ld port %ld", (long)a[0],
 		(long)a[1], (long)a[2], (long)a[3], (long)port);

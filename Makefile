@@ -40,7 +40,7 @@ CFLAGS += -DPM_ARM
 RCFLAGS = -D PM_OS5
 ARM_STAMP = $(B)/arm.stamp
 PALM_C = $(filter-out palm/px68k.c palm/cryptocheck.c,$(wildcard palm/*.c)) \
-         $(addprefix core/,pm_err.c pm_b32.c pm_prog.c pm_wire.c pm_fname.c pm_sig.c)
+         $(addprefix core/,pm_err.c pm_b32.c pm_prog.c pm_wire.c pm_fname.c pm_sig.c pm_dns.c)
 PALM_A =
 else
 B   ?= build
@@ -177,8 +177,9 @@ LIBMB    = $(HB)/libmbedtls.a
 
 host: $(HB)/tlsprobe $(HB)/imapcat $(HB)/pskserver host-c89
 
-host-test: $(HB)/test_core $(HB)/test_crypto $(HB)/test_lock $(HB)/test_psk $(HB)/pskserver $(HB)/test_imap $(HB)/test_smtp
+host-test: $(HB)/test_core $(HB)/test_crypto $(HB)/test_lock $(HB)/test_psk $(HB)/pskserver $(HB)/test_imap $(HB)/test_smtp $(HB)/test_dns
 	$(HB)/test_core
+	$(HB)/test_dns
 	$(HB)/test_crypto
 	$(HB)/test_lock
 	$(HB)/test_psk $(HB)/pskserver $(HB)/pskserver.log
@@ -245,6 +246,12 @@ $(LIBPSKMB): $(PSK_MB_OBJ)
 $(HB)/pskserver: host/pskserver.c host/pskserver_config.h core/pm_b32.c $(CORE_H) $(LIBPSKMB)
 	$(HOST_CC) -O2 -Wall -Ihost -Icore -I$(MBEDTLS)/include $(PSK_DEFS) \
 		-o $@ host/pskserver.c core/pm_b32.c $(LIBPSKMB)
+
+# pm_dns reads replies from the network: its tests run under ASan and UBSan.
+$(HB)/test_dns: host/test_dns.c core/pm_dns.c core/pm_dns.h core/pm_err.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) -std=c89 -pedantic -Wall -Wextra -g -O1 -fsanitize=address,undefined \
+		-fno-sanitize-recover=all -Icore -o $@ host/test_dns.c core/pm_dns.c
 
 $(HB)/test_core: $(HB)/host/test_core.o $(HB)/host/plat_posix.o $(HB)/core/pm_wire.o $(CORE_OBJ) $(LIBMB)
 	$(HOST_CC) -o $@ $^
