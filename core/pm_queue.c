@@ -94,6 +94,19 @@ pm_queue_open(pm_queue *q, const char *store)
 	return PM_OK;
 }
 
+/* Copies s to out, cut to fit. */
+static void
+note(char *out, unsigned long max, const char *s)
+{
+	unsigned long n = strlen(s);
+
+	if (n >= max) {
+		n = max - 1;
+	}
+	memcpy(out, s, n);
+	out[n] = 0;
+}
+
 static int
 save(const pm_queue *q)
 {
@@ -370,6 +383,9 @@ pm_queue_send(pm_queue *q, pm_imap *im, pm_cache *c, const char *folder,
 				} else if (there && e->op != PM_Q_LABEL) {
 					/* The message comes back to the list; a label leaves it there anyway. */
 					gave = 1;
+				} else if (there) {
+					note(q->lost, sizeof q->lost, e->dest);
+					note(q->lost_text, sizeof q->lost_text, im->text);
 				}
 				changed = 1;
 				err = PM_OK;

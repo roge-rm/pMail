@@ -786,6 +786,9 @@ reload(void)
 	status_err = false;
 	if (V.alert[0] != 0) {
 		StrPrintF(status, "Alert: %s", V.alert);
+	} else if (V.note[0] != 0) {
+		StrNCopy(status, V.note, sizeof status - 1);
+		status[sizeof status - 1] = 0;
 	} else if (n > 0) {
 		StrPrintF(status, "%ld new", (long)n);
 	}
@@ -883,6 +886,9 @@ mail_check_tick(void)
 	status_err = false;
 	if (V.alert[0] != 0) {
 		StrPrintF(status, "Alert: %s", V.alert);
+	} else if (V.note[0] != 0) {
+		StrNCopy(status, V.note, sizeof status - 1);
+		status[sizeof status - 1] = 0;
 	} else if (n > 0) {
 		StrPrintF(status, "%ld new", (long)n);
 	}
@@ -1079,8 +1085,13 @@ view_row(UInt16 i, Coord y)
 		StrPrintF(s, "Cut off at %s, the limit for one message", a);
 	} else {
 		/* A link: a tap, Space at the end or the 5-way centre loads the rest. */
-		fmt_size(a, V.body_size > shown_bytes() ? V.body_size - shown_bytes() : 0);
-		StrPrintF(s, "Load the rest (%s more)", a);
+		/* A cut cached body starts its part again, so there's no count for it. */
+		if (V.restart || V.body_size <= shown_bytes()) {
+			StrCopy(s, "Load the rest");
+		} else {
+			fmt_size(a, V.body_size - shown_bytes());
+			StrPrintF(s, "Load the rest (%s more)", a);
+		}
 		WinSetUnderlineMode(solidUnderline);
 		lay_trunc(s, (Int16)StrLen(s), TEXT_X, y, TEXT_W);
 		WinSetUnderlineMode(noUnderline);
@@ -1823,12 +1834,15 @@ label_add(int k)
 		head_refresh();
 		return;
 	}
-	sent = queue_now(uid);
+	waiting = V.qfolder;
+	queue_now(uid);
+	/* Sent when it left the queue; the count is of all waiting. */
+	sent = V.qfolder < waiting;
 	waiting = V.qfolder;
 	StrPrintF(s, "Labelled uid %lu %s, %s, %ld waiting", uid, name,
 		sent ? "sent" : "queued", (long)waiting);
 	say(s);
-	if (waiting > 0) {
+	if (!sent) {
 		StrPrintF(status, "Labelled, %ld change%s to send", (long)waiting,
 			waiting > 1 ? "s" : "");
 	} else {

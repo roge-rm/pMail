@@ -225,6 +225,11 @@ view_counts(void)
 	cpy(v->text, ms->im.text, sizeof v->text);
 	cpy(v->code, ms->im.code, sizeof v->code);
 	cpy(v->alert, ms->im.alert, sizeof v->alert);
+	v->note[0] = 0;
+	if (ms->queue.lost[0] != 0) {
+		fmt(v->note, sizeof v->note, "Couldn't add label %s: %s", ms->queue.lost,
+			ms->queue.lost_text);
+	}
 	v->has_text = ms->msg.text >= 0;
 	v->more = ms->body.more;
 	v->restart = body_restart;
@@ -768,6 +773,8 @@ pm_eng_sync(void)
 		return PM_ERR_PARAM;
 	}
 	pm_eng_v.newn = 0;
+	ms->queue.lost[0] = 0;
+	ms->queue.lost_text[0] = 0;
 	err = sess_run(op_sync, NULL, 1);
 	if (err == PM_OK) {
 		/* What's still queued stays out of the list (or read) whatever the server said. */

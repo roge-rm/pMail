@@ -43,6 +43,9 @@ typedef struct {
 	char store[PM_QUEUE_STORE];
 	int n;
 	pm_queue_ent e[PM_QUEUE_MAX];
+	/* The last label pm_queue_send gave up on and the server's words, "" if none; the caller clears them. */
+	char lost[PM_CACHE_NAME];
+	char lost_text[PM_IMAP_TEXT];
 } pm_queue;
 
 /* Read the queue from the named store. One that can't be read starts empty. */

@@ -1763,6 +1763,9 @@ test_queue_label(int chunk)
 		q.e[0].tries = PM_QUEUE_TRIES - 1;
 		CHECK(pm_queue_send(&q, &im, &c, "INBOX", 0, &sent) == PM_OK);
 		CHECK(sent == 0 && q.n == 0);
+		/* ...and said: the label and the server's words are kept for the caller. */
+		CHECK_STR(q.lost, "Travel");
+		CHECK(q.lost_text[0] != 0);
 		CHECK(pm_cache_count(&c) == 6 && pm_cache_highuid(&c) != 0);
 		check_done(&fk, __LINE__);
 	}

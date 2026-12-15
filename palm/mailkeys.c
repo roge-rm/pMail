@@ -40,6 +40,7 @@ enum { K_NONE, K_UP, K_DOWN, K_PGUP, K_PGDN, K_SPACE, K_OLDER, K_NEWER, K_OPEN,
 	K_BACK, K_SYNC, K_READ, K_UNREAD, K_COMPOSE, K_REPLY, K_REPLYALL, K_FORWARD,
 	K_ARCHIVE, K_DELETE, K_LABEL, K_GO, K_ACCT, K_ACCTPREV, K_HELP, K_REST, K_IGNORE };
 
+static Boolean g_late;          /* G timed out and no key or pen since */
 static UInt32 g_at;             /* ticks when G was pressed, 0 if none is waiting */
 
 /* A capital from Shift; Caps Lock alone doesn't count where the Dana says so. */
@@ -289,6 +290,7 @@ mail_tick(void)
 {
 	if (g_at != 0 && (UInt32)g_wait() <= 1) {
 		g_done();
+		g_late = true;
 	}
 	mail_check_tick();
 }
@@ -336,7 +338,10 @@ mail_key(EventPtr e)
 {
 	char s[48];
 	int k;
+	Boolean late;
 
+	late = g_late;
+	g_late = false;
 	if ((pm_palm_debug_flags & PM_PALM_DEBUG_DRAW)
 		&& (e->data.keyDown.chr == 'z' || e->data.keyDown.chr == 'Z'))
 	{
@@ -347,6 +352,15 @@ mail_key(EventPtr e)
 		if (g_key(e)) {
 			return true;
 		}
+	}
+	if (late && ready && (e->data.keyDown.chr == 'd' || e->data.keyDown.chr == 'D')
+		&& !(e->data.keyDown.modifiers & commandKeyMask)
+		&& (screen == SCR_LIST || screen == SCR_VIEW || screen == SCR_LABELS))
+	{
+		/* A D straight after a G that timed out still means G D, never delete. */
+		compose_draft();
+		head_refresh();
+		return true;
 	}
 	k = map_key(e);
 	if (k == K_IGNORE) {
@@ -625,6 +639,7 @@ mail_pen(Coord x, Coord y)
 	int r, i;
 
 	y = (Coord)(y * LAY_S);   /* row units */
+	g_late = false;
 	if (g_at != 0) {
 		g_done();
 	}

@@ -78,6 +78,7 @@ typedef struct {
 	char text[PM_IMAP_TEXT];
 	char code[PM_IMAP_CODE];
 	char alert[PM_IMAP_TEXT];
+	char note[96];                         /* a label given up on in the last sync, else "" */
 
 	/* The message open */
 	pm_imap_hdr cur;

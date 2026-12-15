@@ -137,6 +137,7 @@ pm_wire_view(pm_wire *w, pm_eng_view *v)
 	bytes(w, v->text, sizeof v->text);
 	bytes(w, v->code, sizeof v->code);
 	bytes(w, v->alert, sizeof v->alert);
+	bytes(w, v->note, sizeof v->note);
 
 	pm_wire_hdr(w, &v->cur);
 	i32(w, &v->has_text);
