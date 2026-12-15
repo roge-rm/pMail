@@ -89,6 +89,12 @@ MainFormHandleEvent(EventPtr e)
 	case menuEvent:
 		MenuEraseStatus(0);
 		return mail_active() && mail_cmd(e->data.menu.itemID);
+	case menuCmdBarOpenEvent:
+		/* Not handled, so the system adds its own buttons after ours. */
+		if (mail_active()) {
+			mail_cmdbar();
+		}
+		return false;
 	case menuOpenEvent:
 		if (mail_active()) {
 			mail_menu_open();

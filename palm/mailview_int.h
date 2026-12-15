@@ -58,6 +58,7 @@ void view_space(void);
 void view_step(int by);
 void view_remove(int op);
 void load_rest(void);
+Boolean view_more(void);
 void reply(int kind);
 void mark_read(Boolean read);
 Boolean can_archive(void);

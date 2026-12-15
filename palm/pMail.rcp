@@ -52,6 +52,7 @@ BEGIN
     MENUITEM "Delete" ID MnDelete "D"
     MENUITEM "Mark read" ID MnRead "I"
     MENUITEM "Mark unread" ID MnUnread "U"
+    MENUITEM "Load the rest" ID MnLoadRest
   END
   PULLDOWN "Mail"
   BEGIN
@@ -248,8 +249,9 @@ BEGIN
   CHECKBOX "Get mail at launch" ID ChkPrLaunch AT (120 29 AUTO 12)
   CHECKBOX "Mark as read when opened" ID ChkPrRead AT (120 42 AUTO 12)
   CHECKBOX "Confirm before delete" ID ChkPrConfirm AT (120 55 AUTO 12)
-  POPUPTRIGGER "Normal" ID TrgPrFont AT (120 68 60 12) LEFTANCHOR
-  LIST "Normal" "Large" ID LstPrFont AT (120 68 40 22) NONUSABLE VISIBLEITEMS 2
+  CHECKBOX "Action buttons" ID ChkPrAction AT (120 68 AUTO 12)
+  POPUPTRIGGER "Normal" ID TrgPrFont AT (120 81 60 12) LEFTANCHOR
+  LIST "Normal" "Large" ID LstPrFont AT (120 81 40 22) NONUSABLE VISIBLEITEMS 2
   POPUPLIST ID TrgPrFont LstPrFont
   BUTTON "Change" ID BtnPrPass AT (400 16 50 12)
   BUTTON "Remove" ID BtnPrRemove AT (455 16 50 12)
@@ -279,6 +281,11 @@ ICONFAMILY "../build/art/icon-large-1.bmp" "" "../build/art/icon-large-4.bmp" ""
 SMALLICONFAMILY "../build/art/icon-small-1.bmp" "" "../build/art/icon-small-4.bmp" ""
 
 APPLICATIONICONNAME ID 1000 "pMail"
+
+BITMAP ID BmpCmdReply "../build/art/icon-cmd-reply-1.bmp" BPP 1
+BITMAP ID BmpCmdReplyAll "../build/art/icon-cmd-replyall-1.bmp" BPP 1
+BITMAP ID BmpCmdForward "../build/art/icon-cmd-forward-1.bmp" BPP 1
+BITMAP ID BmpCmdArchive "../build/art/icon-cmd-archive-1.bmp" BPP 1
 
 #ifndef PM_OS5
 // Marks the app as wide screen aware on the Dana (WideTallApp.rcp in its SDK).

@@ -228,6 +228,7 @@ BEGIN
   LIST "Off" "5 min" "15 min" "30 min" ID LstPrIdle AT (82 84 40 44) NONUSABLE VISIBLEITEMS 4
   POPUPLIST ID TrgPrIdle LstPrIdle
   CHECKBOX "Encrypt the cache" ID ChkPrCache AT (10 120 AUTO 12)
+  CHECKBOX "Action buttons" ID ChkPrAction AT (10 133 AUTO 12)
   BUTTON "OK" ID BtnPrOk AT (1 147 32 12)
   BUTTON "Cancel" ID BtnPrCancel AT (37 147 36 12)
 END

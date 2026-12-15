@@ -1228,6 +1228,13 @@ load_rest(void)
 	say_showing();
 }
 
+/* Is the open message cut off, with the rest still to load? */
+Boolean
+view_more(void)
+{
+	return V.has_text && V.more;
+}
+
 /* The next (older, by 1) or previous message in the list. */
 void
 view_step(int by)

@@ -23,6 +23,9 @@ prefs_load(void)
 	if (PrefGetAppPreferences('RMRF', PREFS_ID, &prefs, &size, true) == noPreferenceFound) {
 		MemSet(&prefs, sizeof prefs, 0);
 	}
+	if (prefs.action > 2) {
+		prefs.action = 0;
+	}
 	if (prefs.font > PREFS_FONT_LARGE) {
 		prefs.font = PREFS_FONT_NORMAL;
 	}
@@ -32,6 +35,15 @@ void
 prefs_save(void)
 {
 	PrefSetAppPreferences('RMRF', PREFS_ID, PREFS_VERSION, &prefs, sizeof prefs, true);
+}
+
+Boolean
+prefs_action_buttons(void)
+{
+	if (prefs.action == 0) {
+		return !LAY_WIDE;
+	}
+	return prefs.action == 1;
 }
 
 FontID
@@ -48,7 +60,7 @@ prefs_bold(void)
 
 /* The form */
 
-enum { P_ROWS, P_CHECK, P_LAUNCH, P_READ, P_CONFIRM, P_FONT, P_PASS, P_REMOVE, P_IDLE,
+enum { P_ROWS, P_CHECK, P_LAUNCH, P_READ, P_CONFIRM, P_ACTION, P_FONT, P_PASS, P_REMOVE, P_IDLE,
 	P_CACHE, P_OK, P_CANCEL, P_COUNT };
 enum { T_POP, T_CHK, T_BTN };
 
@@ -64,6 +76,7 @@ static const pitem items[P_COUNT] = {
 	{ ChkPrLaunch, NULL, T_CHK },
 	{ ChkPrRead, NULL, T_CHK },
 	{ ChkPrConfirm, NULL, T_CHK },
+	{ ChkPrAction, NULL, T_CHK },
 	{ TrgPrFont, "Message font", T_POP },
 	{ BtnPrPass, "Passphrase", T_BTN },
 	{ BtnPrRemove, NULL, T_BTN },
@@ -81,6 +94,7 @@ static const char *const font_names[] = { "Normal", "Large" };
 /* What the form shows, kept until OK. */
 static struct {
 	pm_prefs p;
+	Boolean action_on;   /* Action buttons as shown */
 	UInt8 idle;          /* index into mins */
 	Boolean cache;       /* Encrypt the cache */
 	UInt8 vis[P_COUNT];
@@ -241,6 +255,7 @@ fill(FormPtr f)
 	CtlSetValue((ControlType *)obj(f, ChkPrLaunch), !pf.p.no_launch);
 	CtlSetValue((ControlType *)obj(f, ChkPrRead), !pf.p.no_mark);
 	CtlSetValue((ControlType *)obj(f, ChkPrConfirm), pf.p.confirm != 0);
+	CtlSetValue((ControlType *)obj(f, ChkPrAction), pf.action_on);
 	pop_set(f, TrgPrFont, font_names, 2, pf.p.font);
 	CtlSetLabel((ControlType *)obj(f, BtnPrPass), lock_on() ? "Change" : "Set");
 	pop_set(f, TrgPrIdle, min_names, 4, pf.idle);
@@ -302,6 +317,7 @@ void
 prefs_open(void)
 {
 	pf.p = prefs;
+	pf.action_on = prefs_action_buttons();
 	lock_read();
 	pf.focus = 0;
 	pf.head[0] = 0;
@@ -323,6 +339,9 @@ ok(FormPtr f)
 		lock_idle_set(mins[pf.idle]);
 	}
 	prefs = pf.p;
+	if (pf.action_on != prefs_action_buttons()) {
+		prefs.action = (UInt8)(pf.action_on ? 1 : 2);
+	}
 	prefs_save();
 	lay_two_set(prefs.list_one == 0);
 	applog("Preferences saved");
@@ -367,6 +386,9 @@ step(FormPtr f, int it, int by)
 		break;
 	case P_CONFIRM:
 		pf.p.confirm = (UInt8)!pf.p.confirm;
+		break;
+	case P_ACTION:
+		pf.action_on = (Boolean)!pf.action_on;
 		break;
 	case P_CACHE:
 		pf.cache = (Boolean)!pf.cache;

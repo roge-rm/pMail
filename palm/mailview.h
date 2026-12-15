@@ -67,6 +67,7 @@ Boolean mail_cmd(UInt16 id);
  * Menu key for a menu bar that's already set up.
  */
 void mail_menu_open(void);
+void mail_cmdbar(void);
 void mail_draw(void);
 
 /* Swaps the active form for form id (MainForm or LabelsForm) at once: the old one is deleted, the new one isn't drawn. */

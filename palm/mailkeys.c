@@ -150,6 +150,8 @@ map_key(EventPtr e)
 	case 'E':
 		return K_ARCHIVE;
 	case '#':
+	case 'd':
+	case 'D':
 	case chrDelete:
 		return K_DELETE;
 	case 'g':
@@ -679,6 +681,11 @@ mail_cmd(UInt16 id)
 			list_remove(id == MnArchive ? PM_Q_ARCHIVE : PM_Q_TRASH);
 		}
 		break;
+	case MnLoadRest:
+		if (screen == SCR_VIEW) {
+			load_rest();
+		}
+		break;
 	case MnRead:
 	case MnUnread:
 		mark_read(id == MnRead);
@@ -707,10 +714,28 @@ mail_cmd(UInt16 id)
 	return true;
 }
 
+/* The command toolbar (after the Command stroke) on the list and the view, as the menu. */
+void
+mail_cmdbar(void)
+{
+	if (!ready || (screen != SCR_LIST && screen != SCR_VIEW)) {
+		return;
+	}
+	if (screen == SCR_VIEW) {
+		MenuCmdBarAddButton(menuCmdBarOnLeft, BmpCmdReply, menuCmdBarResultMenuItem, MnReply, 0);
+		MenuCmdBarAddButton(menuCmdBarOnLeft, BmpCmdReplyAll, menuCmdBarResultMenuItem, MnReplyAll, 0);
+		MenuCmdBarAddButton(menuCmdBarOnLeft, BmpCmdForward, menuCmdBarResultMenuItem, MnForward, 0);
+	}
+	if (can_archive()) {
+		MenuCmdBarAddButton(menuCmdBarOnRight, BmpCmdArchive, menuCmdBarResultMenuItem, MnArchive, 0);
+	}
+	MenuCmdBarAddButton(menuCmdBarOnRight, BarDeleteBitmap, menuCmdBarResultMenuItem, MnDelete, 0);
+}
+
 /* The menu items mail_menu_open can hide, and which of them are hidden now. */
 static const UInt16 menu_ids[] = {
 	MnReply, MnReplyAll, MnForward, MnArchive, MnDelete, MnRead, MnUnread,
-	MnGetMail, MnLabels, MnNextAcct, MnPrevAcct
+	MnGetMail, MnLabels, MnNextAcct, MnPrevAcct, MnLoadRest
 };
 #define MENU_IDS  (sizeof menu_ids / sizeof menu_ids[0])
 static UInt16 menu_hidden;
@@ -753,6 +778,7 @@ mail_menu_open(void)
 	on[4] = on[5] = on[6] = row;
 	on[7] = on[8] = ready;
 	on[9] = on[10] = ready && acct_n > 1;
+	on[11] = msg && view_more();
 	want = 0;
 	for (i = 0; i < MENU_IDS; i ++) {
 		if (!on[i]) {

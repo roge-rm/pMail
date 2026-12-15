@@ -29,6 +29,7 @@
 #define MnAbout 1221
 #define MnKeys 1222
 #define MnPrefs 1223
+#define MnLoadRest 1224
 #define LabelsForm 1320
 #define LstLabels 1321
 #define AboutForm 1300
@@ -128,6 +129,15 @@
 #define ChkPrCache 1514
 #define BtnPrOk 1515
 #define BtnPrCancel 1516
+
+/* Command toolbar icons (mailkeys.c), from art/icon-cmd-*.txt */
+#define BmpCmdReply 1400
+#define BmpCmdReplyAll 1401
+#define BmpCmdForward 1402
+#define BmpCmdArchive 1403
+
+/* Action buttons check box on PrefsForm (prefs.c) */
+#define ChkPrAction 1517
 
 /* Confirm before delete: an alert on OS 5, a form with keys on the Dana (mailkeys.c) */
 #define DelMsgAlert 1920
