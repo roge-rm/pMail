@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs the full set of Frond checks one after another and times each.
 
-Usage: frond-all.py [--only NAME[,NAME...]] [--list] [--no-rerun] [--new-sessions]
+Usage: frond-all.py [--quick | --only NAME[,NAME...]] [--list] [--no-rerun] [--new-sessions]
 
 Each mode runs as `heavy build python3 tools/frond-run.py ARGS`, one at a time. A mode
 that fails is run once more before it counts as failed. Builds the .prc files
@@ -10,6 +10,8 @@ aren't current (frond-run.py --make-sessions; --new-sessions makes them again).
 The log goes to build/frond-all/: NAME.log for each mode (every run),
 sessions.log and summary.txt.
 
+--quick runs the everyday set: launch, an IMAP sync and open, setup, reply, archive, exit and
+crypto on the Dana, and tx and tx-imap on the T|X. With neither, the full set runs.
 --only runs the named modes (see --list), --list prints the table and exits.
 """
 import pathlib, re, subprocess, sys, time
@@ -17,19 +19,21 @@ import pathlib, re, subprocess, sys, time
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BUILD = ROOT / 'build'
 OUT = BUILD / 'frond-all'
+if '--out' in sys.argv:
+    OUT = BUILD / sys.argv[sys.argv.index('--out') + 1]
 
 # name, frond-run.py arguments, sets it belongs to. The Dana modes go over the IR phone
 # (as the releases have been checked); "imap-wifi" is the one on the USB Wi-Fi.
-# 'full' is every release check; 10e4 adds a 'quick' set here.
+# 'full' is every release check; 'quick' is the everyday set (about 13 minutes).
 MODES = [
-    ('launch',        [],                            {'full'}),
+    ('launch',        [],                            {'full', 'quick'}),
     ('imap-wifi',     ['--imap'],                    {'full'}),
-    ('imap',          ['--imap', '--ir'],            {'full'}),
-    ('setup',         ['--setup', '--ir'],           {'full'}),
+    ('imap',          ['--imap', '--ir'],            {'full', 'quick'}),
+    ('setup',         ['--setup', '--ir'],           {'full', 'quick'}),
     ('setup-other',   ['--setup', '--other=archive', '--ir'], {'full'}),
     ('compose',       ['--compose', '--ir'],         {'full'}),
-    ('reply',         ['--reply', '--ir'],           {'full'}),
-    ('archive',       ['--archive', '--ir'],         {'full'}),
+    ('reply',         ['--reply', '--ir'],           {'full', 'quick'}),
+    ('archive',       ['--archive', '--ir'],         {'full', 'quick'}),
     ('archive-other', ['--archive', '--other=archive', '--ir'], {'full'}),
     ('archive-none',  ['--archive', '--other=none', '--ir'],    {'full'}),
     ('archive-trash', ['--archive', '--other=trash', '--ir'],   {'full'}),
@@ -38,7 +42,7 @@ MODES = [
     ('errors',        ['--errors', '--ir'],          {'full'}),
     ('cut',           ['--cut', '--ir'],             {'full'}),
     ('lowmem',        ['--lowmem', '--ir'],          {'full'}),
-    ('exit',          ['--exit', '--ir'],            {'full'}),
+    ('exit',          ['--exit', '--ir'],            {'full', 'quick'}),
     ('progress',      ['--progress', '--ir'],        {'full'}),
     ('wake',          ['--wake', '--ir'],            {'full'}),
     ('form',          ['--form', '--ir'],            {'full'}),
@@ -50,9 +54,9 @@ MODES = [
     ('cache',         ['--cache', '--ir'],           {'full'}),
     ('resets',        ['--resets', '--ir'],          {'full'}),
     ('prefs',         ['--prefs', '--ir'],           {'full'}),
-    ('crypto',        ['--crypto', 'build/check/pMail.prc'], {'full'}),
-    ('tx',            ['--tx'],                      {'full'}),
-    ('tx-imap',       ['--tx', '--imap'],            {'full'}),
+    ('crypto',        ['--crypto', 'build/check/pMail.prc'], {'full', 'quick'}),
+    ('tx',            ['--tx'],                      {'full', 'quick'}),
+    ('tx-imap',       ['--tx', '--imap'],            {'full', 'quick'}),
     ('tx-prefs',      ['--tx', '--prefs'],           {'full'}),
     ('tx-gmail',      ['--tx', '--gmail'],           {'full'}),
 ]
@@ -114,7 +118,8 @@ def main():
         print(f'{len(MODES)} modes')
         return
     rerun = '--no-rerun' not in argv
-    modes = [m for m in MODES if (only is None and 'full' in m[2]) or (only and m[0] in only)]
+    want = 'quick' if '--quick' in argv else 'full'
+    modes = [m for m in MODES if (only is None and want in m[2]) or (only and m[0] in only)]
     OUT.mkdir(parents=True, exist_ok=True)
     for f in OUT.glob('*.log'):
         f.unlink()
