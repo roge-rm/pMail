@@ -98,6 +98,12 @@ wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 		}
 		EndPaint(w, &ps);
 		return 0;
+	case WM_KEYDOWN:
+		/* Escape closes it when done, so a test run can start pMail after it. */
+		if (done && wp == VK_ESCAPE) {
+			DestroyWindow(w);
+		}
+		return 0;
 	case WM_DESTROY:
 		PostQuitMessage(0);
 		return 0;

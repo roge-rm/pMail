@@ -26,7 +26,7 @@ DWORD Random(void);
 DWORD GetIdleTime(void);
 
 #define PATH_MAX_W  MAX_PATH
-#define MAX_STORES  4
+#define MAX_STORES  8
 #define POOL_LEN    32
 
 static WCHAR root[PATH_MAX_W] = L"\\pMail";

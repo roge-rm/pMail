@@ -182,14 +182,20 @@ CE_LINK   = $(CE_WINE) "$(CE_BIN)\LINK.EXE" /nologo /subsystem:windowsce,2.00 /m
             /entry:WinMain /nodefaultlib
 win = $(subst /,\\,$(1))
 
-$(CEB)/pmail.obj: ce/pmail.c | $(CEB)
-	$(CE_WINE) "$(CE_BIN)\SHCL.EXE" $(CE_CFLAGS) /Fo$(call win,$@) $(call win,$<)
+# The app: ce/pmail.c (the main window), setup_ce.c, prog_ce.c, acct_ce.c and
+# applog.c over the mail engine in core.lib, with plat_ce.c and the C library.
+CE_APP_OBJ = $(patsubst %,$(CEB)/%.obj,pmail setup_ce prog_ce acct_ce applog plat_ce)
+
+$(CE_APP_OBJ): $(CEB)/%.obj: ce/%.c $(wildcard ce/*.h ce/libc/*.h core/*.h) | $(CEB)
+	$(CE_DIRECT) /I$(call win,$(MBEDTLS)/include) /Ice\\libc /DMBEDTLS_CONFIG_FILE=\"pm_mbedtls_config.h\" \
+	  /DPM_BUILD_TIME=$(BUILD_TIME)UL /Fo$(call win,$@) $(call win,$<)
 
 $(CEB)/%.lib: ce/%.def | $(CEB)
 	$(CE_WINE) "$(CE_BIN)\LIB.EXE" /nologo /machine:SH3 /def:$(call win,$<) /out:$(call win,$@)
 
-$(CEB)/pMail.exe: $(CEB)/pmail.obj $(CE_LIBS)
-	$(CE_LINK) /out:$(call win,$@) $(call win,$^)
+$(CEB)/pMail.exe: $(CE_APP_OBJ) $(CEB)/libc.obj $(CEB)/rt.obj $(CEB)/mla.obj $(CEB)/core.lib $(CEB)/mbedtls.lib $(CE_LIBS) \
+                  $(CEB)/winsock.lib
+	$(CE_LINK) /stack:0x20000 /map:$(call win,$(CEB)/pMail.map) /out:$(call win,$@) $(call win,$^)
 
 # core/, mbedTLS and the host tests on CE. SHCL is C89 with no long long and
 # mbedTLS is C99, so these go through gcc's preprocessor (ce/libc for the C
@@ -266,7 +272,7 @@ $(CEB)/libc.obj $(CEB)/rt.obj: $(CEB)/%.obj: ce/%.c $(wildcard ce/libc/*.h) | $(
 $(CEB)/mla.obj: ce/mla.asm | $(CEB)
 	$(CE_WINE) "$(CE_BIN)\SHASM.EXE" -nologo -cpu=SH3 -Fo$(call win,$@) $(call win,$<)
 
-$(CEB)/plat_ce.obj $(CEB)/testio.obj $(CEB)/tests.obj: $(CEB)/%.obj: ce/%.c $(wildcard ce/*.h ce/libc/*.h core/*.h) | $(CEB)
+$(CEB)/testio.obj $(CEB)/tests.obj: $(CEB)/%.obj: ce/%.c $(wildcard ce/*.h ce/libc/*.h core/*.h) | $(CEB)
 	$(CE_DIRECT) /DPM_BUILD_TIME=$(BUILD_TIME)UL /Fo$(call win,$@) $(call win,$<)
 
 $(CEB)/plat_ce_t.obj: ce/plat_ce.c $(wildcard ce/*.h ce/libc/*.h core/*.h) | $(CEB)

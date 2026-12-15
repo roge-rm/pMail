@@ -1,0 +1,120 @@
+/*
+ * pMail for Windows CE 2.0 (the HP 360LX): what the app's files share.
+ * ce/pmail.c is the main window (the list, the view and the labels),
+ * ce/setup_ce.c the account form, ce/prog_ce.c the progress dialog,
+ * ce/acct_ce.c the accounts and ce/applog.c the log.
+ */
+#ifndef APP_H
+#define APP_H
+
+#include <windows.h>
+#include "pm_eng.h"
+
+/* The work area: the screen above the taskbar. */
+extern RECT app_area;
+extern HINSTANCE app_inst;
+extern HWND app_main;
+
+/* Fonts: the list and view text, its bold, and the controls' font. */
+extern HFONT app_font, app_bold, app_ui;
+
+/* ---- accounts (acct_ce.c) ---- */
+
+/*
+ * The "pMail Accounts" store, one record per account in the order they're
+ * listed. A record is the Palm's (palm/account.h) up to version 6, with
+ * version 7 adding the Remote Networking entry to dial, ending in a NUL,
+ * after the signature. Anything past what a version knows is skipped and
+ * older versions load with the defaults (no entry to dial).
+ */
+#define ACCT_VERSION  7
+#define ACCT_DIAL_MAX 21          /* RAS_MaxEntryName + 1 on CE */
+
+#define ACCT_IMAP_HOST  "imap.gmail.com"
+#define ACCT_IMAP_PORT  993
+#define ACCT_SMTP_HOST  "smtp.gmail.com"
+#define ACCT_SMTP_PORT  465
+#define ACCT_BODY_KB    4
+#define ACCT_CACHE_KB   300
+
+typedef struct {
+	int via;                                 /* PM_VIA_* */
+	unsigned imap_port, smtp_port, helper_port;   /* helper 0: the usual */
+	unsigned flags;
+	unsigned body_kb, cache_kb;
+	char address[PM_IMAP_USER_MAX + 1];
+	char password[PM_IMAP_USER_MAX + 1];
+	char imap_host[PM_TLS_HOST_MAX];
+	char smtp_host[PM_TLS_HOST_MAX];
+	char helper_host[PM_TLS_HOST_MAX];       /* "" the usual */
+	char pair_id[PM_PAIR_ID_MAX + 1];
+	unsigned char pair_key[PM_PSK_KEY_LEN];
+	char name[PM_NAME_MAX + 1];
+	char sig[PM_SIG_MAX + 1];
+	char dial[ACCT_DIAL_MAX];                /* "" dials nothing */
+	int fs;                                  /* PM_FS_* */
+	unsigned long last_dhe;
+} ce_acct;
+
+#define acct_paired(a)  ((a)->via == PM_VIA_HELPER && (a)->pair_id[0] != 0)
+
+int acct_count(void);
+/* PM_OK, PM_ERR_NOENT or PM_ERR_STORE (a record that can't be read). */
+int acct_load(int i, ce_acct *a);
+/* i == acct_count() adds one. PM_OK or the store's error. */
+int acct_save(int i, const ce_acct *a);
+void acct_defaults(ce_acct *a);
+void acct_eng(const ce_acct *a, pm_eng_acct *e);
+int acct_ready(const ce_acct *a);
+void acct_wipe(ce_acct *a);
+/* Notes a full handshake at time t on account i if it still has this address. */
+void acct_note_dhe(int i, const char *address, unsigned long t);
+void acct_tickets_name(const char *address, char *name);
+
+/* ---- the log (applog.c) ---- */
+
+/* \pMail\log.txt, or pmail-log.txt beside the exe when that file is there (for tests). */
+void applog_open(void);
+void applog(const char *s);
+void applog_close(void);
+
+/* ---- the progress dialog (prog_ce.c) ---- */
+
+/*
+ * Over the screen while pMail waits on the network: what it's doing, the
+ * seconds so far and Cancel. Escape or Cancel stops the work (core gets
+ * PM_ERR_CANCEL through pm_prog). It shows once the work has taken half a
+ * second. Keys and taps for other windows are dropped while it's up.
+ * Calls nest: only the outermost begin and end count.
+ */
+void prog_begin(const char *title);
+void prog_end(void);
+void prog_stage(const char *what);
+void prog_count(unsigned long n, unsigned long total);
+int prog_alive(void);          /* nonzero once stopped */
+int prog_busy(void);
+/* Shows msg with OK and waits for OK, Enter or Escape. Only while busy. */
+void prog_fail(const char *msg);
+
+/* ---- the account form (setup_ce.c) ---- */
+
+/* Account i (i == acct_count() for a new one): IDOK once saved, IDCANCEL if not. */
+int setup_run(HWND owner, int i, int first_run);
+
+/* ---- the main window (pmail.c) ---- */
+
+/* Connect, log in and out with a, for setup; server gets the server's words. */
+int mail_test_login(ce_acct *a, char *server, unsigned long max);
+
+/* ---- text helpers (pmail.c) ---- */
+
+/* Latin-1 to wide into out (max WCHARs with the NUL); tabs become spaces, CRs go. Its length. */
+int app_wide(WCHAR *out, int max, const char *s, int len);
+/* Wide to Latin-1, others as '?'. */
+void app_narrow(char *out, int max, const WCHAR *w);
+/* Draws s (len bytes, -1 to its end) at x, y, cut with "..." to w pixels. */
+void app_text(HDC dc, const char *s, int len, int x, int y, int w);
+/* Width of s in the DC's font. */
+int app_width(HDC dc, const char *s, int len);
+
+#endif
