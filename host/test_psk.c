@@ -8,6 +8,7 @@
  *
  * Usage: test_psk PATH-TO-PSKSERVER [LOG]
  */
+#ifndef PM_CE  /* no server process or sockets on Windows CE yet */
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +21,7 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#endif
 
 #include "pm_psk.h"
 #include "pm_pair.h"
@@ -30,7 +32,9 @@ extern unsigned long pm_host_fake_time;
 
 static int failures;
 static unsigned short port;
+#ifndef PM_CE
 static pid_t server_pid;
+#endif
 static pm_rand rnd;
 
 /* Two paired devices on the server; KEY3 isn't paired anywhere. */
@@ -70,6 +74,7 @@ unhex(unsigned char *out, const char *hex)
 	return n;
 }
 
+#ifndef PM_CE
 static void
 start_server(const char *path, const char *log)
 {
@@ -625,6 +630,8 @@ test_key_update(void)
 	printf("records over %d bytes refused\n", PM_PSK_PLAIN_MAX);
 }
 
+#endif
+
 /*
  * RFC 8448 sections 3 and 4: the ticket PSK from the resumption master
  * secret and nonce 00 00, its early secret, and the resumption binder
@@ -765,6 +772,7 @@ test_pair_store(void)
 	printf("ticket store: 2 kept, newest first, expiry, key check, wipe\n");
 }
 
+#ifndef PM_CE
 static pm_conn conn;
 static pm_conn_psk cps;
 
@@ -1009,21 +1017,29 @@ test_conn_closed(void)
 	waitpid(pid, NULL, 0);
 }
 
+#endif
+
 int
 main(int argc, char **argv)
 {
 	unsigned char seed[32];
 
+#ifndef PM_CE
 	if (argc < 2) {
 		printf("usage: test_psk PSKSERVER [LOG]\n");
 		return 2;
 	}
+#else
+	(void)argc;
+	(void)argv;
+#endif
 	memset(seed, 7, sizeof seed);
 	pm_rand_mix(&rnd, seed, sizeof seed, (const unsigned char *)"test", 4);
 	CHECK(pm_b32_key(KEY1, strlen(KEY1), key1) == PM_OK);
 	CHECK(pm_b32_key(KEY2, strlen(KEY2), key2) == PM_OK);
 	CHECK(pm_b32_key(KEY3, strlen(KEY3), key3) == PM_OK);
 
+#ifndef PM_CE
 	start_server(argv[1], argc > 2 ? argv[2] : "/dev/null");
 	test_psk_ke();
 	test_psk_dhe();
@@ -1031,10 +1047,13 @@ main(int argc, char **argv)
 	test_refused();
 	test_close_and_flood();
 	test_key_update();
+#endif
 	test_pair_store();
+#ifndef PM_CE
 	test_conn_paired();
 	test_conn_closed();
 	stop_server();
+#endif
 	test_rfc8448();
 
 	printf("pm_psk state %lu bytes, pm_conn_psk %lu, pm_conn %lu\n",

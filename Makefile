@@ -55,7 +55,7 @@ endif
 PB = $(B)/palm
 
 ifneq ($(CE),)
-all: build/ce/pMail.exe
+all: build/ce/pMail.exe build/ce/pmtests.exe
 else
 all: $(B)/$(PRC)
 endif
@@ -177,19 +177,95 @@ CE_INC    = C:\evc3\cd2\HPC30SDK\INCLUDE
 CEB       = build/ce
 CE_DEFS   = /DSHx /DSH3 /D_SH3_ /DUNDER_CE=200 /D_WIN32_WCE=200 /DUNICODE /D_UNICODE
 CE_CFLAGS = /nologo /c /W3 /O2 /I"$(CE_INC)" $(CE_DEFS)
-CE_OBJ    = $(patsubst ce/%.c,$(CEB)/%.obj,$(wildcard ce/*.c))
 CE_LIBS   = $(CEB)/coredll.lib $(CEB)/commctrl.lib
+CE_LINK   = $(CE_WINE) "$(CE_BIN)\LINK.EXE" /nologo /subsystem:windowsce,2.00 /machine:SH3 \
+            /entry:WinMain /nodefaultlib
 win = $(subst /,\\,$(1))
 
-$(CEB)/%.obj: ce/%.c $(wildcard ce/*.h) | $(CEB)
+$(CEB)/pmail.obj: ce/pmail.c | $(CEB)
 	$(CE_WINE) "$(CE_BIN)\SHCL.EXE" $(CE_CFLAGS) /Fo$(call win,$@) $(call win,$<)
 
 $(CEB)/%.lib: ce/%.def | $(CEB)
 	$(CE_WINE) "$(CE_BIN)\LIB.EXE" /nologo /machine:SH3 /def:$(call win,$<) /out:$(call win,$@)
 
-$(CEB)/pMail.exe: $(CE_OBJ) $(CE_LIBS)
-	$(CE_WINE) "$(CE_BIN)\LINK.EXE" /nologo /subsystem:windowsce,2.00 /machine:SH3 \
-		/entry:WinMain /nodefaultlib /out:$(call win,$@) $(call win,$^)
+$(CEB)/pMail.exe: $(CEB)/pmail.obj $(CE_LIBS)
+	$(CE_LINK) /out:$(call win,$@) $(call win,$^)
+
+# core/, mbedTLS and the host tests on CE. SHCL is C89 with no long long and
+# mbedTLS is C99, so these go through gcc's preprocessor (ce/libc for the C
+# library headers) and tools/c99to89.py first, then SHCL. The CE platform
+# files (ce/plat_ce.c and the test runner) use windows.h and go straight to
+# SHCL. ce/rt.c has the division and __int64 helpers SHCL calls, ce/libc.c the
+# C library. pmtests.exe runs the host tests and the timings (ce/tests.c);
+# tools/frond-run.py --ce --tests runs it in Frond.
+CE_CPP    = cpp -undef -nostdinc -w -U__has_builtin -U__has_attribute \
+            -Ice/libc -Icore -I$(MBEDTLS)/include -I$(MBEDTLS)/library \
+            -DMBEDTLS_CONFIG_FILE='"pm_mbedtls_config.h"' -D_SH3_ -DSHx -DSH3 \
+            -DUNDER_CE=200 -D_WIN32_WCE=200 -DPM_CE -DPM_CE_CPP -DPM_BUILD_TIME=$(BUILD_TIME)UL
+CE_C89    = $(CE_WINE) "$(CE_BIN)\SHCL.EXE" /nologo /c /O2 $(CE_DEFS)
+CE_DIRECT = $(CE_WINE) "$(CE_BIN)\SHCL.EXE" /nologo /c /W3 /O2 /D_CRTIMP= /I"$(CE_INC)" /Icore \
+            $(CE_DEFS) /DPM_CE
+CE_TESTS  = core dns crypto lock psk imap smtp
+CE_CORE_OBJ = $(patsubst core/%.c,$(CEB)/core/%.obj,$(filter-out core/pm_eng.c,$(CORE_SRC)))
+CE_MB_OBJ   = $(patsubst $(MBEDTLS)/library/%.c,$(CEB)/mb/%.obj,$(MB_SRC))
+CE_TEST_OBJ = $(patsubst %,$(CEB)/test/test_%.obj,$(CE_TESTS)) $(CEB)/test/bench.obj \
+              $(CEB)/plat_ce_t.obj $(CEB)/testio.obj $(CEB)/tests.obj
+CE_RT_OBJ   = $(CEB)/libc.obj $(CEB)/rt.obj
+
+$(CEB)/core/%.c: core/%.c tools/c99to89.py | $(CEB)
+	@mkdir -p $(dir $@)
+	$(CE_CPP) -MMD -MF $@.d -MT $@ $< > $@.i
+	python3 tools/c99to89.py $@.i $@
+
+$(CEB)/mb/%.c: $(MBEDTLS)/library/%.c core/pm_mbedtls_config.h tools/c99to89.py | $(CEB)
+	@mkdir -p $(dir $@)
+	$(CE_CPP) -MMD -MF $@.d -MT $@ $< > $@.i
+	python3 tools/c99to89.py $@.i $@
+
+$(CEB)/test/test_%.c: host/test_%.c tools/c99to89.py | $(CEB)
+	@mkdir -p $(dir $@)
+	$(CE_CPP) -Dmain=test_$*_main -MMD -MF $@.d -MT $@ $< > $@.i
+	python3 tools/c99to89.py $@.i $@
+
+$(CEB)/test/bench.c: ce/bench.c tools/c99to89.py | $(CEB)
+	@mkdir -p $(dir $@)
+	$(CE_CPP) -Dmain=bench_main -MMD -MF $@.d -MT $@ $< > $@.i
+	python3 tools/c99to89.py $@.i $@
+
+$(CEB)/core/%.obj: $(CEB)/core/%.c
+	$(CE_C89) /W3 /Fo$(call win,$@) $(call win,$<)
+
+$(CEB)/mb/%.obj: $(CEB)/mb/%.c
+	$(CE_C89) /W1 /Fo$(call win,$@) $(call win,$<)
+
+# SHCL's /O2 gets SHA-384 and SHA-512 wrong (wrong digests on the 360LX), so no optimising there.
+$(CEB)/mb/sha512.obj: $(CEB)/mb/sha512.c
+	$(CE_C89) /W1 /Od /Fo$(call win,$@) $(call win,$<)
+
+$(CEB)/test/%.obj: $(CEB)/test/%.c
+	$(CE_C89) /W1 /Fo$(call win,$@) $(call win,$<)
+
+$(CEB)/libc.obj $(CEB)/rt.obj: $(CEB)/%.obj: ce/%.c $(wildcard ce/libc/*.h) | $(CEB)
+	$(CE_WINE) "$(CE_BIN)\SHCL.EXE" /nologo /c /W3 /O2 /Ice\\libc $(CE_DEFS) /Fo$(call win,$@) $(call win,$<)
+
+$(CEB)/plat_ce.obj $(CEB)/testio.obj $(CEB)/tests.obj: $(CEB)/%.obj: ce/%.c $(wildcard ce/*.h ce/libc/*.h core/*.h) | $(CEB)
+	$(CE_DIRECT) /DPM_BUILD_TIME=$(BUILD_TIME)UL /Fo$(call win,$@) $(call win,$<)
+
+$(CEB)/plat_ce_t.obj: ce/plat_ce.c $(wildcard ce/*.h ce/libc/*.h core/*.h) | $(CEB)
+	$(CE_DIRECT) /DPM_CE_TEST /Fo$(call win,$@) $(call win,$<)
+
+$(CEB)/mbedtls.lib: $(CE_MB_OBJ)
+	rm -f $@
+	$(CE_WINE) "$(CE_BIN)\LIB.EXE" /nologo /machine:SH3 /out:$(call win,$@) $(call win,$^)
+
+$(CEB)/core.lib: $(CE_CORE_OBJ)
+	rm -f $@
+	$(CE_WINE) "$(CE_BIN)\LIB.EXE" /nologo /machine:SH3 /out:$(call win,$@) $(call win,$^)
+
+$(CEB)/pmtests.exe: $(CE_TEST_OBJ) $(CE_RT_OBJ) $(CEB)/core.lib $(CEB)/mbedtls.lib $(CEB)/coredll.lib
+	$(CE_LINK) /stack:0x40000 /map:$(call win,$(CEB)/pmtests.map) /out:$(call win,$@) $(call win,$^)
+
+-include $(wildcard $(CEB)/core/*.d $(CEB)/mb/*.d $(CEB)/test/*.d)
 
 $(CEB):
 	mkdir -p $@

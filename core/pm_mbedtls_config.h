@@ -43,8 +43,11 @@
 #define MBEDTLS_ECDH_C
 #define MBEDTLS_ECDSA_C
 #define MBEDTLS_RSA_C
-/* The ARM blob: libgcc's 64-bit divide is built with PIC (a GOT), so bignum does without it. */
-#ifdef PM_ARM_BLOB
+/*
+ * The ARM blob: libgcc's 64-bit divide is built with PIC (a GOT), so bignum does without it.
+ * CE: SHCL's 64-bit divide is a slow helper call (ce/rt.c).
+ */
+#if defined(PM_ARM_BLOB) || defined(PM_CE)
 #define MBEDTLS_NO_UDBL_DIVISION
 #endif
 #define MBEDTLS_PKCS1_V15

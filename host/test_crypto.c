@@ -307,7 +307,7 @@ static void
 test_x25519(void)
 {
 	unsigned char a[32], b[32], k[32], u[32], r[32], t[32];
-	unsigned long i;
+	unsigned long i, n;
 	mbedtls_ecp_group grp;
 	mbedtls_ecp_point P, R;
 	mbedtls_mpi m;
@@ -338,7 +338,13 @@ test_x25519(void)
 	memset(k, 0, 32);
 	k[0] = 9;
 	memcpy(u, k, 32);
-	for (i = 1; i <= 1000; i ++) {
+#ifdef PM_CE
+	/* 1000 rounds take about 9 minutes on the 360LX, so CE stops at the first. */
+	n = 1;
+#else
+	n = 1000;
+#endif
+	for (i = 1; i <= n; i ++) {
 		pm_x25519(r, k, u);
 		memcpy(u, k, 32);
 		memcpy(k, r, 32);
@@ -346,7 +352,9 @@ test_x25519(void)
 			CHECK(is_hex(k, 32, "422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079"));
 		}
 	}
-	CHECK(is_hex(k, 32, "684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51"));
+	if (n == 1000) {
+		CHECK(is_hex(k, 32, "684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51"));
+	}
 
 	/* A point of small order gives zero and is refused. */
 	memset(u, 0, 32);

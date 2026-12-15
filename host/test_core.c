@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef PM_CE  /* no fake servers on Windows CE yet */
 #include <unistd.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -16,6 +17,7 @@
 #include <sys/time.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#endif
 
 #include "pm_tls.h"
 #include "pm_conn.h"
@@ -409,6 +411,7 @@ test_helper_reply(void)
 		"Pollen's TLS offload is off. Turn it on in Pollen's settings") == 0);
 }
 
+#ifndef PM_CE
 /*
  * A one-shot stand-in helper in a child process: reads the request,
  * checks it, sends reply, then FIN, or RST when rst is set.
@@ -664,6 +667,8 @@ test_session_drop(void)
 	CHECK(!ps.valid && ps.len == 0 && ps.data[0] == 0);
 }
 
+#endif
+
 /* An account across the ARM boundary: every field back as it went, the name and signature too. */
 static void
 test_wire_acct(void)
@@ -712,12 +717,14 @@ main(void)
 	test_gmtime();
 	test_snprintf();
 	test_wire_acct();
-	signal(SIGPIPE, SIG_IGN);
 	test_helper_request();
 	test_helper_reply();
+#ifndef PM_CE
+	signal(SIGPIPE, SIG_IGN);
 	test_helper_session();
 	test_helper_unreachable();
 	test_session_drop();
+#endif
 	if (failures != 0) {
 		printf("%d failed\n", failures);
 		return 1;
