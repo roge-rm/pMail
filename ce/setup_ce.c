@@ -3,9 +3,10 @@
  * screen: the mail service, address, name and password, the IMAP and SMTP
  * hosts for Other, TLS through Pollen or on the device, Pollen's host,
  * pairing and forward secrecy, and the Remote Networking entry to dial.
- * Log in tries the login through the progress dialog before it saves.
- * A dialog made from a template in memory, its controls made here, so the
- * dialog manager gives Tab, Enter and Escape.
+ * OK (in the caption, or Enter) tries the login through the progress
+ * dialog before it saves; X or Escape leaves it. A dialog made from a
+ * template in memory, its controls made here, so the dialog manager gives
+ * Tab, Enter and Escape.
  */
 #include <windows.h>
 #include <stdio.h>
@@ -16,19 +17,20 @@
 #include "pm_crypto.h"
 
 enum {
-	ID_TITLE = 100, ID_INTRO, ID_NOTE,
+	ID_INTRO = 100, ID_NOTE, ID_G_MAIL, ID_G_CONN,
 	ID_SVC = 200, ID_ADDR, ID_NAME, ID_PASS, ID_IMAP, ID_IPORT, ID_SMTP, ID_SPORT,
 	ID_VIA, ID_HELP, ID_HPORT, ID_PID, ID_PKEY, ID_FS, ID_DIAL,
 	ID_L_SVC = 300, ID_L_ADDR, ID_L_NAME, ID_L_PASS, ID_L_IMAP, ID_L_SMTP,
 	ID_L_VIA, ID_L_HELP, ID_L_PID, ID_L_PKEY, ID_L_FS, ID_L_DIAL
 };
 
-#define ROW_Y(r)  (52 + (r) * 22)
+#define ROW_Y(r)  (18 + (r) * 22)
 #define ROW_H     20
-#define LX        8
-#define CX        100
+#define LX        12
+#define CX        104
 #define RLX       330
 #define RCX       436
+#define GROUP_H   (ROW_Y(6) + 2)
 #define GMAIL_IMAP "imap.gmail.com"
 #define PORT_NOTE "pMail needs TLS ports, usually 993 and 465."
 
@@ -193,10 +195,9 @@ states(HWND d)
 	}
 	set_text(d, ID_L_PASS, other ? "Password" : "App password");
 	set_text(d, ID_INTRO, other
-		? "You need your IMAP and SMTP host names and your password. pMail only uses TLS from "
-		  "the start, usually ports 993 and 465. Ports 143 and 587 (STARTTLS) won't work."
-		: "Gmail needs 2-Step Verification turned on, and an app password instead of your "
-		  "usual one. Make the app password at myaccount.google.com/apppasswords.");
+		? "pMail only uses TLS from the start, usually ports 993 and 465, not 143 or 587."
+		: "Gmail needs 2-Step Verification and an app password, made at "
+		  "myaccount.google.com/apppasswords.");
 	note(d);
 }
 
@@ -266,52 +267,53 @@ init(HWND d)
 {
 	ce_acct *a = &st->orig;
 	char port[8];
+	RECT cr;
 	int r;
 
+	SetWindowTextW(d, st->first_run ? L"Welcome to pMail" : L"Account");
 	MoveWindow(d, app_area.left, app_area.top, app_area.right - app_area.left,
 		app_area.bottom - app_area.top, FALSE);
-	make(d, L"STATIC", st->first_run ? "Welcome to pMail" : "Account", SS_LEFT, ID_TITLE, 8, 4, 300,
-		16);
-	SendMessageW(item(d, ID_TITLE), WM_SETFONT, (WPARAM)app_bold, 0);
-	make(d, L"STATIC", "", SS_LEFT, ID_INTRO, 8, 20, 620, 30);
+	GetClientRect(d, &cr);
 
 	r = 0;
 	label(d, ID_L_SVC, "Mail service", LX, r);
 	combo(d, ID_SVC, CX, r++, 110, svc_names, 2, is_gmail(a->imap_host) ? 0 : 1);
 	label(d, ID_L_ADDR, "Address", LX, r);
-	edit(d, ID_ADDR, CX, r++, 216, PM_IMAP_USER_MAX, 0);
+	edit(d, ID_ADDR, CX, r++, 204, PM_IMAP_USER_MAX, 0);
 	label(d, ID_L_NAME, "Name", LX, r);
-	edit(d, ID_NAME, CX, r++, 216, PM_NAME_MAX, 0);
+	edit(d, ID_NAME, CX, r++, 204, PM_NAME_MAX, 0);
 	label(d, ID_L_PASS, "App password", LX, r);
-	edit(d, ID_PASS, CX, r++, 216, PM_IMAP_USER_MAX, ES_PASSWORD);
+	edit(d, ID_PASS, CX, r++, 204, PM_IMAP_USER_MAX, ES_PASSWORD);
 	label(d, ID_L_IMAP, "IMAP host", LX, r);
-	edit(d, ID_IMAP, CX, r, 160, PM_TLS_HOST_MAX - 1, 0);
-	edit(d, ID_IPORT, CX + 164, r++, 52, 5, ES_NUMBER);
+	edit(d, ID_IMAP, CX, r, 150, PM_TLS_HOST_MAX - 1, 0);
+	edit(d, ID_IPORT, CX + 154, r++, 50, 5, ES_NUMBER);
 	label(d, ID_L_SMTP, "SMTP host", LX, r);
-	edit(d, ID_SMTP, CX, r, 160, PM_TLS_HOST_MAX - 1, 0);
-	edit(d, ID_SPORT, CX + 164, r++, 52, 5, ES_NUMBER);
+	edit(d, ID_SMTP, CX, r, 150, PM_TLS_HOST_MAX - 1, 0);
+	edit(d, ID_SPORT, CX + 154, r++, 50, 5, ES_NUMBER);
 
 	r = 0;
 	label(d, ID_L_VIA, "TLS", RLX, r);
 	combo(d, ID_VIA, RCX, r++, 130, via_names, 2, a->via == PM_VIA_DIRECT ? 1 : 0);
 	label(d, ID_L_HELP, "Pollen host", RLX, r);
-	edit(d, ID_HELP, RCX, r, 136, PM_TLS_HOST_MAX - 1, 0);
-	edit(d, ID_HPORT, RCX + 140, r++, 56, 5, ES_NUMBER);
+	edit(d, ID_HELP, RCX, r, 130, PM_TLS_HOST_MAX - 1, 0);
+	edit(d, ID_HPORT, RCX + 134, r++, 52, 5, ES_NUMBER);
 	label(d, ID_L_PID, "Pairing identity", RLX, r);
-	edit(d, ID_PID, RCX, r++, 196, PM_PAIR_ID_MAX, ES_LOWERCASE);
+	edit(d, ID_PID, RCX, r++, 186, PM_PAIR_ID_MAX, ES_LOWERCASE);
 	label(d, ID_L_PKEY, "Pairing key", RLX, r);
-	edit(d, ID_PKEY, RCX, r++, 196, 40, 0);
+	edit(d, ID_PKEY, RCX, r++, 186, 40, 0);
 	label(d, ID_L_FS, "Forward secrecy", RLX, r);
 	combo(d, ID_FS, RCX, r++, 140, fs_names, 4, a->fs);
 	label(d, ID_L_DIAL, "Dial", RLX, r);
-	make(d, L"COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, ID_DIAL, RCX, ROW_Y(r), 196,
+	make(d, L"COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, ID_DIAL, RCX, ROW_Y(r), 186,
 		ROW_H + 96);
 	dial_fill(d, a->dial);
 
-	make(d, L"STATIC", "", SS_LEFT, ID_NOTE, 8, ROW_Y(6) + 6, 456, 16);
-	make(d, L"BUTTON", st->editing ? "Save" : "Log in", WS_TABSTOP | BS_DEFPUSHBUTTON, IDOK, 476,
-		ROW_Y(6) + 2, 74, 22);
-	make(d, L"BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON, IDCANCEL, 556, ROW_Y(6) + 2, 74, 22);
+	/* The group boxes last, under the fields, and clipped so they don't paint over them. */
+	make(d, L"BUTTON", "Mail account", BS_GROUPBOX | WS_CLIPSIBLINGS, ID_G_MAIL, 4, 0, RLX - 12, GROUP_H);
+	make(d, L"BUTTON", "Connection", BS_GROUPBOX | WS_CLIPSIBLINGS, ID_G_CONN, RLX - 4, 0, cr.right - RLX,
+		GROUP_H);
+	make(d, L"STATIC", "", SS_LEFT | SS_NOPREFIX, ID_INTRO, 8, cr.bottom - 36, cr.right - 16, 16);
+	make(d, L"STATIC", "", SS_LEFT | SS_NOPREFIX, ID_NOTE, 8, cr.bottom - 19, cr.right - 16, 16);
 
 	set_text(d, ID_ADDR, a->address);
 	set_text(d, ID_NAME, a->name);
@@ -589,7 +591,7 @@ setup_proc(HWND d, UINT msg, WPARAM wp, LPARAM lp)
 int
 setup_run(HWND owner, int i, int first_run)
 {
-	/* A DLGTEMPLATE with no controls, no menu, class or title; DWORD aligned. */
+	/* A DLGTEMPLATE with no controls, no menu, class or title (set in init); DWORD aligned. */
 	static DWORD tmpl[8];
 	DLGTEMPLATE *t = (DLGTEMPLATE *)tmpl;
 	int r;
@@ -607,7 +609,8 @@ setup_run(HWND owner, int i, int first_run)
 		acct_defaults(&st->orig);
 	}
 	memset(tmpl, 0, sizeof tmpl);
-	t->style = WS_POPUP | WS_VISIBLE | DS_MODALFRAME;
+	t->style = WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME;
+	t->dwExtendedStyle = WS_EX_CAPTIONOKBTN;
 	t->cx = 300;
 	t->cy = 100;
 	sprintf(s, "Setup: %s account %d", st->editing ? "editing" : "new", i + 1);

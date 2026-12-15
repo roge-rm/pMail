@@ -193,8 +193,16 @@ $(CE_APP_OBJ): $(CEB)/%.obj: ce/%.c $(wildcard ce/*.h ce/libc/*.h core/*.h) | $(
 $(CEB)/%.lib: ce/%.def | $(CEB)
 	$(CE_WINE) "$(CE_BIN)\LIB.EXE" /nologo /machine:SH3 /def:$(call win,$<) /out:$(call win,$@)
 
-$(CEB)/pMail.exe: $(CE_APP_OBJ) $(CEB)/libc.obj $(CEB)/rt.obj $(CEB)/mla.obj $(CEB)/core.lib $(CEB)/mbedtls.lib $(CE_LIBS) \
-                  $(CEB)/winsock.lib
+# The icon and the toolbar and list bitmaps: ce/bitmaps.txt to a .res (tools/ce-res.py, as
+# the toolchain has no RC), then CVTRES to an object.
+$(CEB)/pmail.res: ce/bitmaps.txt tools/ce-res.py | $(CEB)
+	python3 tools/ce-res.py $< $@
+
+$(CEB)/pmail_res.obj: $(CEB)/pmail.res
+	$(CE_WINE) "$(CE_BIN)\CVTRES.EXE" /nologo /machine:SH3 /windowsce /out:$(call win,$@) $(call win,$<)
+
+$(CEB)/pMail.exe: $(CE_APP_OBJ) $(CEB)/pmail_res.obj $(CEB)/libc.obj $(CEB)/rt.obj $(CEB)/mla.obj $(CEB)/core.lib \
+                  $(CEB)/mbedtls.lib $(CE_LIBS) $(CEB)/winsock.lib
 	$(CE_LINK) /stack:0x20000 /map:$(call win,$(CEB)/pMail.map) /out:$(call win,$@) $(call win,$^)
 
 # core/, mbedTLS and the host tests on CE. SHCL is C89 with no long long and

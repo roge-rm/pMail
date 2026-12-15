@@ -1,8 +1,12 @@
 /*
- * pMail for Windows CE 2.0 (the HP 360LX, 640 x 240). The main window
- * fills the screen above the taskbar, with a command bar holding the
- * Palm's menus and three screens drawn here as on the Palm (palm/mailview.c):
- * the message list, the message view and the folder or label list. The
+ * pMail for Windows CE 2.0 (the HP 360LX, 640 x 240), laid out as the ROM's
+ * Inbox: a command bar with menus, toolbar buttons and the ? and X, the
+ * account's labels down the left, the messages in a report view list
+ * (From, Subject, Date, Size) and a status bar. A message takes the window
+ * with its own command bar, pMail's header drawn at the top as on the Palm
+ * (From and the date, To and Cc, the subject) and the text in a read-only
+ * edit, ending in a "Load the rest" line when there's more. pMail's keys
+ * (j, k, G L, Shift+N and the rest) work on top of the controls' own. The
  * mail engine (core/pm_eng.h) does the work; the progress dialog
  * (prog_ce.c) is up while it waits on the network.
  *
@@ -21,22 +25,38 @@
 #include "pm_plat.h"
 #include "pm_queue.h"
 
-/* Menu commands */
-#define ID_REST      101
-#define ID_GET       201
-#define ID_LABELS    202
-#define ID_ACCOUNTS  301
+/* Commands, from the menus and the toolbar buttons */
+enum {
+	ID_OPEN = 101, ID_DELETE, ID_LABELS, ID_EXIT, ID_CLOSE, ID_REST, ID_PREV, ID_NEXT,
+	ID_COPY = 201, ID_SELALL,
+	ID_NEW = 301, ID_REPLY, ID_REPLYALL, ID_FORWARD, ID_ARCHIVE, ID_OPTIONS,
+	ID_GET = 401, ID_REFRESH,
+	ID_INBOX = 501, ID_SENT, ID_ALLMAIL
+};
+
+/* Child windows */
+enum {
+	IDC_BAR_LIST = 1, IDC_BAR_VIEW, IDC_PANE, IDC_LIST, IDC_VHEAD, IDC_BODY, IDC_STATUS, IDC_HEAD
+};
+
+/* The list's columns */
+enum { COL_ICON, COL_FROM, COL_SUBJ, COL_DATE, COL_SIZE };
+
+/* A message's header rows */
+enum { VH_FROM, VH_TOCC, VH_SUBJ, VH_ATT };
 
 #define TIMER_G      1
 #define G_WAIT_MS    2000UL      /* for the key after G */
 #define EXIT_MS      2000UL      /* each LOGOUT read or write when leaving */
 #define DIAL_MS      120000UL
 #define TEXT_MAX     PM_ENG_TEXT_MAX
-#define LINES_MAX    3000
-#define HEAD_H       17          /* the title row under the command bar */
-#define TEXT_X       6
-#define W_FROM       170
+#define WIDE_MAX     (2 * TEXT_MAX + 160)   /* every \n as \r\n, and the footer */
+#define PANE_W       112
+#define HEAD_PAD     3           /* above and below a message's header */
+#define W_ICON       22
+#define W_FROM       140
 #define W_DATE       64
+#define W_SIZE       52
 #define WM_APP_START (WM_USER + 1)
 
 #define V pm_eng_v
@@ -46,21 +66,23 @@ enum { SCR_NONE, SCR_LIST, SCR_VIEW, SCR_LABELS };
 RECT app_area;
 HINSTANCE app_inst;
 HWND app_main;
-HFONT app_font, app_bold, app_ui;
+HFONT app_ui;
 
-static HFONT f_link;
-static HWND bar;
-static int line_h, bar_h;
+static HFONT f_bold;
+static int head_h = 18;   /* the list's column headers, in pixels */
+static HWND bar_list, bar_view, head, pane, lv, vhead, body, sbar;
+static HIMAGELIST icons;
+static WNDPROC old_lv, old_pane, old_body;
+static int bar_h, text_h;
 
 static ce_acct acct;
 static pm_eng_acct eacct;
 static int acct_idx, ready, cache_ok, started;
 static int screen = SCR_NONE;
-static int nhdr, sel, ltop, cur, lsel, ltop_l;
-static unsigned vtop;
+static int nhdr, sel, cur, lsel, unread;
+static int vh_rows[4], vh_n;   /* the message header's VH_* rows */
 static char *text;
-static unsigned short *lines;
-static unsigned nlines;
+static WCHAR *wide;
 static unsigned long textlen;
 static int loading;
 static char status[120];
@@ -68,8 +90,10 @@ static int status_err;
 static int g_on;
 static char net_fail[80];
 static char *net_dial = "";
+static int hdr_at = -1;          /* the header in hdr_c, -1 none */
+static pm_imap_hdr hdr_c;
 
-static void draw_all(void);
+static void act(int k);
 
 /* ---- text ---- */
 
@@ -97,55 +121,6 @@ app_narrow(char *out, int max, const WCHAR *w)
 		out[i] = w[i] < 256 ? (char)w[i] : '?';
 	}
 	out[i] = 0;
-}
-
-int
-app_width(HDC dc, const char *s, int len)
-{
-	WCHAR w[300];
-	SIZE sz;
-	int n;
-
-	n = app_wide(w, 300, s, len);
-	sz.cx = 0;
-	GetTextExtentExPointW(dc, w, n, 0, NULL, NULL, &sz);
-	return sz.cx;
-}
-
-void
-app_text(HDC dc, const char *s, int len, int x, int y, int w)
-{
-	WCHAR t[300];
-	SIZE sz;
-	int n, fit;
-
-	n = app_wide(t, 296, s, len);
-	fit = n;
-	if (w <= 0) {
-		return;
-	}
-	GetTextExtentExPointW(dc, t, n, w, &fit, NULL, &sz);
-	if (fit < n) {
-		GetTextExtentExPointW(dc, L"...", 3, 0, NULL, NULL, &sz);
-		GetTextExtentExPointW(dc, t, n, w - sz.cx > 0 ? w - sz.cx : 0, &fit, NULL, &sz);
-		t[fit] = L'.';
-		t[fit + 1] = L'.';
-		t[fit + 2] = L'.';
-		fit += 3;
-	}
-	ExtTextOutW(dc, x, y, 0, NULL, t, fit, NULL);
-}
-
-/* Right-aligned to end at x. */
-static void
-text_right(HDC dc, const char *s, int x, int y, int w)
-{
-	int n = app_width(dc, s, -1);
-
-	if (n > w) {
-		n = w;
-	}
-	app_text(dc, s, -1, x - n, y, w);
 }
 
 static void
@@ -184,64 +159,12 @@ date_fit(const char *d, char *buf)
 	return buf;
 }
 
-/* ---- layout ---- */
-
-static void
-client(RECT *r)
-{
-	GetClientRect(app_main, r);
-}
-
-static int
-row_top(void)
-{
-	return bar_h + HEAD_H + 1;
-}
-
-static int
-rows(void)
-{
-	RECT r;
-	int n;
-
-	client(&r);
-	n = (r.bottom - row_top()) / line_h;
-	return n < 1 ? 1 : n;
-}
-
-static int
-text_w(void)
-{
-	RECT r;
-
-	client(&r);
-	return r.right - 2 * TEXT_X;
-}
-
-/* ---- the view's rows ---- */
+/* ---- the status bar ---- */
 
 static int
 has_footer(void)
 {
 	return !V.has_text || V.more;
-}
-
-static int
-tocc_rows(void)
-{
-	return V.env_have && (V.to[0] != 0 || V.cc[0] != 0) ? 1 : 0;
-}
-
-static unsigned
-hdr_rows(void)
-{
-	return (unsigned)(2 + tocc_rows() + (V.att[0] != 0));
-}
-
-static unsigned
-view_rows(void)
-{
-	return hdr_rows() + nlines + has_footer() + 1;   /* a blank row under the header */
 }
 
 static unsigned long
@@ -256,412 +179,42 @@ text_full(void)
 	return TEXT_MAX - textlen <= PM_TEXTDEC_OUT + 1;
 }
 
-/* The screen row of the "Load the rest" line, -1 when it isn't on screen. */
 static int
-rest_row(void)
+can_rest(void)
 {
-	int r;
-
-	if (screen != SCR_VIEW || loading || !V.has_text || !V.more || text_full()) {
-		return -1;
-	}
-	r = (int)view_rows() - 1 - (int)vtop;
-	return r >= 0 && r < rows() ? r : -1;
-}
-
-/* Chars of text from pos that make one line: to a newline (taken too) or the last space that fits. */
-static unsigned
-fit_line(HDC dc, unsigned long pos, int w)
-{
-	WCHAR buf[320];
-	SIZE sz;
-	unsigned long i;
-	int n, fit, k, nl;
-
-	nl = 0;
-	for (n = 0, i = pos; i < textlen && n < 300; i++, n++) {
-		char c = text[i];
-
-		if (c == '\n') {
-			nl = 1;
-			break;
-		}
-		buf[n] = c == '\t' || c == '\r' ? L' ' : (WCHAR)(unsigned char)c;
-	}
-	if (n == 0) {
-		return nl ? 1 : 1;
-	}
-	fit = n;
-	GetTextExtentExPointW(dc, buf, n, w, &fit, NULL, &sz);
-	if (fit >= n) {
-		return (unsigned)(n + nl);
-	}
-	for (k = fit; k > 0 && buf[k] != L' '; k--) {
-	}
-	if (k > 0) {
-		return (unsigned)(k + 1);
-	}
-	return (unsigned)(fit > 0 ? fit : 1);
+	return screen == SCR_VIEW && !loading && V.has_text && V.more && !text_full();
 }
 
 static void
-wrap(void)
+show_status(void)
 {
-	HDC dc;
-	unsigned long pos;
-	int w;
+	char s[160], a[16], b[16];
+	WCHAR w[160];
 
-	dc = GetDC(app_main);
-	SelectObject(dc, app_font);
-	w = text_w();
-	nlines = 0;
-	pos = 0;
-	while (pos < textlen && nlines < LINES_MAX) {
-		lines[nlines++] = (unsigned short)pos;
-		pos += fit_line(dc, pos, w);
-	}
-	ReleaseDC(app_main, dc);
-}
-
-/* ---- drawing ---- */
-
-static void
-title_left(char *l, const char *what)
-{
-	sprintf(l, "%.60s", what);
-}
-
-static void
-draw_head(HDC dc)
-{
-	RECT r;
-	char l[PM_IMAP_BOX + 8], rt[140], a[16], b[16];
-	int x;
-
-	client(&r);
-	r.top = bar_h;
-	r.bottom = bar_h + HEAD_H;
-	FillRect(dc, &r, (HBRUSH)GetStockObject(WHITE_BRUSH));
-	if (screen == SCR_NONE) {
-		strcpy(l, "pMail");
-	} else if (screen == SCR_LABELS) {
-		strcpy(l, "Labels");
-	} else {
-		char f[PM_IMAP_BOX];
-
-		pm_folders_show(V.folder, 0, V.folders.delim, f, sizeof f);
-		{
-			int i = pm_folders_find(&V.folders, V.folder);
-
-			if (i >= 0) {
-				pm_folders_show(V.folder, V.folders.b[i].flags, V.folders.delim, f, sizeof f);
-			}
-		}
-		title_left(l, f);
-	}
-	rt[0] = 0;
+	s[0] = 0;
 	if (status[0] != 0) {
-		strcpy(rt, status);
-	} else if (screen == SCR_LIST && nhdr > 0) {
-		sprintf(rt, "%d of %d", sel + 1, nhdr);
+		strcpy(s, status);
+	} else if (screen == SCR_LIST && ready) {
 		if (V.exists > (unsigned long)nhdr) {
-			sprintf(rt + strlen(rt), ", %lu in all", V.exists);
+			sprintf(s, "%d of %lu messages", nhdr, V.exists);
+		} else {
+			sprintf(s, "%d message%s", nhdr, nhdr == 1 ? "" : "s");
 		}
+		sprintf(s + strlen(s), ", %d unread", unread);
 	} else if (screen == SCR_VIEW) {
-		sprintf(rt, "%d of %d", cur + 1, nhdr);
+		sprintf(s, "%d of %d", cur + 1, nhdr);
 		if (V.more) {
 			fmt_size(a, shown_bytes());
 			fmt_size(b, V.body_size);
-			sprintf(rt + strlen(rt), ", %s of %s", a, b);
+			sprintf(s + strlen(s), ", %s of %s", a, b);
 		}
 	} else if (screen == SCR_LABELS) {
-		sprintf(rt, "%d of %d", lsel + 1, V.folders.n);
+		sprintf(s, "%d of %d labels", lsel + 1, V.folders.n);
 	}
-	SetBkMode(dc, TRANSPARENT);
-	SelectObject(dc, app_bold);
-	app_text(dc, l, -1, TEXT_X, bar_h + 2, 240);
-	x = TEXT_X + app_width(dc, l, -1) + 12;
-	SelectObject(dc, app_font);
-	if (ready && x < 300) {
-		app_text(dc, acct.address, -1, x, bar_h + 2, 300 - x);
-	}
-	SelectObject(dc, status_err ? app_bold : app_font);
-	text_right(dc, rt, r.right - TEXT_X, bar_h + 2, r.right - 320);
-	r.top = bar_h + HEAD_H;
-	r.bottom = r.top + 1;
-	FillRect(dc, &r, (HBRUSH)GetStockObject(BLACK_BRUSH));
-}
-
-static void
-row_rect(int r, RECT *rc)
-{
-	client(rc);
-	rc->top = row_top() + r * line_h;
-	rc->bottom = rc->top + line_h;
-}
-
-static void
-draw_list_row(HDC dc, int i)
-{
-	pm_imap_hdr h;
-	RECT rc;
-	char date[PM_IMAP_DATE];
-	const char *subj;
-	int y, sel_row;
-
-	row_rect(i - ltop, &rc);
-	sel_row = i == sel;
-	FillRect(dc, &rc, (HBRUSH)GetStockObject(sel_row ? BLACK_BRUSH : WHITE_BRUSH));
-	if (pm_eng_hdr(i, &h) != PM_OK) {
-		return;
-	}
-	y = rc.top + 1;
-	SetTextColor(dc, sel_row ? RGB(255, 255, 255) : RGB(0, 0, 0));
-	SelectObject(dc, (h.flags & PM_IMAP_SEEN) ? app_font : app_bold);
-	if (!(h.flags & PM_IMAP_SEEN)) {
-		ExtTextOutW(dc, 3, y, 0, NULL, L"\x2022", 1, NULL);
-	}
-	subj = h.subject[0] != 0 ? h.subject : "(no subject)";
-	app_text(dc, h.from, -1, 14, y, W_FROM - 6);
-	app_text(dc, subj, -1, 14 + W_FROM, y, rc.right - 14 - W_FROM - W_DATE - 8);
-	text_right(dc, date_fit(h.date, date), rc.right - TEXT_X, y, W_DATE);
-	SetTextColor(dc, RGB(0, 0, 0));
-}
-
-static void
-draw_view_row(HDC dc, unsigned i, int r)
-{
-	RECT rc;
-	char s[PM_ENV_LIST + PM_IMAP_SUBJ + 20], a[16], d[PM_IMAP_DATE];
-	unsigned long start, end;
-	unsigned hr = hdr_rows();
-	int y, w;
-
-	row_rect(r, &rc);
-	FillRect(dc, &rc, (HBRUSH)GetStockObject(WHITE_BRUSH));
-	y = rc.top + 1;
-	w = rc.right - 2 * TEXT_X;
-	if (i < hr) {
-		if (i > 0 && !tocc_rows()) {
-			i++;
-		}
-		SelectObject(dc, app_font);
-		if (i == 0) {
-			sprintf(s, "From: %s", V.cur.from);
-			SelectObject(dc, app_bold);
-			app_text(dc, s, -1, TEXT_X, y, w - W_DATE - 10);
-			SelectObject(dc, app_font);
-			text_right(dc, date_fit(V.cur.date, d), rc.right - TEXT_X, y, W_DATE);
-		} else if (i == 1) {
-			if (V.to[0] != 0 && V.cc[0] != 0) {
-				sprintf(s, "To: %.200s", V.to);
-				app_text(dc, s, -1, TEXT_X, y, w / 2 - 8);
-				sprintf(s, "Cc: %.200s", V.cc);
-				app_text(dc, s, -1, TEXT_X + w / 2, y, w / 2);
-			} else {
-				sprintf(s, "%s: %.200s", V.to[0] != 0 ? "To" : "Cc", V.to[0] != 0 ? V.to : V.cc);
-				app_text(dc, s, -1, TEXT_X, y, w);
-			}
-		} else if (i == 2) {
-			sprintf(s, "Subject: %s", V.cur.subject[0] != 0 ? V.cur.subject : "(no subject)");
-			app_text(dc, s, -1, TEXT_X, y, w);
-		} else {
-			SelectObject(dc, app_bold);
-			app_text(dc, V.att, -1, TEXT_X, y, w);
-		}
-		return;
-	}
-	if (i == hr) {
-		/* The blank row under the header, with a line through it. */
-		rc.top += line_h / 2;
-		rc.bottom = rc.top + 1;
-		rc.left = TEXT_X;
-		rc.right -= TEXT_X;
-		FillRect(dc, &rc, (HBRUSH)GetStockObject(GRAY_BRUSH));
-		return;
-	}
-	i -= hr + 1;
-	SelectObject(dc, app_font);
-	if (i < nlines) {
-		WCHAR buf[320];
-		int n = 0;
-
-		start = lines[i];
-		end = i + 1 < nlines ? lines[i + 1] : textlen;
-		while (end > start && (text[end - 1] == '\n' || text[end - 1] == ' ' || text[end - 1] == '\r')) {
-			end--;
-		}
-		while (start < end && n < 318) {
-			char c = text[start++];
-
-			buf[n++] = c == '\t' || c == '\r' ? L' ' : (WCHAR)(unsigned char)c;
-		}
-		ExtTextOutW(dc, TEXT_X, y, ETO_CLIPPED, &rc, buf, n, NULL);
-		return;
-	}
-	SelectObject(dc, app_bold);
-	if (loading) {
-		strcpy(s, "Loading...");
-	} else if (!V.has_text) {
-		strcpy(s, "No text in this message");
-	} else if (text_full()) {
-		fmt_size(a, shown_bytes());
-		sprintf(s, "Cut off at %s, the limit for one message", a);
-	} else {
-		if (V.restart || V.body_size <= shown_bytes()) {
-			strcpy(s, "Load the rest");
-		} else {
-			fmt_size(a, V.body_size - shown_bytes());
-			sprintf(s, "Load the rest (%s more)", a);
-		}
-		SelectObject(dc, f_link);
-	}
-	app_text(dc, s, -1, TEXT_X, y, w);
-}
-
-static void
-draw_label_row(HDC dc, int i)
-{
-	RECT rc;
-	char name[PM_IMAP_BOX + 4], s[24];
-	const pm_imap_box *b;
-	int sel_row, open;
-
-	row_rect(i - ltop_l, &rc);
-	sel_row = i == lsel;
-	FillRect(dc, &rc, (HBRUSH)GetStockObject(sel_row ? BLACK_BRUSH : WHITE_BRUSH));
-	if (i >= V.folders.n) {
-		return;
-	}
-	b = &V.folders.b[i];
-	open = strcmp(b->name, V.folder) == 0;
-	pm_folders_show(b->name, b->flags, V.folders.delim, name, sizeof name);
-	SetTextColor(dc, sel_row ? RGB(255, 255, 255) : RGB(0, 0, 0));
-	SelectObject(dc, open ? app_bold : app_font);
-	app_text(dc, name, -1, 14, rc.top + 1, 400);
-	if (V.qwait[i] > 0) {
-		sprintf(s, "%d waiting", V.qwait[i]);
-		SelectObject(dc, app_font);
-		text_right(dc, s, rc.right - TEXT_X, rc.top + 1, 120);
-	}
-	SetTextColor(dc, RGB(0, 0, 0));
-}
-
-static void
-set_scroll(void)
-{
-	SCROLLINFO si;
-	int total, top;
-
-	if (screen == SCR_LIST) {
-		total = nhdr;
-		top = ltop;
-	} else if (screen == SCR_VIEW) {
-		total = (int)view_rows();
-		top = (int)vtop;
-	} else if (screen == SCR_LABELS) {
-		total = V.folders.n;
-		top = ltop_l;
-	} else {
-		total = 0;
-		top = 0;
-	}
-	memset(&si, 0, sizeof si);
-	si.cbSize = sizeof si;
-	si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS | SIF_DISABLENOSCROLL;
-	si.nMin = 0;
-	si.nMax = total > 0 ? total - 1 : 0;
-	si.nPage = (UINT)rows();
-	si.nPos = top;
-	SetScrollInfo(app_main, SB_VERT, &si, TRUE);
-}
-
-static void
-paint(HDC dc, const RECT *upd)
-{
-	RECT r, b;
-	int i, n = rows();
-
-	SetBkMode(dc, TRANSPARENT);
-	draw_head(dc);
-	client(&r);
-	if (screen == SCR_LIST) {
-		for (i = 0; i < n; i++) {
-			row_rect(i, &b);
-			if (b.bottom <= upd->top || b.top >= upd->bottom) {
-				continue;
-			}
-			if (ltop + i < nhdr) {
-				draw_list_row(dc, ltop + i);
-			} else {
-				FillRect(dc, &b, (HBRUSH)GetStockObject(WHITE_BRUSH));
-			}
-		}
-		if (nhdr == 0) {
-			SelectObject(dc, app_font);
-			app_text(dc, ready ? "No messages" : "", -1, TEXT_X, row_top() + 1, 300);
-		}
-	} else if (screen == SCR_VIEW) {
-		for (i = 0; i < n; i++) {
-			row_rect(i, &b);
-			if (b.bottom <= upd->top || b.top >= upd->bottom) {
-				continue;
-			}
-			if (vtop + i < view_rows()) {
-				draw_view_row(dc, vtop + (unsigned)i, i);
-			} else {
-				FillRect(dc, &b, (HBRUSH)GetStockObject(WHITE_BRUSH));
-			}
-		}
-	} else if (screen == SCR_LABELS) {
-		for (i = 0; i < n; i++) {
-			row_rect(i, &b);
-			if (b.bottom <= upd->top || b.top >= upd->bottom) {
-				continue;
-			}
-			if (ltop_l + i < V.folders.n) {
-				draw_label_row(dc, ltop_l + i);
-			} else {
-				FillRect(dc, &b, (HBRUSH)GetStockObject(WHITE_BRUSH));
-			}
-		}
-	}
-	/* Below the last whole row. */
-	b = r;
-	b.top = row_top() + n * line_h;
-	if (b.top < b.bottom) {
-		FillRect(dc, &b, (HBRUSH)GetStockObject(WHITE_BRUSH));
-	}
-}
-
-static void
-draw_all(void)
-{
-	set_scroll();
-	InvalidateRect(app_main, NULL, FALSE);
-}
-
-static void
-draw_head_only(void)
-{
-	RECT r;
-
-	client(&r);
-	r.top = bar_h;
-	r.bottom = bar_h + HEAD_H + 1;
-	InvalidateRect(app_main, &r, FALSE);
-}
-
-static void
-draw_row(int r)
-{
-	RECT rc;
-
-	if (r < 0 || r >= rows()) {
-		return;
-	}
-	row_rect(r, &rc);
-	InvalidateRect(app_main, &rc, FALSE);
+	app_wide(w, 160, s, -1);
+	SendMessageW(sbar, SB_SETTEXTW, 0, (LPARAM)w);
+	app_wide(w, 160, ready ? acct.address : "", -1);
+	SendMessageW(sbar, SB_SETTEXTW, 1, (LPARAM)w);
 }
 
 static void
@@ -676,7 +229,42 @@ say_status(const char *s, int err)
 		sprintf(line, "Status: %s", status);
 		applog(line);
 	}
-	draw_head_only();
+	show_status();
+}
+
+/* ---- the command bars' buttons and menus ---- */
+
+static void
+enable_buttons(void)
+{
+	SendMessageW(bar_view, TB_ENABLEBUTTON, ID_REST, MAKELONG(can_rest(), 0));
+	SendMessageW(bar_view, TB_ENABLEBUTTON, ID_PREV, MAKELONG(screen == SCR_VIEW && cur > 0, 0));
+	SendMessageW(bar_view, TB_ENABLEBUTTON, ID_NEXT, MAKELONG(screen == SCR_VIEW && cur + 1 < nhdr, 0));
+	SendMessageW(bar_list, TB_ENABLEBUTTON, ID_GET, MAKELONG(ready, 0));
+	SendMessageW(bar_list, TB_ENABLEBUTTON, ID_LABELS, MAKELONG(ready, 0));
+}
+
+static void
+enable_menu(HMENU m)
+{
+	static const int later[] = { ID_DELETE, ID_NEW, ID_REPLY, ID_REPLYALL, ID_FORWARD, ID_ARCHIVE };
+	static const int go[] = { ID_INBOX, ID_SENT, ID_ALLMAIL };
+	int i;
+
+	/* Delete, archive, compose, reply and forward are step 11c2's. */
+	for (i = 0; i < 3; i++) {
+		EnableMenuItem(m, go[i], MF_BYCOMMAND | (ready ? MF_ENABLED : MF_GRAYED));
+	}
+	for (i = 0; i < (int)(sizeof later / sizeof later[0]); i++) {
+		EnableMenuItem(m, later[i], MF_BYCOMMAND | MF_GRAYED);
+	}
+	EnableMenuItem(m, ID_OPEN, MF_BYCOMMAND | (ready && nhdr > 0 ? MF_ENABLED : MF_GRAYED));
+	EnableMenuItem(m, ID_LABELS, MF_BYCOMMAND | (ready ? MF_ENABLED : MF_GRAYED));
+	EnableMenuItem(m, ID_GET, MF_BYCOMMAND | (ready ? MF_ENABLED : MF_GRAYED));
+	EnableMenuItem(m, ID_REFRESH, MF_BYCOMMAND | (ready ? MF_ENABLED : MF_GRAYED));
+	EnableMenuItem(m, ID_REST, MF_BYCOMMAND | (can_rest() ? MF_ENABLED : MF_GRAYED));
+	EnableMenuItem(m, ID_PREV, MF_BYCOMMAND | (cur > 0 ? MF_ENABLED : MF_GRAYED));
+	EnableMenuItem(m, ID_NEXT, MF_BYCOMMAND | (cur + 1 < nhdr ? MF_ENABLED : MF_GRAYED));
 }
 
 /* ---- the engine's hooks ---- */
@@ -760,7 +348,7 @@ busy(const char *title)
 	prog_begin(title);
 }
 
-/* Shows what failed in the progress dialog (still up) and on the title row. */
+/* Shows what failed in a message box (the progress dialog is still counted as up) and the status bar. */
 static int
 shown(int err)
 {
@@ -792,26 +380,88 @@ shown(int err)
 	return err;
 }
 
-static void
-list_fix(void)
+/* ---- the list ---- */
+
+static const pm_imap_hdr *
+hdr(int i)
 {
-	nhdr = V.nhdr;
+	if (i != hdr_at) {
+		hdr_at = -1;
+		if (pm_eng_hdr(i, &hdr_c) != PM_OK) {
+			return NULL;
+		}
+		hdr_at = i;
+	}
+	return &hdr_c;
+}
+
+static int
+page(void)
+{
+	int n = (int)SendMessageW(lv, LVM_GETCOUNTPERPAGE, 0, 0);
+
+	return n < 2 ? 2 : n;
+}
+
+/* The list's rows again, from the engine's headers. */
+static void
+list_fill(void)
+{
+	LVITEMW it;
+	int i;
+
+	hdr_at = -1;
+	nhdr = ready ? V.nhdr : 0;
+	unread = 0;
+	SendMessageW(lv, WM_SETREDRAW, FALSE, 0);
+	SendMessageW(lv, LVM_DELETEALLITEMS, 0, 0);
+	SendMessageW(lv, LVM_SETITEMCOUNT, (WPARAM)nhdr, 0);
+	memset(&it, 0, sizeof it);
+	it.mask = LVIF_TEXT | LVIF_IMAGE;
+	it.pszText = LPSTR_TEXTCALLBACKW;
+	it.iImage = I_IMAGECALLBACK;
+	for (i = 0; i < nhdr; i++) {
+		const pm_imap_hdr *h = hdr(i);
+
+		if (h != NULL && !(h->flags & PM_IMAP_SEEN)) {
+			unread++;
+		}
+		it.iItem = i;
+		SendMessageW(lv, LVM_INSERTITEMW, 0, (LPARAM)&it);
+	}
+	SendMessageW(lv, WM_SETREDRAW, TRUE, 0);
+	InvalidateRect(lv, NULL, TRUE);
 	if (sel >= nhdr) {
 		sel = nhdr > 0 ? nhdr - 1 : 0;
 	}
 	if (cur >= nhdr) {
 		cur = nhdr > 0 ? nhdr - 1 : 0;
 	}
-	if (ltop > sel) {
-		ltop = sel;
+	if (nhdr > 0) {
+		/* The new rows keep the selection, whatever comes next. */
+		memset(&it, 0, sizeof it);
+		it.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+		it.state = LVIS_SELECTED | LVIS_FOCUSED;
+		SendMessageW(lv, LVM_SETITEMSTATE, (WPARAM)sel, (LPARAM)&it);
+		SendMessageW(lv, LVM_ENSUREVISIBLE, (WPARAM)sel, FALSE);
+	}
+}
+
+/* After the engine changed the list: the rows again if their number did, else a redraw. */
+static void
+list_fix(void)
+{
+	if (ready && V.nhdr != nhdr) {
+		list_fill();
+	} else {
+		hdr_at = -1;
+		InvalidateRect(lv, NULL, FALSE);
 	}
 }
 
 static void
 list_select(int to)
 {
-	int n = rows();
-
 	if (to >= nhdr) {
 		to = nhdr - 1;
 	}
@@ -819,20 +469,236 @@ list_select(int to)
 		to = 0;
 	}
 	sel = to;
-	if (sel < ltop) {
-		ltop = sel;
-	} else if (sel >= ltop + n) {
-		ltop = sel - n + 1;
+	if (nhdr > 0) {
+		LVITEMW it;
+
+		memset(&it, 0, sizeof it);
+		it.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+		it.state = LVIS_SELECTED | LVIS_FOCUSED;
+		SendMessageW(lv, LVM_SETITEMSTATE, (WPARAM)sel, (LPARAM)&it);
+		SendMessageW(lv, LVM_ENSUREVISIBLE, (WPARAM)sel, FALSE);
 	}
+}
+
+static void
+list_move(int to)
+{
+	if (nhdr == 0) {
+		return;
+	}
+	list_select(to);
+	show_status();
+}
+
+/* The text for one cell. */
+static void
+cell(int i, int col, WCHAR *out, int max)
+{
+	const pm_imap_hdr *h = hdr(i);
+	char s[PM_IMAP_SUBJ + 4], d[PM_IMAP_DATE];
+
+	out[0] = 0;
+	if (h == NULL || max < 2) {
+		return;
+	}
+	switch (col) {
+	case COL_FROM:
+		app_wide(out, max, h->from, -1);
+		break;
+	case COL_SUBJ:
+		app_wide(out, max, h->subject[0] != 0 ? h->subject : "(no subject)", -1);
+		break;
+	case COL_DATE:
+		app_wide(out, max, date_fit(h->date, d), -1);
+		break;
+	case COL_SIZE:
+		/* Whole KB rounded up, as Inbox shows them. */
+		sprintf(s, "%lu KB", (h->size + 1023) / 1024);
+		app_wide(out, max, s, -1);
+		break;
+	default:
+		break;
+	}
+}
+
+static LRESULT
+list_notify(NMHDR *nm)
+{
+	switch (nm->code) {
+	case LVN_GETDISPINFOW: {
+		NMLVDISPINFOW *d = (NMLVDISPINFOW *)nm;
+		const pm_imap_hdr *h = hdr(d->item.iItem);
+
+		if (d->item.mask & LVIF_IMAGE) {
+			d->item.iImage = h != NULL && (h->flags & PM_IMAP_SEEN) ? 1 : 0;
+		}
+		if (d->item.mask & LVIF_TEXT) {
+			cell(d->item.iItem, d->item.iSubItem, d->item.pszText, d->item.cchTextMax);
+		}
+		return 0;
+	}
+	case NM_CUSTOMDRAW: {
+		NMLVCUSTOMDRAW *c = (NMLVCUSTOMDRAW *)nm;
+		const pm_imap_hdr *h;
+
+		if (c->nmcd.dwDrawStage == CDDS_PREPAINT) {
+			return CDRF_NOTIFYITEMDRAW;
+		}
+		if (c->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
+			h = hdr((int)c->nmcd.dwItemSpec);
+			if (h != NULL && !(h->flags & PM_IMAP_SEEN) && f_bold != NULL) {
+				SelectObject(c->nmcd.hdc, f_bold);
+				return CDRF_NEWFONT;
+			}
+		}
+		return CDRF_DODEFAULT;
+	}
+	case LVN_ITEMCHANGED: {
+		NMLISTVIEW *l = (NMLISTVIEW *)nm;
+
+		if ((l->uChanged & LVIF_STATE) && (l->uNewState & LVIS_SELECTED) && l->iItem != sel) {
+			sel = l->iItem;
+			show_status();
+		}
+		return 0;
+	}
+	case NM_DBLCLK:
+		if (!prog_busy()) {
+			act(-1);
+		}
+		return 0;
+	case NM_SETFOCUS:
+		if (screen == SCR_LABELS) {
+			screen = SCR_LIST;
+			status[0] = 0;
+			show_status();
+		}
+		return 0;
+	}
+	return 0;
+}
+
+/* ---- the window's layout ---- */
+
+/* The message header's height: its rows, the padding and the rule under them. */
+static int
+vhead_h(void)
+{
+	return vh_n * text_h + 2 * HEAD_PAD + 2;
+}
+
+static void
+layout(void)
+{
+	RECT r, s;
+	int top, bottom, w, view = screen == SCR_VIEW;
+
+	GetClientRect(app_main, &r);
+	SendMessageW(sbar, WM_SIZE, 0, 0);
+	GetWindowRect(sbar, &s);
+	top = bar_h;
+	bottom = r.bottom - (s.bottom - s.top);
+	w = r.right;
+	/* The account's name lines up with the list's column headers. */
+	MoveWindow(head, 0, top, PANE_W, head_h + 2, FALSE);
+	MoveWindow(pane, 0, top + head_h + 1, PANE_W, bottom - top - head_h - 1, FALSE);
+	MoveWindow(lv, PANE_W, top, w - PANE_W, bottom - top, FALSE);
+	MoveWindow(vhead, 0, top, w, vhead_h(), FALSE);
+	MoveWindow(body, 0, top + vhead_h(), w, bottom - top - vhead_h(), FALSE);
+	ShowWindow(head, view ? SW_HIDE : SW_SHOW);
+	ShowWindow(pane, view ? SW_HIDE : SW_SHOW);
+	ShowWindow(lv, view ? SW_HIDE : SW_SHOW);
+	ShowWindow(vhead, view ? SW_SHOW : SW_HIDE);
+	ShowWindow(body, view ? SW_SHOW : SW_HIDE);
+	CommandBar_Show(bar_list, !view);
+	CommandBar_Show(bar_view, view);
+	InvalidateRect(app_main, NULL, TRUE);
+}
+
+/* ---- the labels down the left ---- */
+
+static void
+pane_fill(void)
+{
+	char name[PM_IMAP_BOX + 16];
+	WCHAR w[PM_IMAP_BOX + 16];
+	const pm_imap_box *b;
+	int i;
+
+	SendMessageW(pane, WM_SETREDRAW, FALSE, 0);
+	SendMessageW(pane, LB_RESETCONTENT, 0, 0);
+	for (i = 0; ready && i < V.folders.n; i++) {
+		b = &V.folders.b[i];
+		pm_folders_show(b->name, b->flags, V.folders.delim, name, PM_IMAP_BOX);
+		if (V.qwait[i] > 0) {
+			sprintf(name + strlen(name), " (%d)", V.qwait[i]);
+		}
+		app_wide(w, PM_IMAP_BOX + 16, name, -1);
+		SendMessageW(pane, LB_ADDSTRING, 0, (LPARAM)w);
+	}
+	i = ready ? pm_folders_find(&V.folders, V.folder) : -1;
+	SendMessageW(pane, LB_SETCURSEL, (WPARAM)i, 0);
+	SendMessageW(pane, WM_SETREDRAW, TRUE, 0);
+	InvalidateRect(pane, NULL, TRUE);
+}
+
+static void
+labels_select(int to)
+{
+	if (to >= V.folders.n) {
+		to = V.folders.n - 1;
+	}
+	if (to < 0) {
+		to = 0;
+	}
+	lsel = to;
+	SendMessageW(pane, LB_SETCURSEL, (WPARAM)lsel, 0);
+	show_status();
 }
 
 static void
 back_to_list(void)
 {
+	int was = screen;
+
 	screen = SCR_LIST;
+	if (was == SCR_VIEW || was == SCR_NONE) {
+		layout();
+	}
+	pane_fill();
 	list_select(sel);
-	draw_all();
+	SetFocus(lv);
+	show_status();
+	enable_buttons();
 	applog("Showing list");
+}
+
+static void
+labels_show(void)
+{
+	int i = pm_folders_find(&V.folders, V.folder);
+
+	if (screen == SCR_VIEW) {
+		screen = SCR_LIST;
+		layout();
+	}
+	screen = SCR_LABELS;
+	status[0] = 0;
+	pane_fill();
+	SetFocus(pane);
+	labels_select(i >= 0 ? i : 0);
+	enable_buttons();
+	applog("Showing labels");
+}
+
+static void
+labels_refresh(void)
+{
+	busy("Getting the labels");
+	shown(pm_eng_labels());
+	prog_end();
+	pane_fill();
+	labels_select(lsel);
 }
 
 /* Fetches what's new into the cache and shows the list. */
@@ -845,9 +711,10 @@ reload(void)
 	busy("Getting mail");
 	err = shown(pm_eng_sync());
 	prog_end();
-	list_fix();
+	list_fill();
+	pane_fill();
 	if (err != PM_OK) {
-		draw_all();
+		show_status();
 		return;
 	}
 	n = V.newn;
@@ -863,247 +730,19 @@ reload(void)
 	sprintf(s, "Synced: %d new, %d in the list", n, nhdr);
 	applog(s);
 	if (screen == SCR_LIST && sel > 0 && n > 0 && n < PM_ENG_PAGE) {
-		ltop += n;
-		list_select(sel + n);
+		sel += n;
 	} else if (screen != SCR_VIEW) {
 		sel = 0;
-		ltop = 0;
 	}
-	if (screen != SCR_VIEW) {
+	if (screen == SCR_LIST || screen == SCR_NONE) {
 		back_to_list();
 	} else {
-		draw_all();
+		if (screen == SCR_LABELS) {
+			list_select(sel);
+		}
+		show_status();
+		enable_buttons();
 	}
-}
-
-/* The open message is read: in the list now, and on the server now or when next connected. */
-static void
-mark_seen(void)
-{
-	int err;
-
-	if (V.cur.flags & PM_IMAP_SEEN) {
-		return;
-	}
-	err = pm_eng_change(PM_Q_SEEN, V.cur.uid);
-	list_fix();
-	if (err != PM_OK || !V.online) {
-		return;
-	}
-	busy("Sending changes");
-	pm_eng_queue_now(V.cur.uid);
-	prog_end();
-	list_fix();
-}
-
-static void
-say_showing(void)
-{
-	char s[60 + PM_IMAP_SUBJ];
-
-	sprintf(s, "Showing uid %lu, %u rows, %lu bytes%s: %s", V.cur.uid, view_rows(), textlen,
-		V.more ? ", more to load" : "", V.cur.subject);
-	applog(s);
-}
-
-static void
-show_msg(void)
-{
-	textlen = V.textlen;
-	screen = SCR_VIEW;
-	wrap();
-	mark_seen();
-	draw_all();
-	say_showing();
-}
-
-static void
-open_msg(int i)
-{
-	int err;
-
-	if (i < 0 || i >= nhdr) {
-		return;
-	}
-	cur = i;
-	list_select(i);
-	nlines = 0;
-	vtop = 0;
-	status[0] = 0;
-	err = pm_eng_open(i);
-	if (err == PM_OK) {
-		applog("Opened from the cache");
-		show_msg();
-		return;
-	}
-	if (err != PM_ERR_NOENT) {
-		return;
-	}
-	textlen = 0;
-	screen = SCR_VIEW;
-	loading = 1;
-	draw_all();
-	busy("Opening the message");
-	err = shown(pm_eng_fetch());
-	prog_end();
-	loading = 0;
-	list_fix();
-	if (err != PM_OK) {
-		textlen = 0;
-		back_to_list();
-		return;
-	}
-	show_msg();
-}
-
-static void
-load_rest(void)
-{
-	int err;
-
-	if (!V.has_text || !V.more) {
-		return;
-	}
-	if (text_full()) {
-		say_status("No room for more", 0);
-		return;
-	}
-	loading = 1;
-	draw_all();
-	busy("Loading the rest");
-	err = shown(pm_eng_rest());
-	prog_end();
-	loading = 0;
-	list_fix();
-	textlen = V.textlen;
-	if (err == PM_OK) {
-		wrap();
-	}
-	draw_all();
-	if (err == PM_OK) {
-		say_showing();
-	}
-}
-
-static void
-view_scroll(int by)
-{
-	int top, max;
-
-	max = (int)view_rows() - rows();
-	if (max < 0) {
-		max = 0;
-	}
-	top = (int)vtop + by;
-	if (top > max) {
-		top = max;
-	}
-	if (top < 0) {
-		top = 0;
-	}
-	if ((unsigned)top != vtop) {
-		vtop = (unsigned)top;
-		draw_all();
-	}
-}
-
-static void
-view_space(void)
-{
-	if (vtop + rows() >= view_rows() && V.has_text && V.more) {
-		load_rest();
-	} else {
-		view_scroll(rows() - 1);
-	}
-}
-
-static void
-view_step(int by)
-{
-	int to = cur + by;
-
-	if (to < 0 || to >= nhdr) {
-		say_status(by > 0 ? "No older messages" : "No newer messages", 0);
-		return;
-	}
-	open_msg(to);
-}
-
-static void
-list_move(int to)
-{
-	int otop = ltop, osel = sel;
-
-	if (nhdr == 0) {
-		return;
-	}
-	list_select(to);
-	if (ltop != otop) {
-		draw_all();
-	} else if (sel != osel) {
-		draw_row(osel - ltop);
-		draw_row(sel - ltop);
-		draw_head_only();
-	}
-}
-
-/* ---- labels ---- */
-
-static void
-labels_select(int to)
-{
-	int n = rows();
-
-	if (to >= V.folders.n) {
-		to = V.folders.n - 1;
-	}
-	if (to < 0) {
-		to = 0;
-	}
-	lsel = to;
-	if (lsel < ltop_l) {
-		ltop_l = lsel;
-	} else if (lsel >= ltop_l + n) {
-		ltop_l = lsel - n + 1;
-	}
-}
-
-static void
-labels_show(void)
-{
-	int i = pm_folders_find(&V.folders, V.folder);
-
-	screen = SCR_LABELS;
-	status[0] = 0;
-	ltop_l = 0;
-	labels_select(i >= 0 ? i : 0);
-	draw_all();
-	applog("Showing labels");
-}
-
-static void
-labels_move(int to)
-{
-	int otop = ltop_l, osel = lsel;
-
-	labels_select(to);
-	if (ltop_l != otop) {
-		draw_all();
-	} else if (lsel != osel) {
-		draw_row(osel - ltop_l);
-		draw_row(lsel - ltop_l);
-		draw_head_only();
-	}
-}
-
-static void
-labels_refresh(void)
-{
-	busy("Getting the labels");
-	shown(pm_eng_labels());
-	prog_end();
-	labels_select(lsel);
-	draw_all();
 }
 
 /* The folder's cached list at once, then a sync. */
@@ -1118,7 +757,7 @@ open_folder(const char *name)
 		return;
 	}
 	err = pm_eng_folder(name);
-	list_fix();
+	list_fill();
 	if (err != PM_OK) {
 		say_status("Cache can't be opened", 1);
 		return;
@@ -1126,7 +765,6 @@ open_folder(const char *name)
 	sprintf(s, "Folder %s", name);
 	applog(s);
 	sel = 0;
-	ltop = 0;
 	status[0] = 0;
 	back_to_list();
 	UpdateWindow(app_main);
@@ -1154,7 +792,412 @@ go_folder(int which)
 		: "This server has no All Mail folder", 0);
 }
 
+/* ---- the message ---- */
+
+/* The open message is read: in the list now, and on the server now or when next connected. */
+static void
+mark_seen(void)
+{
+	int err;
+
+	if (V.cur.flags & PM_IMAP_SEEN) {
+		return;
+	}
+	err = pm_eng_change(PM_Q_SEEN, V.cur.uid);
+	if (unread > 0) {
+		unread--;
+	}
+	list_fix();
+	if (err != PM_OK || !V.online) {
+		return;
+	}
+	busy("Sending changes");
+	pm_eng_queue_now(V.cur.uid);
+	prog_end();
+	list_fix();
+}
+
+static int
+lines_shown(void)
+{
+	RECT r;
+
+	GetClientRect(body, &r);
+	return r.bottom / (text_h > 0 ? text_h : 13);
+}
+
+static int
+first_line(void)
+{
+	return (int)SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0);
+}
+
+/* The end of the text (and the footer) is on screen. */
+static int
+at_end(void)
+{
+	return first_line() + lines_shown() >= (int)SendMessageW(body, EM_GETLINECOUNT, 0, 0);
+}
+
+static void
+view_scroll(int by)
+{
+	SendMessageW(body, EM_LINESCROLL, 0, by);
+}
+
+/* The header's rows for the open message: From, To and Cc when known, the
+   subject and the attachments. */
+static void
+vhead_fill(void)
+{
+	vh_n = 0;
+	vh_rows[vh_n++] = VH_FROM;
+	if (V.env_have && (V.to[0] != 0 || V.cc[0] != 0)) {
+		vh_rows[vh_n++] = VH_TOCC;
+	}
+	vh_rows[vh_n++] = VH_SUBJ;
+	if (V.att[0] != 0) {
+		vh_rows[vh_n++] = VH_ATT;
+	}
+}
+
+/* s at x, y, cut with "..." to fit w pixels. */
+static void
+draw_fit(HDC dc, const char *s, int x, int y, int w)
+{
+	static WCHAR t[PM_ENV_LIST + PM_IMAP_SUBJ + 20];
+	SIZE sz;
+	int n, fit;
+
+	if (w <= 0) {
+		return;
+	}
+	n = app_wide(t, (int)(sizeof t / sizeof t[0]) - 3, s, -1);
+	fit = n;
+	if (GetTextExtentExPointW(dc, t, n, w, &fit, NULL, &sz) && fit < n) {
+		GetTextExtentExPointW(dc, L"...", 3, 0, NULL, NULL, &sz);
+		fit = 0;
+		GetTextExtentExPointW(dc, t, n, w > sz.cx ? w - sz.cx : 0, &fit, NULL, &sz);
+		t[fit] = L'.';
+		t[fit + 1] = L'.';
+		t[fit + 2] = L'.';
+		n = fit + 3;
+	}
+	ExtTextOutW(dc, x, y, 0, NULL, t, n, NULL);
+}
+
+/* "To: ..." or "Cc: ..." cut to w. */
+static void
+draw_field(HDC dc, const char *name, const char *v, int x, int y, int w)
+{
+	static char s[PM_ENV_LIST + 8];
+
+	sprintf(s, "%s: %.*s", name, PM_ENV_LIST - 1, v);
+	draw_fit(dc, s, x, y, w);
+}
+
+static void
+vhead_paint(HWND w, HDC dc)
+{
+	static char s[PM_IMAP_SUBJ + 80];
+	char d[PM_IMAP_DATE];
+	WCHAR wd[PM_IMAP_DATE];
+	RECT r;
+	SIZE sz;
+	int i, n, x = 4, y = HEAD_PAD, tw, dw;
+
+	GetClientRect(w, &r);
+	tw = r.right - 2 * x;
+	SetBkMode(dc, TRANSPARENT);
+	SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
+	for (i = 0; i < vh_n; i++, y += text_h) {
+		SelectObject(dc, app_ui);
+		switch (vh_rows[i]) {
+		case VH_FROM:
+			n = app_wide(wd, PM_IMAP_DATE, date_fit(V.cur.date, d), -1);
+			GetTextExtentExPointW(dc, wd, n, 0, NULL, NULL, &sz);
+			dw = sz.cx;
+			ExtTextOutW(dc, r.right - x - dw, y, 0, NULL, wd, n, NULL);
+			SelectObject(dc, f_bold);
+			sprintf(s, "From: %.*s", PM_IMAP_SUBJ, V.cur.from);
+			draw_fit(dc, s, x, y, tw - dw - 12);
+			break;
+		case VH_TOCC:
+			if (V.to[0] != 0 && V.cc[0] != 0) {
+				draw_field(dc, "To", V.to, x, y, tw / 2 - 8);
+				draw_field(dc, "Cc", V.cc, x + tw / 2, y, tw / 2);
+			} else {
+				draw_field(dc, V.to[0] != 0 ? "To" : "Cc", V.to[0] != 0 ? V.to : V.cc, x, y, tw);
+			}
+			break;
+		case VH_SUBJ:
+			SelectObject(dc, f_bold);
+			draw_fit(dc, V.cur.subject[0] != 0 ? V.cur.subject : "(no subject)", x, y, tw);
+			break;
+		default:
+			draw_fit(dc, V.att, x, y, tw);
+			break;
+		}
+	}
+	r.left = x;
+	r.right -= x;
+	r.top = y + HEAD_PAD;
+	r.bottom = r.top + 1;
+	FillRect(dc, &r, GetSysColorBrush(COLOR_BTNSHADOW));
+	SelectObject(dc, app_ui);
+}
+
+/* A tap on To and Cc or the attachments shows them in full. */
+static void
+vhead_tap(int y)
+{
+	static char s[2 * PM_ENV_LIST + PM_ENG_ATT + 20];
+	static WCHAR w[2 * PM_ENV_LIST + PM_ENG_ATT + 20];
+	int i = (y - HEAD_PAD) / (text_h > 0 ? text_h : 13);
+
+	if (y < HEAD_PAD || i >= vh_n) {
+		return;
+	}
+	s[0] = 0;
+	if (vh_rows[i] == VH_TOCC) {
+		if (V.to[0] != 0) {
+			sprintf(s, "To: %s", V.to);
+		}
+		if (V.cc[0] != 0) {
+			sprintf(s + strlen(s), "%sCc: %s", s[0] != 0 ? "\n\n" : "", V.cc);
+		}
+	} else if (vh_rows[i] == VH_ATT) {
+		strcpy(s, V.att);
+	}
+	if (s[0] != 0) {
+		app_wide(w, (int)(sizeof w / sizeof w[0]), s, -1);
+		MessageBoxW(app_main, w, vh_rows[i] == VH_TOCC ? L"To and Cc" : L"Attached", MB_OK);
+	}
+}
+
+static LRESULT CALLBACK
+vhead_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
+{
+	PAINTSTRUCT ps;
+
+	switch (msg) {
+	case WM_PAINT:
+		vhead_paint(w, BeginPaint(w, &ps));
+		EndPaint(w, &ps);
+		return 0;
+	case WM_LBUTTONUP:
+		if (!prog_busy()) {
+			vhead_tap((short)HIWORD(lp));
+		}
+		return 0;
+	default:
+		return DefWindowProcW(w, msg, wp, lp);
+	}
+}
+
+/* The text into the edit, with a line at the end for what's left out. */
+static void
+body_fill(int keep)
+{
+	char a[16], s[80];
+	unsigned long i;
+	int n = 0, top = keep ? first_line() : 0;
+
+	for (i = 0; i < textlen && n < WIDE_MAX - 100; i++) {
+		char c = text[i];
+
+		if (c == '\r') {
+			continue;
+		}
+		if (c == '\n') {
+			wide[n++] = L'\r';
+		}
+		wide[n++] = c == '\t' ? L' ' : (WCHAR)(unsigned char)c;
+	}
+	s[0] = 0;
+	if (loading) {
+		strcpy(s, "Loading...");
+	} else if (!V.has_text) {
+		strcpy(s, "No text in this message");
+	} else if (has_footer() && text_full()) {
+		fmt_size(a, shown_bytes());
+		sprintf(s, "Cut off at %s, the limit for one message", a);
+	} else if (has_footer()) {
+		if (V.restart || V.body_size <= shown_bytes()) {
+			strcpy(s, "Load the rest");
+		} else {
+			fmt_size(a, V.body_size - shown_bytes());
+			sprintf(s, "Load the rest (%s more)", a);
+		}
+	}
+	if (s[0] != 0) {
+		if (n > 0) {
+			wide[n++] = L'\r';
+			wide[n++] = L'\n';
+			wide[n++] = L'\r';
+			wide[n++] = L'\n';
+		}
+		n += app_wide(wide + n, WIDE_MAX - n, s, -1);
+	}
+	wide[n] = 0;
+	SetWindowTextW(body, wide);
+	if (top > 0) {
+		view_scroll(top);
+	}
+}
+
+static void
+say_showing(void)
+{
+	char s[60 + PM_IMAP_SUBJ];
+
+	sprintf(s, "Showing uid %lu, %lu bytes%s: %s", V.cur.uid, textlen, V.more ? ", more to load" : "",
+		V.cur.subject);
+	applog(s);
+}
+
+static void
+view_show(void)
+{
+	screen = SCR_VIEW;
+	vhead_fill();
+	layout();
+	body_fill(0);
+	SetFocus(app_main);
+	show_status();
+	enable_buttons();
+}
+
+static void
+show_msg(void)
+{
+	textlen = V.textlen;
+	mark_seen();
+	view_show();
+	say_showing();
+}
+
+static void
+open_msg(int i)
+{
+	int err;
+
+	if (i < 0 || i >= nhdr) {
+		return;
+	}
+	cur = i;
+	list_select(i);
+	status[0] = 0;
+	err = pm_eng_open(i);
+	if (err == PM_OK) {
+		applog("Opened from the cache");
+		show_msg();
+		return;
+	}
+	if (err != PM_ERR_NOENT) {
+		return;
+	}
+	textlen = 0;
+	loading = 1;
+	view_show();
+	UpdateWindow(app_main);
+	busy("Opening the message");
+	err = shown(pm_eng_fetch());
+	prog_end();
+	loading = 0;
+	list_fix();
+	if (err != PM_OK) {
+		textlen = 0;
+		back_to_list();
+		return;
+	}
+	show_msg();
+}
+
+static void
+load_rest(void)
+{
+	int err;
+
+	if (!V.has_text || !V.more) {
+		return;
+	}
+	if (text_full()) {
+		say_status("No room for more", 0);
+		return;
+	}
+	loading = 1;
+	enable_buttons();
+	busy("Loading the rest");
+	err = shown(pm_eng_rest());
+	prog_end();
+	loading = 0;
+	list_fix();
+	textlen = V.textlen;
+	body_fill(1);
+	show_status();
+	enable_buttons();
+	if (err == PM_OK) {
+		say_showing();
+	}
+}
+
+static void
+view_space(void)
+{
+	if (at_end() && V.has_text && V.more) {
+		load_rest();
+	} else {
+		view_scroll(lines_shown() - 1);
+	}
+}
+
+static void
+view_step(int by)
+{
+	int to = cur + by;
+
+	if (to < 0 || to >= nhdr) {
+		say_status(by > 0 ? "No older messages" : "No newer messages", 0);
+		return;
+	}
+	open_msg(to);
+}
+
 /* ---- the account and starting ---- */
+
+static void
+head_text(const WCHAR *w)
+{
+	HDITEMW it;
+
+	memset(&it, 0, sizeof it);
+	it.mask = HDI_TEXT;
+	it.pszText = (WCHAR *)w;
+	SendMessageW(head, HDM_SETITEMW, 0, (LPARAM)&it);
+}
+
+/* The account's name over the labels: Gmail, or the address's domain. */
+static void
+head_set(void)
+{
+	const char *at = strchr(acct.address, '@');
+	char h[PM_TLS_HOST_MAX];
+	WCHAR w[PM_TLS_HOST_MAX];
+	int i;
+
+	for (i = 0; acct.imap_host[i] != 0 && i < PM_TLS_HOST_MAX - 1; i++) {
+		h[i] = (char)(acct.imap_host[i] >= 'A' && acct.imap_host[i] <= 'Z' ? acct.imap_host[i] + 32
+			: acct.imap_host[i]);
+	}
+	h[i] = 0;
+	if (strstr(h, "gmail.com") != NULL || strstr(h, "googlemail.com") != NULL) {
+		app_wide(w, PM_TLS_HOST_MAX, "Gmail", -1);
+	} else {
+		app_wide(w, PM_TLS_HOST_MAX, at != NULL && at[1] != 0 ? at + 1 : acct.imap_host, -1);
+	}
+	head_text(w);
+}
 
 static int
 open_account(int idx)
@@ -1169,6 +1212,7 @@ open_account(int idx)
 	}
 	acct_eng(&acct, &eacct);
 	net_dial = acct.dial;
+	head_set();
 	sprintf(s, "Account %d: %.60s at %.40s:%u %s%.40s, dial %s", idx + 1, acct.address,
 		acct.imap_host, acct.imap_port, acct.via == PM_VIA_DIRECT ? "TLS on the device"
 		: "through ", acct.via == PM_VIA_DIRECT ? "" : eacct.helper_host,
@@ -1183,15 +1227,15 @@ open_account(int idx)
 	}
 	cache_ok = 1;
 	ready = 1;
-	nhdr = V.nhdr;
 	sel = 0;
-	ltop = 0;
+	list_fill();
 	return 1;
 }
 
 static void
 mail_close(void)
 {
+	head_text(L"");
 	if (V.online) {
 		busy("Logging out");
 		pm_eng_close(1, EXIT_MS);
@@ -1205,6 +1249,8 @@ mail_close(void)
 	memset(&eacct, 0, sizeof eacct);
 	pm_eng_secrets(NULL);
 	ready = 0;
+	list_fill();
+	pane_fill();
 }
 
 static void
@@ -1214,12 +1260,11 @@ mail_start(void)
 
 	if (!open_account(0)) {
 		screen = SCR_NONE;
-		draw_all();
+		layout();
 		return;
 	}
 	sprintf(s, "Cached: %d in %s", nhdr, V.folder);
 	applog(s);
-	screen = SCR_LIST;
 	back_to_list();
 	UpdateWindow(app_main);
 	reload();
@@ -1229,17 +1274,18 @@ mail_start(void)
 static void
 accounts(void)
 {
-	int r;
-
 	if (prog_busy()) {
 		return;
 	}
 	mail_close();
+	if (screen == SCR_VIEW) {
+		screen = SCR_NONE;
+		layout();
+	}
 	screen = SCR_NONE;
-	draw_all();
-	r = setup_run(app_main, 0, 0);
+	show_status();
+	setup_run(app_main, 0, 0);
 	SetFocus(app_main);
-	(void)r;
 	mail_start();
 }
 
@@ -1286,8 +1332,8 @@ start(void)
 	sprintf(s, "pMail for Windows CE, built %lu", (unsigned long)PM_BUILD_TIME);
 	applog(s);
 	text = (char *)LocalAlloc(LMEM_FIXED, TEXT_MAX);
-	lines = (unsigned short *)LocalAlloc(LMEM_FIXED, LINES_MAX * sizeof *lines);
-	if (text == NULL || lines == NULL || pm_eng_start(text, 0) != PM_OK) {
+	wide = (WCHAR *)LocalAlloc(LMEM_FIXED, WIDE_MAX * sizeof *wide);
+	if (text == NULL || wide == NULL || pm_eng_start(text, 0) != PM_OK) {
 		say_status("Not enough memory to start", 1);
 		return;
 	}
@@ -1316,7 +1362,7 @@ g_done(void)
 		KillTimer(app_main, TIMER_G);
 		if (strcmp(status, "G") == 0) {
 			status[0] = 0;
-			draw_head_only();
+			show_status();
 		}
 	}
 }
@@ -1347,14 +1393,21 @@ g_key(WCHAR c)
 }
 
 enum { K_NONE, K_UP, K_DOWN, K_PGUP, K_PGDN, K_TOP, K_END, K_OPEN, K_BACK, K_SPACE,
-	K_OLDER, K_NEWER, K_SYNC, K_GO };
+	K_OLDER, K_NEWER, K_SYNC, K_GO, K_TAB };
 
+/* k: a K_*, or -1 for a double tap on the list (open what's selected). */
 static void
 act(int k)
 {
+	if (k == -1) {
+		if (ready && screen == SCR_LIST) {
+			open_msg(sel);
+		}
+		return;
+	}
 	if (k != K_NONE && status[0] != 0 && !status_err) {
 		status[0] = 0;
-		draw_head_only();
+		show_status();
 	}
 	if (!ready) {
 		return;
@@ -1375,9 +1428,9 @@ act(int k)
 		} else if (k == K_DOWN || k == K_OLDER) {
 			list_move(sel + 1);
 		} else if (k == K_PGUP) {
-			list_move(sel - (rows() - 1));
+			list_move(sel - (page() - 1));
 		} else if (k == K_PGDN || k == K_SPACE) {
-			list_move(sel + (rows() - 1));
+			list_move(sel + (page() - 1));
 		} else if (k == K_TOP) {
 			list_move(0);
 		} else if (k == K_END) {
@@ -1386,6 +1439,8 @@ act(int k)
 			open_msg(sel);
 		} else if (k == K_SYNC) {
 			reload();
+		} else if (k == K_TAB) {
+			labels_show();
 		}
 		break;
 	case SCR_VIEW:
@@ -1394,17 +1449,17 @@ act(int k)
 		} else if (k == K_DOWN) {
 			view_scroll(1);
 		} else if (k == K_PGUP) {
-			view_scroll(-(rows() - 1));
+			view_scroll(-(lines_shown() - 1));
 		} else if (k == K_PGDN) {
-			view_scroll(rows() - 1);
+			view_scroll(lines_shown() - 1);
 		} else if (k == K_TOP) {
-			view_scroll(-(int)view_rows());
+			view_scroll(-30000);
 		} else if (k == K_END) {
-			view_scroll((int)view_rows());
+			view_scroll(30000);
 		} else if (k == K_SPACE) {
 			view_space();
 		} else if (k == K_OPEN) {
-			if (rest_row() >= 0) {
+			if (at_end() && can_rest()) {
 				load_rest();
 			}
 		} else if (k == K_OLDER) {
@@ -1419,13 +1474,17 @@ act(int k)
 		break;
 	case SCR_LABELS:
 		if (k == K_UP || k == K_NEWER) {
-			labels_move(lsel - 1);
+			labels_select(lsel - 1);
 		} else if (k == K_DOWN || k == K_OLDER) {
-			labels_move(lsel + 1);
+			labels_select(lsel + 1);
 		} else if (k == K_PGUP) {
-			labels_move(lsel - (rows() - 1));
+			labels_select(lsel - 8);
 		} else if (k == K_PGDN || k == K_SPACE) {
-			labels_move(lsel + (rows() - 1));
+			labels_select(lsel + 8);
+		} else if (k == K_TOP) {
+			labels_select(0);
+		} else if (k == K_END) {
+			labels_select(V.folders.n - 1);
 		} else if (k == K_OPEN) {
 			if (lsel < V.folders.n) {
 				char name[PM_IMAP_BOX];
@@ -1435,7 +1494,7 @@ act(int k)
 			}
 		} else if (k == K_SYNC) {
 			labels_refresh();
-		} else if (k == K_BACK) {
+		} else if (k == K_BACK || k == K_TAB) {
 			back_to_list();
 		}
 		break;
@@ -1481,6 +1540,8 @@ vkey(WPARAM vk)
 	case VK_ESCAPE:
 	case VK_BACK:
 		return K_BACK;
+	case VK_TAB:
+		return K_TAB;
 	default:
 		return K_NONE;
 	}
@@ -1518,144 +1579,116 @@ ckey(WCHAR c)
 	}
 }
 
-/* ---- the pen ---- */
+static void command(int id);
 
-static void
-tap(int x, int y)
+static int
+is_edit(HWND w)
 {
-	int r;
+	return w == body;
+}
 
-	(void)x;
-	if (!ready || y < row_top()) {
+/* A key for the main window or one of its controls: 1 when pMail took it. */
+static int
+on_key(HWND from, UINT msg, WPARAM wp)
+{
+	int k;
+
+	pm_ce_stir((unsigned long)wp);
+	if (prog_busy()) {
+		return 1;
+	}
+	if (msg == WM_KEYDOWN && is_edit(from) && (wp == VK_DELETE || wp == VK_INSERT)) {
+		return 1;   /* the edits only show text */
+	}
+	if (msg == WM_KEYDOWN) {
+		if (ctrl_down() && wp >= 'A' && wp <= 'Z') {
+			if (wp == 'T') {
+				command(ID_OPTIONS);
+				return 1;
+			}
+			if (wp == 'A' && screen == SCR_VIEW) {
+				command(ID_SELALL);
+				return 1;
+			}
+			return 0;   /* Ctrl+C in the text goes to the edit */
+		}
+		k = vkey(wp);
+		if (g_on && k != K_NONE) {
+			g_done();
+			if (wp == VK_ESCAPE) {
+				return 1;
+			}
+		}
+		if (k == K_NONE) {
+			return 0;
+		}
+		act(k);
+		return 1;
+	}
+	/* WM_CHAR: in the text only Ctrl+C (3) gets to the edit. */
+	if (wp < ' ') {
+		return !is_edit(from) || wp != 3;
+	}
+	if (g_on) {
+		g_key((WCHAR)wp);
+		return 1;
+	}
+	act(ckey((WCHAR)wp));
+	return 1;
+}
+
+/* A tap on the text's last line, "Load the rest", loads it (once the tap is done). */
+static void
+body_tap(int y)
+{
+	DWORD a = 0, b = 0;
+	LRESULT pos;
+	int last;
+
+	if (prog_busy() || !can_rest()) {
 		return;
 	}
-	r = (y - row_top()) / line_h;
-	if (r >= rows()) {
+	SendMessageW(body, EM_GETSEL, (WPARAM)&a, (LPARAM)&b);
+	if (a != b) {
 		return;
 	}
-	if (screen == SCR_LIST && ltop + r < nhdr) {
-		list_move(ltop + r);
-		UpdateWindow(app_main);
-		open_msg(ltop + r);
-	} else if (screen == SCR_VIEW && r == rest_row()) {
-		load_rest();
-	} else if (screen == SCR_LABELS && ltop_l + r < V.folders.n) {
-		labels_move(ltop_l + r);
-		UpdateWindow(app_main);
-		act(K_OPEN);
+	last = (int)SendMessageW(body, EM_GETLINECOUNT, 0, 0) - 1;
+	pos = SendMessageW(body, EM_POSFROMCHAR, (WPARAM)SendMessageW(body, EM_LINEINDEX, (WPARAM)last, 0), 0);
+	if (pos != -1 && y >= (short)HIWORD(pos) && y < (short)HIWORD(pos) + text_h) {
+		PostMessageW(app_main, WM_COMMAND, ID_REST, 0);
 	}
 }
 
-static void
-vscroll(int code, int pos)
+/* The controls' keys go through on_key first. */
+static LRESULT CALLBACK
+sub_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
-	int n = rows(), top, total;
+	WNDPROC old = w == lv ? old_lv : w == pane ? old_pane : old_body;
+	LRESULT r;
 
-	if (screen == SCR_LIST) {
-		top = ltop;
-		total = nhdr;
-	} else if (screen == SCR_VIEW) {
-		top = (int)vtop;
-		total = (int)view_rows();
-	} else if (screen == SCR_LABELS) {
-		top = ltop_l;
-		total = V.folders.n;
-	} else {
-		return;
+	if ((msg == WM_KEYDOWN || msg == WM_CHAR) && on_key(w, msg, wp)) {
+		return 0;
 	}
-	switch (code) {
-	case SB_LINEUP: top--; break;
-	case SB_LINEDOWN: top++; break;
-	case SB_PAGEUP: top -= n - 1; break;
-	case SB_PAGEDOWN: top += n - 1; break;
-	case SB_THUMBTRACK:
-	case SB_THUMBPOSITION: top = pos; break;
-	default: return;
+	if (msg == WM_PASTE || msg == WM_CUT || msg == WM_CLEAR || msg == WM_UNDO) {
+		return 0;
 	}
-	if (top > total - n) {
-		top = total - n;
+	if (msg == WM_LBUTTONDOWN) {
+		pm_ce_stir((unsigned long)lp);
 	}
-	if (top < 0) {
-		top = 0;
+	r = CallWindowProcW(old, w, msg, wp, lp);
+	if (msg == WM_LBUTTONUP && w == body) {
+		body_tap((short)HIWORD(lp));
 	}
-	if (screen == SCR_LIST) {
-		ltop = top;
-		if (sel < ltop) {
-			sel = ltop;
-		} else if (sel >= ltop + n) {
-			sel = ltop + n - 1;
-		}
-	} else if (screen == SCR_VIEW) {
-		vtop = (unsigned)top;
-	} else {
-		ltop_l = top;
-		if (lsel < ltop_l) {
-			lsel = ltop_l;
-		} else if (lsel >= ltop_l + n) {
-			lsel = ltop_l + n - 1;
-		}
-	}
-	draw_all();
+	return r;
+}
+
+static WNDPROC
+subclass(HWND w)
+{
+	return (WNDPROC)SetWindowLongW(w, GWL_WNDPROC, (LONG)sub_proc);
 }
 
 /* ---- the window ---- */
-
-static void
-make_bar(HWND w)
-{
-	HMENU menu = CreateMenu();
-	HMENU msg = CreatePopupMenu();
-	HMENU mail = CreatePopupMenu();
-	HMENU opt = CreatePopupMenu();
-
-	AppendMenuW(msg, MF_STRING, ID_REST, L"Load the rest");
-	AppendMenuW(mail, MF_STRING, ID_GET, L"Get mail\tShift+N");
-	AppendMenuW(mail, MF_STRING, ID_LABELS, L"Labels\tG L");
-	AppendMenuW(opt, MF_STRING, ID_ACCOUNTS, L"Accounts");
-	AppendMenuW(menu, MF_POPUP | MF_STRING, (UINT)msg, L"Message");
-	AppendMenuW(menu, MF_POPUP | MF_STRING, (UINT)mail, L"Mail");
-	AppendMenuW(menu, MF_POPUP | MF_STRING, (UINT)opt, L"Options");
-	bar = CommandBar_Create(app_inst, w, 1);
-	/* With no instance the menu argument is the menu's handle. */
-	CommandBar_InsertMenubarEx(bar, NULL, (LPTSTR)menu, 0);
-	CommandBar_AddAdornments(bar, 0, 0);
-	bar_h = CommandBar_Height(bar);
-}
-
-static HFONT
-font(int h, int weight, int underline)
-{
-	LOGFONTW lf;
-
-	memset(&lf, 0, sizeof lf);
-	lf.lfHeight = -h;
-	lf.lfWeight = weight;
-	lf.lfUnderline = (BYTE)underline;
-	lf.lfCharSet = ANSI_CHARSET;
-	lf.lfQuality = DEFAULT_QUALITY;
-	wcscpy(lf.lfFaceName, L"Tahoma");
-	return CreateFontIndirectW(&lf);
-}
-
-static void
-make_fonts(void)
-{
-	TEXTMETRICW tm;
-	HDC dc;
-
-	app_font = font(11, FW_NORMAL, 0);
-	app_bold = font(11, FW_BOLD, 0);
-	f_link = font(11, FW_BOLD, 1);
-	app_ui = (HFONT)GetStockObject(SYSTEM_FONT);
-	dc = GetDC(NULL);
-	SelectObject(dc, app_font);
-	GetTextMetricsW(dc, &tm);
-	ReleaseDC(NULL, dc);
-	line_h = tm.tmHeight + tm.tmExternalLeading + 1;
-	if (line_h < 10) {
-		line_h = 13;
-	}
-}
 
 static void
 quit(void)
@@ -1673,58 +1706,318 @@ quit(void)
 	DestroyWindow(app_main);
 }
 
+static void
+help(void)
+{
+	MessageBoxW(app_main,
+		L"j or n, k or p: older, newer\n"
+		L"Enter or o: open, or load the rest at the end of a message\n"
+		L"Space: a page down, then load the rest\n"
+		L"Escape, Backspace or u: back to the list\n"
+		L"Tab: the labels and the list\n"
+		L"Shift+N: get mail\n"
+		L"G then I, L, T or A: Inbox, labels, Sent, All Mail\n"
+		L"Ctrl+T: the account",
+		L"pMail keys", MB_OK);
+}
+
+static void
+command(int id)
+{
+	if (prog_busy()) {
+		return;
+	}
+	g_done();
+	switch (id) {
+	case ID_OPEN:
+		act(K_OPEN);
+		break;
+	case ID_LABELS:
+		if (ready) {
+			labels_show();
+		}
+		break;
+	case ID_EXIT:
+		quit();
+		break;
+	case ID_CLOSE:
+		if (screen == SCR_VIEW) {
+			back_to_list();
+		}
+		break;
+	case ID_REST:
+		if (can_rest()) {
+			load_rest();
+		}
+		break;
+	case ID_PREV:
+		if (screen == SCR_VIEW) {
+			view_step(-1);
+		}
+		break;
+	case ID_NEXT:
+		if (screen == SCR_VIEW) {
+			view_step(1);
+		}
+		break;
+	case ID_COPY:
+		SendMessageW(body, WM_COPY, 0, 0);
+		break;
+	case ID_SELALL:
+		SetFocus(body);
+		SendMessageW(body, EM_SETSEL, 0, -1);
+		break;
+	case ID_OPTIONS:
+		accounts();
+		break;
+	case ID_GET:
+		if (ready) {
+			reload();
+		}
+		break;
+	case ID_REFRESH:
+		if (ready) {
+			labels_refresh();
+		}
+		break;
+	case ID_INBOX:
+	case ID_SENT:
+	case ID_ALLMAIL:
+		if (ready) {
+			go_folder(id == ID_INBOX ? 0 : id == ID_SENT ? PM_BOX_SENT : PM_BOX_ALL);
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+static HMENU
+popup(const WCHAR *const *items)
+{
+	HMENU m = CreatePopupMenu();
+
+	for (; *items != NULL; items += 2) {
+		if (items[0][0] == 0) {
+			AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+		} else {
+			AppendMenuW(m, MF_STRING, (UINT)items[1], items[0]);
+		}
+	}
+	return m;
+}
+
+#define MI(text, id) text, (const WCHAR *)(id)
+#define SEP L"", NULL
+
+static void
+add_button(HWND bar, int bmp, int id, int on)
+{
+	TBBUTTON b;
+
+	memset(&b, 0, sizeof b);
+	b.iBitmap = bmp;
+	b.idCommand = id;
+	b.fsState = (BYTE)(on ? TBSTATE_ENABLED : 0);
+	b.fsStyle = (BYTE)(id == 0 ? TBSTYLE_SEP : TBSTYLE_BUTTON);
+	CommandBar_AddButtons(bar, 1, &b);
+}
+
+static HWND
+make_bar(HWND w, int id, int view)
+{
+	static const WCHAR *const list_file[] = {
+		MI(L"&Open\tEnter", ID_OPEN), SEP, MI(L"&Account...\tCtrl+T", ID_OPTIONS), SEP,
+		MI(L"E&xit", ID_EXIT), NULL
+	};
+	static const WCHAR *const view_file[] = {
+		MI(L"&Load the Rest\tEnter", ID_REST), SEP, MI(L"&Previous\tK", ID_PREV),
+		MI(L"&Next\tJ", ID_NEXT), SEP, MI(L"&Close\tEsc", ID_CLOSE), NULL
+	};
+	static const WCHAR *const view_edit[] = {
+		MI(L"&Copy\tCtrl+C", ID_COPY), MI(L"Select &All\tCtrl+A", ID_SELALL), NULL
+	};
+	static const WCHAR *const list_mail[] = {
+		MI(L"&Check for Mail\tShift+N", ID_GET), SEP, MI(L"&New Message", ID_NEW),
+		MI(L"&Reply", ID_REPLY), MI(L"Reply to A&ll", ID_REPLYALL), MI(L"&Forward", ID_FORWARD), SEP,
+		MI(L"Arc&hive", ID_ARCHIVE), MI(L"&Delete", ID_DELETE), NULL
+	};
+	static const WCHAR *const view_mail[] = {
+		MI(L"&New Message", ID_NEW), MI(L"&Reply", ID_REPLY), MI(L"Reply to A&ll", ID_REPLYALL),
+		MI(L"&Forward", ID_FORWARD), SEP, MI(L"Arc&hive", ID_ARCHIVE), MI(L"&Delete", ID_DELETE), NULL
+	};
+	static const WCHAR *const labels[] = {
+		MI(L"&Inbox\tG I", ID_INBOX), MI(L"&Sent\tG T", ID_SENT), MI(L"&All Mail\tG A", ID_ALLMAIL), SEP,
+		MI(L"All &Labels...\tG L", ID_LABELS), MI(L"&Refresh Labels", ID_REFRESH), NULL
+	};
+	HMENU menu = CreateMenu();
+	HWND bar;
+	int tools;
+
+	AppendMenuW(menu, MF_POPUP | MF_STRING, (UINT)popup(view ? view_file : list_file), L"&File");
+	if (view) {
+		AppendMenuW(menu, MF_POPUP | MF_STRING, (UINT)popup(view_edit), L"&Edit");
+	}
+	AppendMenuW(menu, MF_POPUP | MF_STRING, (UINT)popup(view ? view_mail : list_mail), L"&Mail");
+	if (!view) {
+		AppendMenuW(menu, MF_POPUP | MF_STRING, (UINT)popup(labels), L"&Labels");
+	}
+	bar = CommandBar_Create(app_inst, w, id);
+	/* With no instance the menu argument is the menu's handle. */
+	CommandBar_InsertMenubarEx(bar, NULL, (LPTSTR)menu, 0);
+	tools = CommandBar_AddBitmap(bar, app_inst, IDB_TOOLS, BMP_COUNT, 16, 16);
+	add_button(bar, 0, 0, 0);
+	if (!view) {
+		add_button(bar, tools + BMP_GET, ID_GET, 1);
+		add_button(bar, tools + BMP_LABEL, ID_LABELS, 1);
+		add_button(bar, 0, 0, 0);
+	}
+	add_button(bar, tools + BMP_REPLY, ID_REPLY, 0);
+	add_button(bar, tools + BMP_REPLYALL, ID_REPLYALL, 0);
+	add_button(bar, tools + BMP_FORWARD, ID_FORWARD, 0);
+	add_button(bar, 0, 0, 0);
+	add_button(bar, tools + BMP_ARCHIVE, ID_ARCHIVE, 0);
+	add_button(bar, tools + BMP_DELETE, ID_DELETE, 0);
+	if (view) {
+		add_button(bar, 0, 0, 0);
+		add_button(bar, tools + BMP_REST, ID_REST, 1);
+		add_button(bar, 0, 0, 0);
+		add_button(bar, tools + BMP_PREV, ID_PREV, 1);
+		add_button(bar, tools + BMP_NEXT, ID_NEXT, 1);
+	}
+	CommandBar_AddAdornments(bar, CMDBAR_HELP, 0);
+	return bar;
+}
+
+static HWND
+make(const WCHAR *cls, DWORD style, DWORD ex, int id)
+{
+	HWND c = CreateWindowExW(ex, cls, L"", WS_CHILD | style, 0, 0, 10, 10, app_main, (HMENU)id, app_inst,
+		NULL);
+
+	if (c != NULL) {
+		SendMessageW(c, WM_SETFONT, (WPARAM)app_ui, 0);
+	}
+	return c;
+}
+
+static void
+make_controls(HWND w)
+{
+	static const WCHAR *const heads[] = { L"", L"From", L"Subject", L"Date", L"Size" };
+	static const int fmts[] = { LVCFMT_LEFT, LVCFMT_LEFT, LVCFMT_LEFT, LVCFMT_LEFT, LVCFMT_RIGHT };
+	int widths[5], parts[2], i;
+	LVCOLUMNW col;
+	RECT r;
+
+	app_main = w;
+	bar_list = make_bar(w, IDC_BAR_LIST, 0);
+	bar_view = make_bar(w, IDC_BAR_VIEW, 1);
+	bar_h = CommandBar_Height(bar_list);
+	sbar = CreateStatusWindowW(WS_CHILD | WS_VISIBLE, L"", w, IDC_STATUS);
+	GetClientRect(w, &r);
+	parts[0] = r.right * 3 / 5;
+	parts[1] = -1;
+	SendMessageW(sbar, SB_SETPARTS, 2, (LPARAM)parts);
+
+	pane = make(L"LISTBOX", WS_VISIBLE | WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, 0,
+		IDC_PANE);
+	lv = make(WC_LISTVIEWW, WS_VISIBLE | WS_BORDER | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS, 0,
+		IDC_LIST);
+	SendMessageW(lv, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_FULLROWSELECT);
+	icons = ImageList_Create(16, 16, ILC_COLOR | ILC_MASK, 2, 0);
+	if (icons != NULL) {
+		HBITMAP b = LoadBitmapW(app_inst, MAKEINTRESOURCEW(IDB_LIST));
+
+		ImageList_AddMasked(icons, b, RGB(255, 0, 255));
+		DeleteObject(b);
+		SendMessageW(lv, LVM_SETIMAGELIST, LVSIL_SMALL, (LPARAM)icons);
+	}
+	widths[COL_ICON] = W_ICON;
+	widths[COL_FROM] = W_FROM;
+	widths[COL_DATE] = W_DATE;
+	widths[COL_SIZE] = W_SIZE;
+	widths[COL_SUBJ] = r.right - PANE_W - W_ICON - W_FROM - W_DATE - W_SIZE - GetSystemMetrics(SM_CXVSCROLL)
+		- 4;
+	memset(&col, 0, sizeof col);
+	col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT | LVCF_SUBITEM;
+	for (i = 0; i < 5; i++) {
+		col.fmt = fmts[i];
+		col.cx = widths[i];
+		col.pszText = (WCHAR *)heads[i];
+		col.iSubItem = i;
+		SendMessageW(lv, LVM_INSERTCOLUMNW, (WPARAM)i, (LPARAM)&col);
+	}
+	{
+		HWND lh = (HWND)SendMessageW(lv, LVM_GETHEADER, 0, 0);
+		HDITEMW hi;
+		RECT hr;
+
+		if (lh != NULL && GetWindowRect(lh, &hr) && hr.bottom > hr.top) {
+			head_h = hr.bottom - hr.top;
+		}
+		head = make(WC_HEADERW, WS_VISIBLE | WS_BORDER, 0, IDC_HEAD);
+		memset(&hi, 0, sizeof hi);
+		hi.mask = HDI_TEXT | HDI_WIDTH | HDI_FORMAT;
+		hi.fmt = HDF_LEFT | HDF_STRING;
+		hi.cxy = PANE_W;
+		hi.pszText = L"";
+		SendMessageW(head, HDM_INSERTITEMW, 0, (LPARAM)&hi);
+	}
+
+	vhead = make(L"pMailHead", 0, 0, IDC_VHEAD);
+	/* Not ES_READONLY, which CE draws grey: sub_proc keeps the text from changing. */
+	body = make(L"EDIT", WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL, 0, IDC_BODY);
+	SendMessageW(body, EM_LIMITTEXT, 0, 0);
+
+	old_lv = subclass(lv);
+	old_pane = subclass(pane);
+	old_body = subclass(body);
+	layout();
+}
+
+static void
+make_fonts(void)
+{
+	TEXTMETRICW tm;
+	LOGFONTW lf;
+	HDC dc;
+
+	app_ui = (HFONT)GetStockObject(SYSTEM_FONT);
+	dc = GetDC(NULL);
+	SelectObject(dc, app_ui);
+	GetTextMetricsW(dc, &tm);
+	memset(&lf, 0, sizeof lf);
+	lf.lfHeight = tm.tmHeight;
+	lf.lfWeight = FW_BOLD;
+	lf.lfCharSet = ANSI_CHARSET;
+	GetTextFaceW(dc, LF_FACESIZE, lf.lfFaceName);
+	ReleaseDC(NULL, dc);
+	text_h = tm.tmHeight + tm.tmExternalLeading;
+	f_bold = CreateFontIndirectW(&lf);
+}
+
 static LRESULT CALLBACK
 wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
-	int k;
-
 	switch (msg) {
 	case WM_CREATE:
-		app_main = w;
-		make_bar(w);
+		make_controls(w);
 		PostMessageW(w, WM_APP_START, 0, 0);
 		return 0;
 	case WM_APP_START:
 		start();
 		return 0;
-	case WM_PAINT: {
-		PAINTSTRUCT ps;
-		HDC dc = BeginPaint(w, &ps);
-
-		if (!prog_busy() || screen == SCR_NONE) {
-			paint(dc, &ps.rcPaint);
+	case WM_SETFOCUS:
+		if (screen == SCR_LIST) {
+			SetFocus(lv);
+		} else if (screen == SCR_LABELS) {
+			SetFocus(pane);
 		}
-		EndPaint(w, &ps);
 		return 0;
-	}
-	case WM_ERASEBKGND:
-		return 1;
 	case WM_KEYDOWN:
-		pm_ce_stir((unsigned long)wp);
-		if (prog_busy()) {
-			return 0;
-		}
-		k = vkey(wp);
-		if (g_on && k != K_NONE) {
-			g_done();
-			if (wp == VK_ESCAPE) {
-				return 0;
-			}
-		}
-		if (k != K_NONE) {
-			act(k);
-		}
-		return 0;
 	case WM_CHAR:
-		pm_ce_stir((unsigned long)wp);
-		if (prog_busy() || wp < ' ') {
-			return 0;
-		}
-		if (g_on) {
-			g_key((WCHAR)wp);
-			return 0;
-		}
-		act(ckey((WCHAR)wp));
+		on_key(w, msg, wp);
 		return 0;
 	case WM_TIMER:
 		if (wp == TIMER_G) {
@@ -1733,45 +2026,38 @@ wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 	case WM_LBUTTONDOWN:
 		pm_ce_stir((unsigned long)lp);
-		if (!prog_busy()) {
-			tap((short)LOWORD(lp), (short)HIWORD(lp));
-		}
 		return 0;
-	case WM_VSCROLL:
+	case WM_NOTIFY:
+		if (((NMHDR *)lp)->hwndFrom == lv) {
+			return list_notify((NMHDR *)lp);
+		}
+		break;
+	case WM_HELP:
 		if (!prog_busy()) {
-			vscroll(LOWORD(wp), (short)HIWORD(wp));
+			help();
 		}
 		return 0;
 	case WM_INITMENUPOPUP:
-		EnableMenuItem((HMENU)wp, ID_REST, MF_BYCOMMAND
-			| (screen == SCR_VIEW && rest_row() >= -1 && V.has_text && V.more && !text_full()
-			? MF_ENABLED : MF_GRAYED));
+		enable_menu((HMENU)wp);
 		return 0;
 	case WM_COMMAND:
-		if (prog_busy()) {
+		if (LOWORD(wp) == IDC_PANE) {
+			/* A tap on a label opens it; keys move the selection without a notice. */
+			if (HIWORD(wp) == LBN_SELCHANGE && ready && !prog_busy()) {
+				int i = (int)SendMessageW(pane, LB_GETCURSEL, 0, 0);
+
+				if (i >= 0 && i < V.folders.n) {
+					char name[PM_IMAP_BOX];
+
+					lsel = i;
+					strcpy(name, V.folders.b[i].name);
+					open_folder(name);
+				}
+			}
 			return 0;
 		}
-		switch (LOWORD(wp)) {
-		case ID_REST:
-			if (screen == SCR_VIEW) {
-				load_rest();
-			}
-			return 0;
-		case ID_GET:
-			if (ready) {
-				reload();
-			}
-			return 0;
-		case ID_LABELS:
-			if (ready) {
-				labels_show();
-			}
-			return 0;
-		case ID_ACCOUNTS:
-			accounts();
-			return 0;
-		}
-		break;
+		command(LOWORD(wp));
+		return 0;
 	case WM_CLOSE:
 		if (!prog_busy()) {
 			quit();
@@ -1807,17 +2093,25 @@ WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
 	memset(&wc, 0, sizeof wc);
 	wc.lpfnWndProc = wndproc;
 	wc.hInstance = inst;
-	wc.hbrBackground = (HBRUSH)GetStockObject(WHITE_BRUSH);
+	wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(IDI_APP));
+	wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
 	wc.lpszClassName = L"pMail";
 	if (!RegisterClassW(&wc)) {
 		return 0;
 	}
-	w = CreateWindowExW(0, L"pMail", L"pMail", WS_VISIBLE | WS_VSCROLL, app_area.left,
-		app_area.top, app_area.right - app_area.left, app_area.bottom - app_area.top, NULL, NULL,
-		inst, NULL);
+	wc.lpfnWndProc = vhead_proc;
+	wc.hIcon = NULL;
+	wc.lpszClassName = L"pMailHead";
+	if (!RegisterClassW(&wc)) {
+		return 0;
+	}
+	w = CreateWindowExW(0, L"pMail", L"pMail", WS_VISIBLE, app_area.left, app_area.top,
+		app_area.right - app_area.left, app_area.bottom - app_area.top, NULL, NULL, inst, NULL);
 	if (w == NULL) {
 		return 0;
 	}
+	SendMessageW(w, WM_SETICON, ICON_SMALL,
+		(LPARAM)LoadImageW(inst, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON, 16, 16, 0));
 	ShowWindow(w, show);
 	UpdateWindow(w);
 	while (GetMessageW(&m, NULL, 0, 0)) {

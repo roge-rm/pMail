@@ -1,9 +1,10 @@
 /*
- * The progress dialog (app.h). A popup window drawn here with a Cancel
- * button, made once the work has taken SHOW_MS. While busy, prog_alive
- * pumps the message queue itself: paints and timers go through, Escape
- * stops the work, and other keys and taps (but those on the dialog) are
- * dropped, so nothing else runs inside the network calls.
+ * The progress dialog (app.h). A modeless dialog with the work's title in
+ * its caption, the stage, the seconds so far and Cancel, made once the work
+ * has taken SHOW_MS. While busy, prog_alive pumps the message queue itself:
+ * paints and timers go through, Escape stops the work, and other keys and
+ * taps (but those on the dialog) are dropped, so nothing else runs inside the
+ * network calls. A failure goes in a message box once the dialog is gone.
  */
 #include <windows.h>
 #include <stdio.h>
@@ -14,18 +15,17 @@
 #include "pm_prog.h"
 
 #define SHOW_MS  500UL
-#define DLG_W    360
-#define DLG_H    96
-#define TITLE_H  18
-#define BTN_W    72
+#define DLG_W    320
+#define DLG_H    92
+#define BTN_W    64
 #define BTN_H    22
-#define ID_BTN   1
+#define ID_STAGE 100
+#define ID_SECS  101
 
-static int depth, shown, stopped, failed, done_fail;
+static int depth, shown, stopped, failed;
 static const char *title, *stage;
 static unsigned long cnt_n, cnt_total, t0, last_secs;
-static HWND dlg, btn, back;   /* back: the window active before, made active again after */
-static char fail_msg[300];
+static HWND dlg, back, focus;   /* back and focus: the active window and focus before, given back after */
 
 static int hook(int what, unsigned long n, unsigned long total);
 
@@ -36,115 +36,119 @@ elapsed(void)
 }
 
 static void
-paint(HWND w)
+set_item(int id, const char *s)
 {
-	PAINTSTRUCT ps;
-	RECT r;
-	HDC dc;
-	char s[120];
-	WCHAR ws[300];
-	int n;
+	WCHAR w[120];
 
-	dc = BeginPaint(w, &ps);
-	GetClientRect(w, &r);
-	r.bottom = TITLE_H;
-	FillRect(dc, &r, (HBRUSH)GetStockObject(BLACK_BRUSH));
-	SetBkMode(dc, TRANSPARENT);
-	SelectObject(dc, app_bold);
-	SetTextColor(dc, RGB(255, 255, 255));
-	app_text(dc, title != NULL ? title : "pMail", -1, 6, 2, DLG_W - 70);
-	sprintf(s, "%lu s", last_secs);
-	n = app_width(dc, s, -1);
-	app_text(dc, s, -1, DLG_W - 8 - n, 2, n + 2);
-	SetTextColor(dc, RGB(0, 0, 0));
-	SelectObject(dc, app_font);
-	if (failed) {
-		GetClientRect(w, &r);
-		r.left = 8;
-		r.right -= 8;
-		r.top = TITLE_H + 4;
-		r.bottom -= BTN_H + 8;
-		n = app_wide(ws, 300, fail_msg, -1);
-		DrawTextW(dc, ws, n, &r, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
-	} else {
-		if (stopped) {
-			strcpy(s, "Stopping");
-		} else if (stage == NULL) {
-			strcpy(s, "Working");
-		} else if (cnt_total != 0) {
-			sprintf(s, "%.80s (%lu of %lu)", stage, cnt_n, cnt_total);
-		} else if (cnt_n != 0) {
-			sprintf(s, "%.80s (%lu)", stage, cnt_n);
-		} else {
-			sprintf(s, "%.80s", stage);
-		}
-		app_text(dc, s, -1, 10, TITLE_H + 12, DLG_W - 20);
+	if (dlg != NULL) {
+		app_wide(w, 120, s, -1);
+		SetWindowTextW(GetDlgItem(dlg, id), w);
 	}
-	EndPaint(w, &ps);
 }
 
-static LRESULT CALLBACK
+/* The stage line and the seconds. */
+static void
+update(void)
+{
+	char s[120];
+
+	if (stopped) {
+		strcpy(s, "Stopping");
+	} else if (stage == NULL) {
+		strcpy(s, "Working");
+	} else if (cnt_total != 0) {
+		sprintf(s, "%.80s (%lu of %lu)", stage, cnt_n, cnt_total);
+	} else if (cnt_n != 0) {
+		sprintf(s, "%.80s (%lu)", stage, cnt_n);
+	} else {
+		sprintf(s, "%.80s", stage);
+	}
+	set_item(ID_STAGE, s);
+	sprintf(s, "%lu s", last_secs);
+	set_item(ID_SECS, s);
+}
+
+static BOOL CALLBACK
 dlg_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
-	switch (msg) {
-	case WM_PAINT:
-		paint(w);
-		return 0;
-	case WM_COMMAND:
-		if (LOWORD(wp) == ID_BTN) {
-			if (failed) {
-				done_fail = 1;
-			} else if (!stopped) {
-				stopped = 1;
-				applog("Progress: Cancel");
-				InvalidateRect(w, NULL, TRUE);
-			}
-			return 0;
+	(void)w;
+	(void)lp;
+	if (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL) {
+		if (!stopped) {
+			stopped = 1;
+			applog("Progress: Cancel");
+			update();
 		}
-		break;
+		return TRUE;
 	}
-	return DefWindowProcW(w, msg, wp, lp);
+	return msg == WM_INITDIALOG;
+}
+
+static HWND
+child(const WCHAR *cls, const WCHAR *text, DWORD style, int id, int x, int y, int w, int h)
+{
+	HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, x, y, w, h, dlg, (HMENU)id,
+		app_inst, NULL);
+
+	if (c != NULL) {
+		SendMessageW(c, WM_SETFONT, (WPARAM)app_ui, 0);
+	}
+	return c;
 }
 
 static void
 show(void)
 {
-	static int registered;
-	WNDCLASSW wc;
+	/* A DLGTEMPLATE with no controls, then the caption; DWORD aligned. */
+	static DWORD tmpl[16];
+	DLGTEMPLATE *t = (DLGTEMPLATE *)tmpl;
+	WCHAR wt[80];
+	RECT r;
 	int x, y;
 
 	if (shown) {
 		return;
 	}
-	if (!registered) {
-		memset(&wc, 0, sizeof wc);
-		wc.lpfnWndProc = dlg_proc;
-		wc.hInstance = app_inst;
-		wc.hbrBackground = (HBRUSH)GetStockObject(WHITE_BRUSH);
-		wc.lpszClassName = L"pMailProg";
-		registered = RegisterClassW(&wc) != 0;
-	}
-	x = app_area.left + (app_area.right - app_area.left - DLG_W) / 2;
-	y = app_area.top + (app_area.bottom - app_area.top - DLG_H) / 2;
-	dlg = CreateWindowExW(0, L"pMailProg", L"", WS_POPUP | WS_BORDER, x, y, DLG_W, DLG_H,
-		app_main, NULL, app_inst, NULL);
+	memset(tmpl, 0, sizeof tmpl);
+	t->style = WS_POPUP | WS_CAPTION | DS_MODALFRAME;
+	t->cx = 100;
+	t->cy = 40;
+	dlg = CreateDialogIndirectParamW(app_inst, t, app_main, dlg_proc, 0);
 	if (dlg == NULL) {
 		return;
 	}
-	btn = CreateWindowExW(0, L"BUTTON", failed ? L"OK" : L"Cancel",
-		WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, DLG_W - BTN_W - 10, DLG_H - BTN_H - 8,
-		BTN_W, BTN_H, dlg, (HMENU)ID_BTN, app_inst, NULL);
-	SendMessageW(btn, WM_SETFONT, (WPARAM)app_ui, 0);
+	app_wide(wt, 80, title != NULL ? title : "pMail", -1);
+	SetWindowTextW(dlg, wt);
+	x = app_area.left + (app_area.right - app_area.left - DLG_W) / 2;
+	y = app_area.top + (app_area.bottom - app_area.top - DLG_H) / 2;
+	MoveWindow(dlg, x, y, DLG_W, DLG_H, FALSE);
+	GetClientRect(dlg, &r);
+	child(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, ID_STAGE, 10, 10, r.right - 70, 16);
+	child(L"STATIC", L"", SS_RIGHT, ID_SECS, r.right - 60, 10, 50, 16);
+	child(L"BUTTON", L"Cancel", WS_TABSTOP | BS_PUSHBUTTON, IDCANCEL, r.right - BTN_W - 10,
+		r.bottom - BTN_H - 8, BTN_W, BTN_H);
+	update();
 	ShowWindow(dlg, SW_SHOWNORMAL);
 	UpdateWindow(dlg);
 	shown = 1;
 	applog("Progress: shown");
 }
 
+static void
+hide(void)
+{
+	if (dlg != NULL) {
+		DestroyWindow(dlg);
+		dlg = NULL;
+		applog("Progress: gone");
+	}
+	shown = 0;
+}
+
 static int
 is_ours(HWND w)
 {
-	return w != NULL && (w == dlg || w == btn);
+	return w != NULL && dlg != NULL && (w == dlg || IsChild(dlg, w));
 }
 
 /* One message from the queue: what can go through goes, Escape stops. */
@@ -153,18 +157,10 @@ handle(MSG *m)
 {
 	pm_ce_stir(m->message ^ (m->wParam << 12) ^ (unsigned long)m->lParam);
 	if (m->message == WM_KEYDOWN || m->message == WM_SYSKEYDOWN) {
-		if (m->wParam == VK_ESCAPE) {
-			if (failed) {
-				done_fail = 1;
-			} else if (!stopped) {
-				stopped = 1;
-				applog("Progress: Escape");
-				if (shown) {
-					InvalidateRect(dlg, NULL, TRUE);
-				}
-			}
-		} else if (failed && (m->wParam == VK_RETURN || m->wParam == VK_SPACE)) {
-			done_fail = 1;
+		if (m->wParam == VK_ESCAPE && !stopped) {
+			stopped = 1;
+			applog("Progress: Escape");
+			update();
 		}
 		return;
 	}
@@ -189,7 +185,6 @@ pump(void)
 		if (m.message == WM_QUIT) {
 			PostQuitMessage((int)m.wParam);
 			stopped = 1;
-			done_fail = 1;
 			break;
 		}
 		handle(&m);
@@ -203,10 +198,11 @@ prog_begin(const char *t)
 		return;
 	}
 	back = GetActiveWindow();
+	focus = GetFocus();
 	title = t;
 	stage = NULL;
 	cnt_n = cnt_total = 0;
-	shown = stopped = failed = done_fail = 0;
+	shown = stopped = failed = 0;
 	t0 = GetTickCount();
 	last_secs = 0;
 	pm_prog_fn = hook;
@@ -225,19 +221,16 @@ prog_end(void)
 		return;
 	}
 	pm_prog_fn = NULL;
-	if (dlg != NULL) {
-		DestroyWindow(dlg);
-		dlg = btn = NULL;
-		applog("Progress: gone");
-	}
+	hide();
 	/* Destroying the popup can leave the desktop in front; the window under it comes back. */
 	if (back != NULL && IsWindow(back)) {
 		SetForegroundWindow(back);
 		back = NULL;
 	}
-	shown = 0;
-	/* The screen under it, and anything the work changed. */
-	InvalidateRect(app_main, NULL, TRUE);
+	if (focus != NULL && IsWindow(focus) && IsWindowVisible(focus)) {
+		SetFocus(focus);
+	}
+	focus = NULL;
 }
 
 int
@@ -257,8 +250,8 @@ prog_stage(const char *what)
 		sprintf(s, "Stage: %.80s", what);
 		applog(s);
 	}
-	if (shown && !failed) {
-		InvalidateRect(dlg, NULL, TRUE);
+	if (shown) {
+		update();
 	}
 	prog_alive();
 }
@@ -268,8 +261,8 @@ prog_count(unsigned long n, unsigned long total)
 {
 	cnt_n = n;
 	cnt_total = total;
-	if (shown && !failed) {
-		InvalidateRect(dlg, NULL, TRUE);
+	if (shown) {
+		update();
 	}
 }
 
@@ -288,8 +281,7 @@ prog_alive(void)
 		secs = elapsed() / 1000UL;
 		if (secs != last_secs) {
 			last_secs = secs;
-			InvalidateRect(dlg, NULL, TRUE);
-			UpdateWindow(dlg);
+			update();
 		}
 	}
 	return stopped;
@@ -298,35 +290,21 @@ prog_alive(void)
 void
 prog_fail(const char *msg)
 {
-	MSG m;
+	WCHAR w[300], wt[80];
+	HWND owner;
 	char s[340];
 
 	if (depth == 0) {
 		return;
 	}
-	strncpy(fail_msg, msg, sizeof fail_msg - 1);
-	fail_msg[sizeof fail_msg - 1] = 0;
-	sprintf(s, "Progress: failed: %.300s", fail_msg);
+	sprintf(s, "Progress: failed: %.300s", msg);
 	applog(s);
 	failed = 1;
-	done_fail = 0;
-	if (!shown) {
-		show();
-	} else {
-		SetWindowTextW(btn, L"OK");
-		InvalidateRect(dlg, NULL, TRUE);
-	}
-	if (dlg == NULL) {
-		return;
-	}
-	SetFocus(btn);
-	while (!done_fail) {
-		if (!GetMessageW(&m, NULL, 0, 0)) {
-			PostQuitMessage((int)m.wParam);
-			break;
-		}
-		handle(&m);
-	}
+	hide();
+	owner = back != NULL && IsWindow(back) ? back : app_main;
+	app_wide(w, 300, msg, -1);
+	app_wide(wt, 80, title != NULL ? title : "pMail", -1);
+	MessageBoxW(owner, w, wt, MB_OK | MB_ICONEXCLAMATION);
 	applog("Progress: OK");
 }
 

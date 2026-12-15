@@ -1,6 +1,6 @@
 /*
  * pMail for Windows CE 2.0 (the HP 360LX): what the app's files share.
- * ce/pmail.c is the main window (the list, the view and the labels),
+ * ce/pmail.c is the main window (the labels, the list and the message),
  * ce/setup_ce.c the account form, ce/prog_ce.c the progress dialog,
  * ce/acct_ce.c the accounts and ce/applog.c the log.
  */
@@ -15,8 +15,24 @@ extern RECT app_area;
 extern HINSTANCE app_inst;
 extern HWND app_main;
 
-/* Fonts: the list and view text, its bold, and the controls' font. */
-extern HFONT app_font, app_bold, app_ui;
+/* The system font, which every control uses. */
+extern HFONT app_ui;
+
+/* Bitmaps in build/ce/pmail.res, from ce/bitmaps.txt. */
+#define IDI_APP   100   /* the app's icon, 16 and 32 */
+#define IDB_TOOLS 101   /* the command bar's buttons, BMP_* */
+#define IDB_LIST  102   /* the list's unread and read icons */
+#define BMP_GET     0
+#define BMP_REPLY   1
+#define BMP_REPLYALL 2
+#define BMP_FORWARD 3
+#define BMP_REST    4
+#define BMP_PREV    5
+#define BMP_NEXT    6
+#define BMP_ARCHIVE 7
+#define BMP_LABEL   8
+#define BMP_DELETE  9
+#define BMP_COUNT   10
 
 /* ---- accounts (acct_ce.c) ---- */
 
@@ -112,9 +128,5 @@ int mail_test_login(ce_acct *a, char *server, unsigned long max);
 int app_wide(WCHAR *out, int max, const char *s, int len);
 /* Wide to Latin-1, others as '?'. */
 void app_narrow(char *out, int max, const WCHAR *w);
-/* Draws s (len bytes, -1 to its end) at x, y, cut with "..." to w pixels. */
-void app_text(HDC dc, const char *s, int len, int x, int y, int w);
-/* Width of s in the DC's font. */
-int app_width(HDC dc, const char *s, int len);
 
 #endif
