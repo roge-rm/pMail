@@ -11,6 +11,9 @@ int pm_ce_prog(int what, unsigned long n, unsigned long total);
 /* Moves the record stores' folder and the seed file (ASCII paths, either may be NULL). */
 void pm_ce_set_dir(const char *dir, const char *seed);
 
+/* Deletes the record store called name, records and folder. It must not be open. */
+void pm_ce_store_delete(const char *name);
+
 /* The app's HINSTANCE, set by WinMain (CE 2.0 has no GetModuleHandle). */
 extern void *pm_ce_inst;
 

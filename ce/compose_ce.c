@@ -280,6 +280,38 @@ draft_delete(long idx)
 	pm_plat_store_close(h);
 }
 
+void
+compose_drafts_delete(const char *address)
+{
+	const char *s[1 + F_COUNT + 2];
+	unsigned long size;
+	long h, i;
+	int mine;
+	char *p;
+
+	h = pm_plat_store_open(DRAFTS);
+	if (h < 0) {
+		return;
+	}
+	i = pm_plat_store_count(h);
+	pm_plat_store_close(h);
+	while (--i >= 0) {
+		h = pm_plat_store_open(DRAFTS);
+		if (h < 0) {
+			return;
+		}
+		p = draft_get(h, (unsigned long)i, &size);
+		pm_plat_store_close(h);
+		mine = p != NULL && draft_parse(p, size, s) && same_address(s[0], address);
+		if (p != NULL) {
+			LocalFree(p);
+		}
+		if (mine) {
+			draft_delete(i);
+		}
+	}
+}
+
 /* Writes the texts as the draft (a new record, or replacing draft_idx). PM_OK or the store's error. */
 static int
 draft_write(char *t[F_COUNT], unsigned long *need)

@@ -3,10 +3,12 @@
  * screen: the mail service, address, name and password, the IMAP and SMTP
  * hosts for Other, TLS through Pollen or on the device, Pollen's host,
  * pairing and forward secrecy, and the Remote Networking entry to dial.
+ * Signature... opens a box for the signature, as the Palm's Details form.
  * OK (in the caption, or Enter) tries the login through the progress
  * dialog before it saves; X or Escape leaves it. A dialog made from a
  * template in memory, its controls made here, so the dialog manager gives
- * Tab, Enter and Escape.
+ * Tab, Enter and Escape. File > Accounts is the list of accounts with New,
+ * Edit and Delete, a dialog made the same way.
  */
 #include <windows.h>
 #include <stdio.h>
@@ -19,7 +21,7 @@
 enum {
 	ID_INTRO = 100, ID_NOTE, ID_G_MAIL, ID_G_CONN,
 	ID_SVC = 200, ID_ADDR, ID_NAME, ID_PASS, ID_IMAP, ID_IPORT, ID_SMTP, ID_SPORT,
-	ID_VIA, ID_HELP, ID_HPORT, ID_PID, ID_PKEY, ID_FS, ID_DIAL,
+	ID_VIA, ID_HELP, ID_HPORT, ID_PID, ID_PKEY, ID_FS, ID_DIAL, ID_SIG,
 	ID_L_SVC = 300, ID_L_ADDR, ID_L_NAME, ID_L_PASS, ID_L_IMAP, ID_L_SMTP,
 	ID_L_VIA, ID_L_HELP, ID_L_PID, ID_L_PKEY, ID_L_FS, ID_L_DIAL
 };
@@ -37,6 +39,7 @@ enum {
 typedef struct {
 	int idx, first_run, editing;
 	ce_acct orig;
+	char sig[PM_SIG_MAX + 1];
 	char note[120];
 	int note_err;
 } setup_st;
@@ -281,7 +284,8 @@ init(HWND d)
 	label(d, ID_L_ADDR, "Address", LX, r);
 	edit(d, ID_ADDR, CX, r++, 204, PM_IMAP_USER_MAX, 0);
 	label(d, ID_L_NAME, "Name", LX, r);
-	edit(d, ID_NAME, CX, r++, 204, PM_NAME_MAX, 0);
+	edit(d, ID_NAME, CX, r, 116, PM_NAME_MAX, 0);
+	make(d, L"BUTTON", "Signature...", WS_TABSTOP | BS_PUSHBUTTON, ID_SIG, CX + 120, ROW_Y(r++), 84, ROW_H);
 	label(d, ID_L_PASS, "App password", LX, r);
 	edit(d, ID_PASS, CX, r++, 204, PM_IMAP_USER_MAX, ES_PASSWORD);
 	label(d, ID_L_IMAP, "IMAP host", LX, r);
@@ -373,6 +377,7 @@ gather(HWND d, ce_acct *a)
 	other = combo_sel(d, ID_SVC) == 1;
 	get_text(d, ID_ADDR, a->address, sizeof a->address);
 	get_text(d, ID_NAME, a->name, sizeof a->name);
+	strcpy(a->sig, st->sig);
 	get_text(d, ID_PASS, s, sizeof s);
 	if (s[0] != 0) {
 		strcpy(a->password, s);
@@ -546,6 +551,127 @@ save(HWND d)
 	EndDialog(d, IDOK);
 }
 
+/* ---- the signature ---- */
+
+#define IDC_SIGTEXT 10
+
+/* Each line end is two characters in the edit: the limit is PM_SIG_MAX of LF text. */
+static void
+sig_limit(HWND e)
+{
+	WCHAR w[2 * PM_SIG_MAX + 2];
+	int n, i, lines = 0;
+
+	n = GetWindowTextW(e, w, 2 * PM_SIG_MAX + 2);
+	for (i = 0; i < n; i++) {
+		lines += w[i] == L'\n';
+	}
+	SendMessageW(e, EM_LIMITTEXT, (WPARAM)(PM_SIG_MAX + lines), 0);
+}
+
+static WNDPROC sig_old;
+
+/* Enter is a new line in the signature; Ctrl+Enter is OK, as Send is in compose. */
+static LRESULT CALLBACK
+sig_edit_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
+{
+	if (msg == WM_KEYDOWN && wp == VK_RETURN && GetKeyState(VK_CONTROL) < 0) {
+		PostMessageW(GetParent(w), WM_COMMAND, IDOK, 0);
+		return 0;
+	}
+	if (msg == WM_CHAR && wp == 10) {
+		return 0;   /* Ctrl+Enter's character */
+	}
+	return CallWindowProcW(sig_old, w, msg, wp, lp);
+}
+
+static void
+sig_init(HWND d)
+{
+	WCHAR w[2 * PM_SIG_MAX + 2];
+	RECT cr;
+	HWND e;
+	int i, n = 0, wd = 420, ht = 160;
+
+	SetWindowTextW(d, L"Signature");
+	MoveWindow(d, app_area.left + (app_area.right - app_area.left - wd) / 2,
+		app_area.top + (app_area.bottom - app_area.top - ht) / 2, wd, ht, FALSE);
+	GetClientRect(d, &cr);
+	e = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | WS_VSCROLL
+		| ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL, 4, 4, cr.right - 8, cr.bottom - 8, d,
+		(HMENU)IDC_SIGTEXT, app_inst, NULL);
+	SendMessageW(e, WM_SETFONT, (WPARAM)app_ui, 0);
+	sig_old = (WNDPROC)SetWindowLongW(e, GWL_WNDPROC, (LONG)sig_edit_proc);
+	for (i = 0; st->sig[i] != 0 && n < 2 * PM_SIG_MAX; i++) {
+		if (st->sig[i] == '\n') {
+			w[n++] = L'\r';
+		}
+		w[n++] = (WCHAR)(unsigned char)st->sig[i];
+	}
+	w[n] = 0;
+	SetWindowTextW(e, w);
+	sig_limit(e);
+	SetFocus(e);
+}
+
+static void
+sig_take(HWND d)
+{
+	WCHAR w[2 * PM_SIG_MAX + 2];
+	int i, n, k = 0;
+
+	n = GetWindowTextW(GetDlgItem(d, IDC_SIGTEXT), w, 2 * PM_SIG_MAX + 2);
+	for (i = 0; i < n && k < PM_SIG_MAX; i++) {
+		if (w[i] != L'\r') {
+			st->sig[k++] = w[i] < 256 ? (char)w[i] : '?';
+		}
+	}
+	st->sig[k] = 0;
+}
+
+static BOOL CALLBACK
+sig_proc(HWND d, UINT msg, WPARAM wp, LPARAM lp)
+{
+	(void)lp;
+	switch (msg) {
+	case WM_INITDIALOG:
+		sig_init(d);
+		return FALSE;
+	case WM_COMMAND:
+		if (LOWORD(wp) == IDC_SIGTEXT && HIWORD(wp) == EN_CHANGE) {
+			sig_limit((HWND)lp);
+			return TRUE;
+		}
+		if (LOWORD(wp) == IDOK) {
+			sig_take(d);
+			EndDialog(d, IDOK);
+			return TRUE;
+		}
+		if (LOWORD(wp) == IDCANCEL) {
+			EndDialog(d, IDCANCEL);
+			return TRUE;
+		}
+		break;
+	}
+	return FALSE;
+}
+
+/* An empty dialog template run with proc; titled, with OK in the caption. */
+static int
+dialog(HWND owner, DLGPROC proc)
+{
+	/* A DLGTEMPLATE with no controls, no menu, class or title (set by proc); DWORD aligned. */
+	DWORD tmpl[8];
+	DLGTEMPLATE *t = (DLGTEMPLATE *)tmpl;
+
+	memset(tmpl, 0, sizeof tmpl);
+	t->style = WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME;
+	t->dwExtendedStyle = WS_EX_CAPTIONOKBTN;
+	t->cx = 150;
+	t->cy = 100;
+	return DialogBoxIndirectParamW(app_inst, t, owner, proc, 0);
+}
+
 static BOOL CALLBACK
 setup_proc(HWND d, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -561,6 +687,12 @@ setup_proc(HWND d, UINT msg, WPARAM wp, LPARAM lp)
 			return TRUE;
 		case IDCANCEL:
 			EndDialog(d, IDCANCEL);
+			return TRUE;
+		case ID_SIG:
+			if (dialog(d, sig_proc) == IDOK) {
+				applog("Setup: signature changed");
+			}
+			SetFocus(item(d, ID_SIG));
 			return TRUE;
 		case ID_SVC:
 			if (HIWORD(wp) == CBN_SELCHANGE) {
@@ -609,6 +741,7 @@ setup_run(HWND owner, int i, int first_run)
 		st->editing = 0;
 		acct_defaults(&st->orig);
 	}
+	strcpy(st->sig, st->orig.sig);
 	memset(tmpl, 0, sizeof tmpl);
 	t->style = WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME;
 	t->dwExtendedStyle = WS_EX_CAPTIONOKBTN;
@@ -621,4 +754,171 @@ setup_run(HWND owner, int i, int first_run)
 	LocalFree(st);
 	st = NULL;
 	return r;
+}
+
+/* ---- the account list ---- */
+
+enum { IDC_ALIST = 10, IDC_NEW, IDC_EDIT, IDC_DELETE };
+
+static int list_sel;
+
+static void
+list_fill(HWND d)
+{
+	HWND l = GetDlgItem(d, IDC_ALIST);
+	WCHAR w[PM_IMAP_USER_MAX + 1];
+	ce_acct *a;
+	int i, n = acct_count();
+
+	SendMessageW(l, LB_RESETCONTENT, 0, 0);
+	a = (ce_acct *)LocalAlloc(LMEM_FIXED, sizeof *a);
+	for (i = 0; a != NULL && i < n; i++) {
+		if (acct_load(i, a) == PM_OK) {
+			app_wide(w, PM_IMAP_USER_MAX + 1, a->address, -1);
+		} else {
+			wcscpy(w, L"(can't be read)");
+		}
+		acct_wipe(a);
+		SendMessageW(l, LB_ADDSTRING, 0, (LPARAM)w);
+	}
+	if (a != NULL) {
+		LocalFree(a);
+	}
+	if (list_sel >= n) {
+		list_sel = n - 1;
+	}
+	if (list_sel < 0) {
+		list_sel = 0;
+	}
+	SendMessageW(l, LB_SETCURSEL, (WPARAM)list_sel, 0);
+	EnableWindow(GetDlgItem(d, IDC_EDIT), n > 0);
+	EnableWindow(GetDlgItem(d, IDC_DELETE), n > 0);
+}
+
+static void
+list_init(HWND d)
+{
+	RECT cr;
+	HWND c;
+	int wd = 440, ht = 170, bx, i;
+	static const WCHAR *const names[] = { L"&New...", L"&Edit...", L"&Delete" };
+
+	SetWindowTextW(d, L"Accounts");
+	MoveWindow(d, app_area.left + (app_area.right - app_area.left - wd) / 2,
+		app_area.top + (app_area.bottom - app_area.top - ht) / 2, wd, ht, FALSE);
+	GetClientRect(d, &cr);
+	bx = cr.right - 92;
+	c = CreateWindowExW(0, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | WS_TABSTOP
+		| LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, 4, 4, bx - 10, cr.bottom - 8, d, (HMENU)IDC_ALIST,
+		app_inst, NULL);
+	SendMessageW(c, WM_SETFONT, (WPARAM)app_ui, 0);
+	for (i = 0; i < 3; i++) {
+		c = CreateWindowExW(0, L"BUTTON", names[i], WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+			bx, 4 + i * 26, 88, 22, d, (HMENU)(IDC_NEW + i), app_inst, NULL);
+		SendMessageW(c, WM_SETFONT, (WPARAM)app_ui, 0);
+	}
+	list_fill(d);
+	SetFocus(GetDlgItem(d, IDC_ALIST));
+}
+
+static void
+list_edit(HWND d, int i)
+{
+	char s[40];
+
+	sprintf(s, "Accounts: %s %d", i < acct_count() ? "edit" : "new", i + 1);
+	applog(s);
+	if (setup_run(d, i, 0) == IDOK) {
+		list_sel = i;
+	}
+	list_fill(d);
+	SetFocus(GetDlgItem(d, IDC_ALIST));
+}
+
+/* Delete asks first, then takes the account and the mail kept for it, as the Palm does. */
+static void
+list_delete(HWND d, int i)
+{
+	char s[PM_IMAP_USER_MAX + 80];
+	WCHAR w[PM_IMAP_USER_MAX + 80];
+	ce_acct *a;
+	int err;
+
+	a = (ce_acct *)LocalAlloc(LMEM_FIXED, sizeof *a);
+	if (a == NULL) {
+		return;
+	}
+	if (acct_load(i, a) != PM_OK) {
+		a->address[0] = 0;
+	}
+	sprintf(s, "Delete %s and the mail kept for it on this device?",
+		a->address[0] != 0 ? a->address : "this account");
+	app_wide(w, PM_IMAP_USER_MAX + 80, s, -1);
+	if (MessageBoxW(d, w, L"Delete", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+		if (a->address[0] != 0) {
+			acct_cache_delete(a->address);
+		}
+		err = acct_delete(i);
+		sprintf(s, "Accounts: deleted %d: %d", i + 1, err);
+		applog(s);
+		list_sel = i;
+	} else {
+		applog("Accounts: delete not confirmed");
+	}
+	acct_wipe(a);
+	LocalFree(a);
+	list_fill(d);
+	SetFocus(GetDlgItem(d, IDC_ALIST));
+}
+
+static BOOL CALLBACK
+list_proc(HWND d, UINT msg, WPARAM wp, LPARAM lp)
+{
+	int i;
+
+	(void)lp;
+	switch (msg) {
+	case WM_INITDIALOG:
+		list_init(d);
+		return FALSE;
+	case WM_COMMAND:
+		i = (int)SendMessageW(GetDlgItem(d, IDC_ALIST), LB_GETCURSEL, 0, 0);
+		if (i >= 0) {
+			list_sel = i;
+		}
+		switch (LOWORD(wp)) {
+		case IDOK:
+		case IDCANCEL:
+			EndDialog(d, IDOK);
+			return TRUE;
+		case IDC_NEW:
+			list_edit(d, acct_count());
+			return TRUE;
+		case IDC_EDIT:
+			if (i >= 0) {
+				list_edit(d, i);
+			}
+			return TRUE;
+		case IDC_DELETE:
+			if (i >= 0) {
+				list_delete(d, i);
+			}
+			return TRUE;
+		case IDC_ALIST:
+			if (HIWORD(wp) == LBN_DBLCLK && i >= 0) {
+				list_edit(d, i);
+			}
+			return TRUE;
+		}
+		break;
+	}
+	return FALSE;
+}
+
+void
+setup_list(HWND owner, int i)
+{
+	list_sel = i;
+	applog("Showing accounts");
+	dialog(owner, list_proc);
 }

@@ -1384,6 +1384,22 @@ pm_plat_store_cut(long h, unsigned long n)
 	return PM_OK;
 }
 
+void
+pm_ce_store_delete(const char *name)
+{
+	WCHAR dir[PATH_MAX_W];
+	long h;
+
+	h = pm_plat_store_open(name);
+	if (h < 0) {
+		return;
+	}
+	pm_plat_store_cut(h, 0);
+	wcscpy(dir, stores[h].dir);
+	pm_plat_store_close(h);
+	RemoveDirectoryW(dir);
+}
+
 /* ---- the progress hook ---- */
 
 /*

@@ -32,7 +32,8 @@ enum {
 	ID_COPY = 201, ID_SELALL,
 	ID_NEW = 301, ID_REPLY, ID_REPLYALL, ID_FORWARD, ID_ARCHIVE, ID_OPTIONS, ID_LABEL, ID_READ, ID_UNREAD, ID_DRAFT,
 	ID_GET = 401, ID_REFRESH,
-	ID_INBOX = 501, ID_SENT, ID_ALLMAIL
+	ID_INBOX = 501, ID_SENT, ID_ALLMAIL,
+	ID_PREFS = 601, ID_KEYS, ID_ABOUT
 };
 
 /* Child windows */
@@ -47,9 +48,9 @@ enum { COL_ICON, COL_FROM, COL_SUBJ, COL_DATE, COL_SIZE };
 enum { VH_FROM, VH_TOCC, VH_SUBJ, VH_ATT };
 
 #define TIMER_G      1
+#define TIMER_CHECK  2           /* Check for mail, once a second while it's on */
 #define HOLD_MS      500UL       /* a tap and hold on a list row */
 #define HOLD_PX      4           /* how far the pen may wander while held */
-#define CONFIRM_DELETE 1         /* Confirm before delete, on until Preferences (11c3) */
 #define G_WAIT_MS    2000UL      /* for the key after G */
 #define EXIT_MS      2000UL      /* each LOGOUT read or write when leaving */
 #define DIAL_MS      120000UL
@@ -72,16 +73,19 @@ HINSTANCE app_inst;
 HWND app_main;
 HFONT app_ui;
 
-static HFONT f_bold;
+static HFONT f_bold, f_large;
 static int head_h = 18;   /* the list's column headers, in pixels */
 static HWND bar_list, bar_view, head, pane, lv, vhead, body, sbar;
 static HIMAGELIST icons;
 static WNDPROC old_lv, old_pane, old_body;
-static int bar_h, text_h;
+static int bar_h, text_h, body_h;
 
 static ce_acct acct;
 static pm_eng_acct eacct;
-static int acct_idx, ready, cache_ok, started;
+static int acct_idx, acct_n, ready, cache_ok, started;
+static DWORD synced_at;          /* GetTickCount at the last sync, or when the account opened */
+static int timed;                /* a timed check: a failure goes in the status bar only */
+static int idle_tick;            /* TIMER_CHECK came straight from the main message loop */
 static int screen = SCR_NONE;
 static int nhdr, sel, cur, lsel, unread;
 static int vh_rows[4], vh_n;   /* the message header's VH_* rows */
@@ -99,6 +103,11 @@ static pm_imap_hdr hdr_c;
 static int ndrafts;              /* the account's drafts */
 static int covered;              /* compose is over the window */
 static int reply_list;           /* the reply open came from the list */
+
+static int modal;                /* message boxes and dialogs up */
+static int quit_wanted;          /* a close came while one was */
+
+#define modal_up() (modal > 0)
 
 static void act(int k);
 static void enable_buttons(void);
@@ -431,6 +440,12 @@ shown(int err)
 	applog(line);
 	if (err == PM_ERR_CANCEL || prog_alive()) {
 		say_status("Stopped", 0);
+		return err;
+	}
+	if (timed) {
+		/* A timed check tries again next time. */
+		sprintf(s, "Not checked: %s", pm_err_text(err));
+		say_status(s, 0);
 		return err;
 	}
 	if (V.err_online && (V.code[0] != 0 || V.text[0] != 0)) {
@@ -772,7 +787,7 @@ labels_refresh(void)
 }
 
 /* Fetches what's new into the cache and shows the list. */
-static void
+static int
 reload(void)
 {
 	char s[40];
@@ -781,11 +796,12 @@ reload(void)
 	busy("Getting mail");
 	err = shown(pm_eng_sync());
 	prog_end();
+	synced_at = GetTickCount();
 	list_fill();
 	pane_fill();
 	if (err != PM_OK) {
 		show_status();
-		return;
+		return err;
 	}
 	n = V.newn;
 	status[0] = 0;
@@ -799,7 +815,11 @@ reload(void)
 	}
 	sprintf(s, "Synced: %d new, %d in the list", n, nhdr);
 	applog(s);
-	if (screen == SCR_LIST && sel > 0 && n > 0 && n < PM_ENG_PAGE) {
+	if (screen == SCR_VIEW && n > 0 && n < PM_ENG_PAGE) {
+		/* The open message moved down with the new ones over it. */
+		sel += n;
+		cur += n;
+	} else if (screen == SCR_LIST && sel > 0 && n > 0 && n < PM_ENG_PAGE) {
 		sel += n;
 	} else if (screen != SCR_VIEW) {
 		sel = 0;
@@ -813,6 +833,7 @@ reload(void)
 		show_status();
 		enable_buttons();
 	}
+	return PM_OK;
 }
 
 /* The folder's cached list at once, then a sync. */
@@ -893,7 +914,7 @@ lines_shown(void)
 	RECT r;
 
 	GetClientRect(body, &r);
-	return r.bottom / (text_h > 0 ? text_h : 13);
+	return r.bottom / (body_h > 0 ? body_h : 13);
 }
 
 static int
@@ -1142,7 +1163,9 @@ static void
 show_msg(void)
 {
 	textlen = V.textlen;
-	mark_seen();
+	if (!prefs.no_mark) {
+		mark_seen();
+	}
 	view_show();
 	say_showing();
 }
@@ -1331,7 +1354,7 @@ remove_msg(int op, unsigned long uid)
 		say_status(op == PM_Q_TRASH ? "Already in Trash" : "Already archived", 0);
 		return 0;
 	}
-	if (op == PM_Q_TRASH && CONFIRM_DELETE && !confirm_delete()) {
+	if (op == PM_Q_TRASH && prefs.confirm && !confirm_delete()) {
 		applog("Delete not confirmed");
 		return 0;
 	}
@@ -1805,7 +1828,7 @@ head_text(const WCHAR *w)
 	SendMessageW(head, HDM_SETITEMW, 0, (LPARAM)&it);
 }
 
-/* The account's name over the labels: Gmail, or the address's domain. */
+/* The account's name over the labels: Gmail, or the address's domain; with several, the address before the @. */
 static void
 head_set(void)
 {
@@ -1819,7 +1842,15 @@ head_set(void)
 			: acct.imap_host[i]);
 	}
 	h[i] = 0;
-	if (strstr(h, "gmail.com") != NULL || strstr(h, "googlemail.com") != NULL) {
+	if (acct_n >= 2 && at != NULL && at > acct.address) {
+		i = (int)(at - acct.address);
+		if (i > PM_TLS_HOST_MAX - 1) {
+			i = PM_TLS_HOST_MAX - 1;
+		}
+		memcpy(h, acct.address, i);
+		h[i] = 0;
+		app_wide(w, PM_TLS_HOST_MAX, h, -1);
+	} else if (strstr(h, "gmail.com") != NULL || strstr(h, "googlemail.com") != NULL) {
 		app_wide(w, PM_TLS_HOST_MAX, "Gmail", -1);
 	} else {
 		app_wide(w, PM_TLS_HOST_MAX, at != NULL && at[1] != 0 ? at + 1 : acct.imap_host, -1);
@@ -1882,40 +1913,156 @@ mail_close(void)
 	pane_fill();
 }
 
+/* Opens account idx (else the first) and shows its cached list, then gets mail when get is set. */
 static void
-mail_start(void)
+mail_start(int idx, int get)
 {
 	char s[60];
 
-	if (!open_account(0)) {
-		screen = SCR_NONE;
+	acct_n = acct_count();
+	if (idx < 0 || idx >= acct_n) {
+		idx = 0;
+	}
+	screen = SCR_NONE;
+	status[0] = 0;
+	status_err = 0;
+	if (!open_account(idx)) {
 		layout();
 		return;
 	}
+	prefs_acct_set(acct.address);
+	synced_at = GetTickCount();
 	sprintf(s, "Cached: %d in %s", nhdr, V.folder);
 	applog(s);
 	back_to_list();
 	UpdateWindow(app_main);
-	reload();
+	if (get) {
+		reload();
+	}
 }
 
-/* Settings for the one account (several are 11c3's): the form, then the account again. */
+/* The account remembered from last time, else the first. */
+static int
+remembered(void)
+{
+	char a[PM_IMAP_USER_MAX + 1];
+	int i;
+
+	prefs_acct_get(a, sizeof a);
+	i = acct_find(a);
+	return i >= 0 ? i : 0;
+}
+
+/* File > Accounts: the list with New, Edit and Delete, then the account shown before (or the first). */
 static void
 accounts(void)
+{
+	if (prog_busy() || compose_active()) {
+		return;
+	}
+	mail_close();
+	screen = SCR_NONE;
+	layout();
+	show_status();
+	mail_modal(1);
+	setup_list(app_main, acct_idx);
+	if (acct_count() == 0) {
+		applog("No accounts left");
+		if (setup_run(app_main, 0, 1) != IDOK) {
+			mail_modal(0);
+			applog("Setup cancelled");
+			PostMessageW(app_main, WM_CLOSE, 0, 0);
+			return;
+		}
+	}
+	mail_modal(0);
+	SetFocus(app_main);
+	mail_start(remembered(), !prefs.no_launch);
+}
+
+/* Tab and Shift+Tab: the next account (by 1) or the one before (by -1), its cached list, then a sync. */
+static void
+switch_account(int by)
+{
+	char s[40];
+	int to;
+
+	if (acct_n < 2 || compose_active()) {
+		return;
+	}
+	to = (acct_idx + acct_n + by) % acct_n;
+	sprintf(s, "Switching to account %d", to + 1);
+	applog(s);
+	mail_close();
+	sel = 0;
+	cur = 0;
+	mail_start(to, 1);
+}
+
+/* File > Preferences: saved on OK, the message font and Check for mail used at once. */
+static void set_body_font(void);
+static void check_timer(void);
+
+static void
+preferences(void)
 {
 	if (prog_busy()) {
 		return;
 	}
-	mail_close();
-	if (screen == SCR_VIEW) {
-		screen = SCR_NONE;
-		layout();
+	mail_modal(1);
+	if (prefs_run(app_main) == IDOK) {
+		set_body_font();
+		if (screen == SCR_VIEW) {
+			body_fill(1);
+		}
+		check_timer();
 	}
-	screen = SCR_NONE;
-	show_status();
-	setup_run(app_main, 0, 0);
-	SetFocus(app_main);
-	mail_start();
+	mail_modal(0);
+	focus_back();
+}
+
+/* ---- Check for mail ---- */
+
+static void
+check_timer(void)
+{
+	KillTimer(app_main, TIMER_CHECK);
+	if (prefs_check_ms() != 0) {
+		SetTimer(app_main, TIMER_CHECK, 1000, NULL);
+	}
+}
+
+/*
+ * When due, the same sync as Shift+N, but only on the list or a message
+ * with nothing over them: no menu, box, dialog, compose or progress
+ * dialog, and the tick straight from the main message loop (a menu or a
+ * box runs its own). A failure goes in the status bar; it tries again next time.
+ */
+static void
+check_tick(void)
+{
+	unsigned long wait = prefs_check_ms();
+	char s[40];
+	int err;
+
+	if (!idle_tick || wait == 0 || !ready || !cache_ok || loading || prog_busy() || compose_active()
+		|| modal_up() || g_on || (screen != SCR_LIST && screen != SCR_VIEW)
+		|| GetForegroundWindow() != app_main || GetCapture() != NULL)
+	{
+		return;
+	}
+	if ((unsigned long)(GetTickCount() - synced_at) < wait) {
+		return;
+	}
+	applog("Timed check");
+	timed = 1;
+	err = reload();
+	timed = 0;
+	synced_at = GetTickCount();
+	if (err == PM_OK) {
+		sprintf(s, "Timed check: %d new", V.newn);
+		applog(s);
+	}
 }
 
 int
@@ -1969,6 +2116,8 @@ start(void)
 	if (!pm_eng_rand()) {
 		applog("No random generator");
 	}
+	prefs_load();
+	set_body_font();
 	if (acct_count() == 0) {
 		applog("First run");
 		if (setup_run(app_main, 0, 1) != IDOK) {
@@ -1978,7 +2127,8 @@ start(void)
 		}
 		SetFocus(app_main);
 	}
-	mail_start();
+	mail_start(remembered(), !prefs.no_launch);
+	check_timer();
 }
 
 /* ---- keys ---- */
@@ -2027,7 +2177,7 @@ g_key(WCHAR c)
 }
 
 enum { K_NONE, K_UP, K_DOWN, K_PGUP, K_PGDN, K_TOP, K_END, K_OPEN, K_BACK, K_SPACE,
-	K_OLDER, K_NEWER, K_SYNC, K_GO, K_TAB, K_COMPOSE, K_REPLY, K_REPLYALL, K_FORWARD, K_ARCHIVE, K_DELETE, K_LABEL, K_READ, K_UNREAD };
+	K_OLDER, K_NEWER, K_SYNC, K_GO, K_TAB, K_BACKTAB, K_COMPOSE, K_REPLY, K_REPLYALL, K_FORWARD, K_ARCHIVE, K_DELETE, K_LABEL, K_READ, K_UNREAD };
 
 /* k: a K_*, or -1 for a double tap on the list (open what's selected). */
 static void
@@ -2054,6 +2204,10 @@ act(int k)
 	}
 	if (k != K_NONE) {
 		status_err = 0;
+	}
+	if ((k == K_TAB || k == K_BACKTAB) && acct_n >= 2 && screen != SCR_NONE) {
+		switch_account(k == K_TAB ? 1 : -1);
+		return;
 	}
 	if (k == K_COMPOSE && screen != SCR_NONE) {
 		write_new();
@@ -2193,7 +2347,7 @@ vkey(WPARAM vk)
 	case VK_BACK:
 		return K_BACK;
 	case VK_TAB:
-		return K_TAB;
+		return shift_down() ? K_BACKTAB : K_TAB;
 	default:
 		return K_NONE;
 	}
@@ -2309,6 +2463,10 @@ on_key(HWND from, UINT msg, WPARAM wp)
 		g_key((WCHAR)wp);
 		return 1;
 	}
+	if (wp == '?') {
+		mail_help(app_main);
+		return 1;
+	}
 	act(ckey((WCHAR)wp));
 	return 1;
 }
@@ -2330,7 +2488,7 @@ body_tap(int y)
 	}
 	last = (int)SendMessageW(body, EM_GETLINECOUNT, 0, 0) - 1;
 	pos = SendMessageW(body, EM_POSFROMCHAR, (WPARAM)SendMessageW(body, EM_LINEINDEX, (WPARAM)last, 0), 0);
-	if (pos != -1 && y >= (short)HIWORD(pos) && y < (short)HIWORD(pos) + text_h) {
+	if (pos != -1 && y >= (short)HIWORD(pos) && y < (short)HIWORD(pos) + body_h) {
 		PostMessageW(app_main, WM_COMMAND, ID_REST, 0);
 	}
 }
@@ -2369,8 +2527,23 @@ subclass(HWND w)
 
 /* ---- the window ---- */
 
-static int modal;        /* message boxes and dialogs up */
-static int quit_wanted;  /* a close came while one was */
+/* The message text in the Message font, and body_h its line height. */
+static void
+set_body_font(void)
+{
+	HFONT f = prefs.font == PREFS_FONT_LARGE && f_large != NULL ? f_large : app_ui;
+	TEXTMETRICW tm;
+	HDC dc;
+
+	SendMessageW(body, WM_SETFONT, (WPARAM)f, TRUE);
+	dc = GetDC(body);
+	SelectObject(dc, f);
+	GetTextMetricsW(dc, &tm);
+	ReleaseDC(body, dc);
+	body_h = tm.tmHeight + tm.tmExternalLeading;
+	SendMessageW(body, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(4, 2));
+}
+
 
 /* Brackets a box that runs its own loop; a close that came meanwhile is done once the last returns. */
 void
@@ -2403,21 +2576,12 @@ quit(void)
 void
 mail_help(HWND owner)
 {
-	MessageBoxW(owner,
-		L"j or n, k or p: older, newer\n"
-		L"Enter or o: open, or load the rest at the end of a message\n"
-		L"Space: a page down, then load the rest\n"
-		L"Escape, Backspace or u: back to the list\n"
-		L"Tab: the labels and the list\n"
-		L"Shift+N: get mail\n"
-		L"E: archive, D or #: delete, L: label\n"
-		L"Shift+I, Shift+U: mark read, unread\n"
-		L"G then I, L, T or A: Inbox, labels, Sent, All Mail\n"
-		L"C: new message, R: reply, A: reply to all, F: forward\n"
-		L"G then D: the newest draft\n"
-		L"Writing: Tab next field, Ctrl+Enter send, Ctrl+S save draft, Escape close\n"
-		L"Ctrl+T: the account",
-		L"pMail keys", MB_OK);
+	mail_modal(1);
+	help_keys(owner);
+	mail_modal(0);
+	if (owner == app_main) {
+		focus_back();
+	}
 }
 
 static void
@@ -2468,6 +2632,18 @@ command(int id)
 		break;
 	case ID_OPTIONS:
 		accounts();
+		break;
+	case ID_PREFS:
+		preferences();
+		break;
+	case ID_KEYS:
+		mail_help(app_main);
+		break;
+	case ID_ABOUT:
+		mail_modal(1);
+		help_about(app_main);
+		mail_modal(0);
+		focus_back();
 		break;
 	case ID_ARCHIVE:
 	case ID_DELETE:
@@ -2552,8 +2728,8 @@ static HWND
 make_bar(HWND w, int id, int view)
 {
 	static const WCHAR *const list_file[] = {
-		MI(L"&Open\tEnter", ID_OPEN), SEP, MI(L"&Account...\tCtrl+T", ID_OPTIONS), SEP,
-		MI(L"E&xit", ID_EXIT), NULL
+		MI(L"&Open\tEnter", ID_OPEN), SEP, MI(L"&Accounts...\tCtrl+T", ID_OPTIONS),
+		MI(L"&Preferences...", ID_PREFS), SEP, MI(L"E&xit", ID_EXIT), NULL
 	};
 	static const WCHAR *const view_file[] = {
 		MI(L"&Load the Rest\tEnter", ID_REST), SEP, MI(L"&Previous\tK", ID_PREV),
@@ -2571,6 +2747,9 @@ make_bar(HWND w, int id, int view)
 		MI(L"&New Message\tC", ID_NEW), MI(L"&Reply\tR", ID_REPLY), MI(L"Reply to A&ll\tA", ID_REPLYALL),
 		MI(L"&Forward\tF", ID_FORWARD), SEP, ACTIONS, NULL
 	};
+	static const WCHAR *const help[] = {
+		MI(L"&Keys...\t?", ID_KEYS), MI(L"&About pMail...", ID_ABOUT), NULL
+	};
 	static const WCHAR *const labels[] = {
 		MI(L"&Inbox\tG I", ID_INBOX), MI(L"&Sent\tG T", ID_SENT), MI(L"&All Mail\tG A", ID_ALLMAIL), SEP,
 		MI(L"All &Labels...\tG L", ID_LABELS), MI(L"&Refresh Labels", ID_REFRESH), NULL
@@ -2587,6 +2766,7 @@ make_bar(HWND w, int id, int view)
 	if (!view) {
 		AppendMenuW(menu, MF_POPUP | MF_STRING, (UINT)popup(labels), L"&Labels");
 	}
+	AppendMenuW(menu, MF_POPUP | MF_STRING, (UINT)popup(help), L"&Help");
 	bar = CommandBar_Create(app_inst, w, id);
 	/* With no instance the menu argument is the menu's handle. */
 	CommandBar_InsertMenubarEx(bar, NULL, (LPTSTR)menu, 0);
@@ -2721,6 +2901,11 @@ make_fonts(void)
 	ReleaseDC(NULL, dc);
 	text_h = tm.tmHeight + tm.tmExternalLeading;
 	f_bold = CreateFontIndirectW(&lf);
+	/* Message font Large: the same face a third taller, for the message text. */
+	lf.lfHeight = tm.tmHeight * 4 / 3;
+	lf.lfWeight = FW_NORMAL;
+	f_large = CreateFontIndirectW(&lf);
+	body_h = text_h;
 }
 
 static LRESULT CALLBACK
@@ -2750,6 +2935,9 @@ wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 	case WM_TIMER:
 		if (wp == TIMER_G) {
 			g_done();
+		} else if (wp == TIMER_CHECK) {
+			check_tick();
+			idle_tick = 0;
 		}
 		return 0;
 	case WM_LBUTTONDOWN:
@@ -2846,7 +3034,10 @@ WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
 	UpdateWindow(w);
 	while (GetMessageW(&m, NULL, 0, 0)) {
 		TranslateMessage(&m);
+		/* A timed check only from here, not from a menu's or a box's own loop. */
+		idle_tick = m.message == WM_TIMER && m.hwnd == w && m.wParam == TIMER_CHECK;
 		DispatchMessageW(&m);
+		idle_tick = 0;
 	}
 	return (int)m.wParam;
 }

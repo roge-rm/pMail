@@ -5,6 +5,7 @@
 
 #include "app.h"
 #include "pm_plat.h"
+#include "plat_ce.h"
 
 #define STORE      "pMail Accounts"
 #define FIXED      8          /* bytes before the strings */
@@ -400,4 +401,89 @@ acct_note_dhe(int i, const char *address, unsigned long t)
 	}
 	acct_wipe(a);
 	LocalFree(a);
+}
+
+int
+acct_find(const char *address)
+{
+	ce_acct *a;
+	int i, n = acct_count(), at = -1;
+
+	a = (ce_acct *)LocalAlloc(LMEM_FIXED, sizeof *a);
+	if (a == NULL || address[0] == 0) {
+		if (a != NULL) {
+			LocalFree(a);
+		}
+		return -1;
+	}
+	for (i = 0; i < n && at < 0; i++) {
+		if (acct_load(i, a) == PM_OK && same_address(a->address, address)) {
+			at = i;
+		}
+		acct_wipe(a);
+	}
+	LocalFree(a);
+	return at;
+}
+
+int
+acct_delete(int i)
+{
+	unsigned char *p;
+	unsigned long size;
+	long h, n, j;
+	int err = PM_OK;
+
+	p = (unsigned char *)LocalAlloc(LMEM_FIXED, REC_MAX);
+	if (p == NULL) {
+		return PM_ERR_NOMEM;
+	}
+	h = pm_plat_store_open(STORE);
+	if (h < 0) {
+		LocalFree(p);
+		return (int)h;
+	}
+	n = pm_plat_store_count(h);
+	if (i < 0 || i >= n) {
+		err = PM_ERR_PARAM;
+	}
+	for (j = i + 1; err == PM_OK && j < n; j++) {
+		err = pm_plat_store_get(h, (unsigned long)j, p, REC_MAX, &size);
+		if (err == PM_OK && size > REC_MAX) {
+			err = PM_ERR_STORE;
+		}
+		if (err == PM_OK) {
+			err = pm_plat_store_put(h, (unsigned long)(j - 1), p, size, NULL, 0);
+		}
+	}
+	if (err == PM_OK) {
+		/* The last record's file holds the passwords: zeros over it first. */
+		memset(p, 0, REC_MAX);
+		if (pm_plat_store_get(h, (unsigned long)(n - 1), NULL, 0, &size) == PM_OK && size <= REC_MAX) {
+			pm_plat_store_write(h, (unsigned long)(n - 1), 0, p, size);
+		}
+		err = pm_plat_store_cut(h, (unsigned long)(n - 1));
+	}
+	pm_plat_store_close(h);
+	memset(p, 0, REC_MAX);
+	LocalFree(p);
+	return err;
+}
+
+void
+acct_cache_delete(const char *address)
+{
+	unsigned long h = address_hash(address);
+	char name[40];
+
+	sprintf(name, "pMail Cache %08lx", h);
+	pm_ce_store_delete(name);
+	sprintf(name, "pMail Queue %08lx", h);
+	pm_ce_store_delete(name);
+	sprintf(name, "pMail Labels %08lx", h);
+	pm_ce_store_delete(name);
+	acct_tickets_name(address, name);
+	pm_eng_pair_wipe(name);
+	pm_ce_store_delete(name);
+	compose_drafts_delete(address);
 }

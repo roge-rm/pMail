@@ -66,6 +66,23 @@ applog(const char *s)
 	written += (unsigned long)len;
 }
 
+int
+applog_beside(const WCHAR *name)
+{
+	WCHAR p[MAX_PATH];
+	int i;
+
+	GetModuleFileNameW(app_inst, p, MAX_PATH);
+	for (i = wcslen(p); i > 0 && p[i] != L'\\'; i--) {
+	}
+	if (i + 2 + (int)wcslen(name) >= MAX_PATH) {
+		return 0;
+	}
+	p[i] = L'\\';
+	wcscpy(p + i + 1, name);
+	return GetFileAttributesW(p) != 0xffffffffUL;
+}
+
 void
 applog_close(void)
 {

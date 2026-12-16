@@ -2,7 +2,8 @@
  * pMail for Windows CE 2.0 (the HP 360LX): what the app's files share.
  * ce/pmail.c is the main window (the labels, the list and the message),
  * ce/compose_ce.c writing mail, ce/setup_ce.c the account form, ce/prog_ce.c the progress dialog,
- * ce/acct_ce.c the accounts and ce/applog.c the log.
+ * ce/acct_ce.c the accounts, ce/prefs_ce.c Preferences, ce/help_ce.c the keys
+ * and About, and ce/applog.c the log.
  */
 #ifndef APP_H
 #define APP_H
@@ -77,6 +78,12 @@ typedef struct {
 #define acct_paired(a)  ((a)->via == PM_VIA_HELPER && (a)->pair_id[0] != 0)
 
 int acct_count(void);
+/* The account with this address (case aside), -1 if none. */
+int acct_find(const char *address);
+/* Takes account i out, the ones after it moving up. PM_OK or the store's error. */
+int acct_delete(int i);
+/* Deletes the address's cache, queue, labels, tickets and drafts. None may be open. */
+void acct_cache_delete(const char *address);
 /* PM_OK, PM_ERR_NOENT or PM_ERR_STORE (a record that can't be read). */
 int acct_load(int i, ce_acct *a);
 /* i == acct_count() adds one. PM_OK or the store's error. */
@@ -95,6 +102,8 @@ void acct_tickets_name(const char *address, char *name);
 void applog_open(void);
 void applog(const char *s);
 void applog_close(void);
+/* A file of this name beside the exe (a test's card)? */
+int applog_beside(const WCHAR *name);
 
 /* ---- the progress dialog (prog_ce.c) ---- */
 
@@ -119,6 +128,51 @@ void prog_fail(const char *msg);
 /* Account i (i == acct_count() for a new one): IDOK once saved, IDCANCEL if not. */
 int setup_run(HWND owner, int i, int first_run);
 
+/* Account list (File > Accounts): New, Edit and Delete; i is the one to select. */
+void setup_list(HWND owner, int i);
+
+/* ---- Preferences (prefs_ce.c) ---- */
+
+/*
+ * The Palm's app preferences record (palm/prefs.h), byte for byte, as
+ * record 0 of the "pMail Prefs" store: the version, then the fields. Only
+ * added at the end with 0 the default, so a shorter record reads with the
+ * defaults past its end. List rows and Action buttons are kept but unused
+ * here. Record 1 is the address of the account last shown.
+ */
+#define PREFS_VERSION     3
+#define PREFS_FONT_NORMAL 0
+#define PREFS_FONT_LARGE  1
+
+typedef struct {
+	unsigned char list_one;   /* List rows (OS 5) */
+	unsigned char pad;
+	unsigned char no_launch;  /* Get mail at launch: 1 off */
+	unsigned char no_mark;    /* Mark as read when opened: 1 off */
+	unsigned char confirm;    /* Confirm before delete: 1 on */
+	unsigned char font;       /* Message font, PREFS_FONT_* */
+	unsigned char check_min;  /* Check for mail: minutes, 0 off */
+	unsigned char pad2;
+	unsigned char action;     /* Action buttons (Palm only) */
+} ce_prefs;
+
+extern ce_prefs prefs;
+
+void prefs_load(void);
+void prefs_save(void);
+/* The account last shown, "" for none; and setting it. */
+void prefs_acct_get(char *address, int max);
+void prefs_acct_set(const char *address);
+/* The Preferences dialog: IDOK once saved. */
+int prefs_run(HWND owner);
+/* Check for mail's time in ms (minutes, or seconds with pmail-fast.txt beside the exe), 0 off. */
+unsigned long prefs_check_ms(void);
+
+/* ---- the keys and About (help_ce.c) ---- */
+
+void help_keys(HWND owner);
+void help_about(HWND owner);
+
 /* ---- the main window (pmail.c) ---- */
 
 /* Connect, log in and out with a, for setup; server gets the server's words. */
@@ -135,7 +189,7 @@ const char *mail_net_fail(void);
 void mail_cover(int on);
 /* Compose has closed (or didn't open): the list or message again, with note in the status bar. */
 void mail_compose_done(const char *note, int err);
-/* The box of pMail's keys. */
+/* The keys dialog. */
 void mail_help(HWND owner);
 
 /* ---- writing mail (compose_ce.c) ---- */
@@ -157,6 +211,8 @@ void compose_focus(void);
 void compose_stop(void);
 /* Drafts kept for the account at address. */
 int compose_drafts(const char *address);
+/* Deletes the drafts of the account at address. */
+void compose_drafts_delete(const char *address);
 
 /* ---- text helpers (pmail.c) ---- */
 

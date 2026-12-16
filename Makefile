@@ -182,13 +182,16 @@ CE_LINK   = $(CE_WINE) "$(CE_BIN)\LINK.EXE" /nologo /subsystem:windowsce,2.00 /m
             /entry:WinMain /nodefaultlib
 win = $(subst /,\\,$(1))
 
-# The app: ce/pmail.c (the main window), compose_ce.c, setup_ce.c, prog_ce.c, acct_ce.c and
-# applog.c over the mail engine in core.lib, with plat_ce.c and the C library.
-CE_APP_OBJ = $(patsubst %,$(CEB)/%.obj,pmail compose_ce setup_ce prog_ce acct_ce applog plat_ce)
+# The app: ce/pmail.c (the main window), compose_ce.c, setup_ce.c, prog_ce.c, acct_ce.c,
+# prefs_ce.c, help_ce.c and applog.c over the mail engine in core.lib, with plat_ce.c and the
+# C library. About shows the Palm's version, VERSION ID 1 in palm/pMail.rcp.
+CE_APP_OBJ = $(patsubst %,$(CEB)/%.obj,pmail compose_ce setup_ce prog_ce acct_ce prefs_ce help_ce applog plat_ce)
+CE_VERSION := $(shell sed -n 's/^VERSION ID 1 "\(.*\)"/\1/p' palm/pMail.rcp)
 
+$(CEB)/help_ce.obj: palm/pMail.rcp
 $(CE_APP_OBJ): $(CEB)/%.obj: ce/%.c $(wildcard ce/*.h ce/libc/*.h core/*.h) | $(CEB)
 	$(CE_DIRECT) /I$(call win,$(MBEDTLS)/include) /Ice\\libc /DMBEDTLS_CONFIG_FILE=\"pm_mbedtls_config.h\" \
-	  /DPM_BUILD_TIME=$(BUILD_TIME)UL /Fo$(call win,$@) $(call win,$<)
+	  /DPM_BUILD_TIME=$(BUILD_TIME)UL /DPM_VERSION=\"$(CE_VERSION)\" /Fo$(call win,$@) $(call win,$<)
 
 $(CEB)/%.lib: ce/%.def | $(CEB)
 	$(CE_WINE) "$(CE_BIN)\LIB.EXE" /nologo /machine:SH3 /def:$(call win,$<) /out:$(call win,$@)
