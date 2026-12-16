@@ -39,6 +39,8 @@
 	"pMail tries again at the next unlock."
 /* The clock ran this many seconds past the tick count between two checks: the device slept. */
 #define SLEEP_S     60
+/* PBKDF2 for a new passphrase: an unlock takes about 2 s on the SH3 in Frond (the Dana about 1.5 s). */
+#define LOCK_ITER   3000UL
 
 enum { M_LOCK, M_SET, M_CHANGE, M_REMOVE };
 enum { R_NONE, R_DONE, R_CANCEL, R_QUIT, R_AGAIN };
@@ -140,8 +142,8 @@ static int
 db_write(int with_old)
 {
 	unsigned char buf[REC_MAX];
-	unsigned long len;
-	long h;
+	unsigned long len, n;
+	long h, count;
 	int err;
 
 	if (!pm_lock_key_ok(&key)) {
@@ -163,8 +165,15 @@ db_write(int with_old)
 	h = pm_plat_store_open(STORE);
 	err = h < 0 ? (int)h : PM_OK;
 	if (h >= 0) {
-		if (pm_plat_store_count(h) < 1) {
+		/* The record db_read takes is never the one written first, so a failed write leaves it. */
+		count = pm_plat_store_count(h);
+		if (count < 1) {
 			err = pm_plat_store_put(h, 0, buf, len, NULL, 0);
+		} else if (count > 1 && pm_plat_store_get(h, 1, NULL, 0, &n) == PM_OK && rec_whole(n)) {
+			err = pm_plat_store_put(h, 0, buf, len, NULL, 0);
+			if (err == PM_OK) {
+				pm_plat_store_cut(h, 1);
+			}
 		} else {
 			err = pm_plat_store_put(h, 1, buf, len, NULL, 0);
 			if (err == PM_OK && pm_plat_store_put(h, 0, buf, len, NULL, 0) == PM_OK) {
@@ -694,6 +703,7 @@ do_unlock(HWND d)
 	if (err == PM_OK) {
 		unlocked = 1;
 		due = 0;
+		slept = 0;
 		finish();
 	}
 	prog_end();
@@ -816,6 +826,15 @@ do_set(HWND d)
 		goto done;
 	}
 	prog_begin("Passphrase");
+	if (ui->mode == M_CHANGE && have_old) {
+		/* The old key of a change cut short would be lost: that change is finished first. */
+		settle(secrets_due());
+		if (have_old) {
+			prog_end();
+			say_note(d, "Last change not finished, storage may be full");
+			goto done;
+		}
+	}
 	if (ui->mode == M_CHANGE) {
 		err = check(pass[0], &k0);
 		if (err != PM_OK) {
@@ -828,7 +847,7 @@ do_set(HWND d)
 		}
 	}
 	prog_stage("Setting the passphrase");
-	err = pm_eng_create(nrec, PM_LOCK_ITER, pass[np], strlen(pass[np]), &k1);
+	err = pm_eng_create(nrec, LOCK_ITER, pass[np], strlen(pass[np]), &k1);
 	if (err != PM_OK) {
 		prog_end();
 		if (err != PM_ERR_CANCEL) {
@@ -877,6 +896,9 @@ do_set(HWND d)
 	settle(reseal_all(have_old ? &old : NULL));
 	prog_end();
 	ui->msg = 0;
+	for (i = 0; i < ui->nfld; i++) {
+		SetWindowTextW(GetDlgItem(d, ID_PASS1 + i), L"");
+	}
 	EndDialog(d, R_DONE);
 done:
 	memset(pass, 0, sizeof pass);
@@ -944,6 +966,7 @@ do_remove(HWND d)
 	}
 	prog_end();
 	if (err == PM_OK) {
+		SetWindowTextW(GetDlgItem(d, ID_PASS1), L"");
 		EndDialog(d, R_DONE);
 	} else if (err != PM_ERR_CANCEL) {
 		clear_field(d, 0);
@@ -1146,7 +1169,9 @@ lock_check(void)
 	unsigned long wall = pm_plat_time(), ms;
 
 	/* GetTickCount stops while CE is off and the clock doesn't: a jump between two checks is a sleep. */
-	if (tick_was != 0 && wall > wall_was && wall - wall_was > (t - tick_was) / 1000 + SLEEP_S) {
+	if (tick_was != 0 && wall > wall_was && wall - wall_was > (t - tick_was) / 1000 + SLEEP_S
+		&& have && !due && unlocked)
+	{
 		slept = 1;
 	}
 	tick_was = t;

@@ -751,7 +751,7 @@ ed_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 	if (msg == WM_SETFOCUS) {
 		last_k = k;
 	}
-	if ((msg == WM_KEYDOWN || msg == WM_CHAR) && on_key(k, msg, wp)) {
+	if ((msg == WM_KEYDOWN || msg == WM_CHAR) && (lock_due() || on_key(k, msg, wp))) {
 		return 0;
 	}
 	return CallWindowProcW(old_ed[k], w, msg, wp, lp);
@@ -853,12 +853,14 @@ compose_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
 	switch (msg) {
 	case WM_COMMAND:
-		if (LOWORD(wp) >= C_SEND && LOWORD(wp) <= C_SELALL) {
+		if (LOWORD(wp) >= C_SEND && LOWORD(wp) <= C_SELALL && !lock_due()) {
 			command(LOWORD(wp));
 		}
 		return 0;
 	case WM_SETFOCUS:
-		compose_focus();
+		if (!lock_due()) {
+			compose_focus();
+		}
 		return 0;
 	case WM_HELP:
 		if (!prog_busy()) {

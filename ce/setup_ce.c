@@ -491,7 +491,7 @@ save(HWND d)
 {
 	ce_acct *a;
 	char server[PM_IMAP_TEXT], s[200 + PM_IMAP_TEXT];
-	int err;
+	int err, i;
 
 	st->note[0] = 0;
 	a = (ce_acct *)LocalAlloc(LMEM_FIXED, sizeof *a);
@@ -504,6 +504,17 @@ save(HWND d)
 		return;
 	}
 	note(d);
+	i = acct_find(a->address);
+	if (i >= 0 && i != st->idx) {
+		applog("Setup: address already has an account");
+		MessageBoxW(d, L"There's already an account with this address.", L"Account",
+			MB_OK | MB_ICONEXCLAMATION);
+		SetFocus(item(d, ID_ADDR));
+		SendMessageW(item(d, ID_ADDR), EM_SETSEL, 0, -1);
+		acct_wipe(a);
+		LocalFree(a);
+		return;
+	}
 	if (!st->editing || !same_conn(a, &st->orig)) {
 		if (st->editing && acct_paired(&st->orig) && (strcmp(a->pair_id, st->orig.pair_id) != 0
 			|| memcmp(a->pair_key, st->orig.pair_key, sizeof a->pair_key) != 0))
@@ -857,6 +868,8 @@ list_delete(HWND d, int i)
 	if (MessageBoxW(d, w, L"Delete", MB_YESNO | MB_ICONQUESTION) == IDYES) {
 		if (a->address[0] != 0) {
 			acct_cache_delete(a->address);
+		} else {
+			applog("Accounts: address unreadable, its mail kept");
 		}
 		err = acct_delete(i);
 		sprintf(s, "Accounts: deleted %d: %d", i + 1, err);

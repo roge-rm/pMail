@@ -546,9 +546,15 @@ acct_delete(int i)
 void
 acct_cache_delete(const char *address)
 {
-	unsigned long h = address_hash(address);
+	unsigned long h;
 	char name[40];
 
+	/* Every empty address hashes the same: no stores to go. */
+	if (address[0] == 0) {
+		applog("No address, no mail deleted");
+		return;
+	}
+	h = address_hash(address);
 	sprintf(name, "pMail Cache %08lx", h);
 	pm_ce_store_delete(name);
 	sprintf(name, "pMail Queue %08lx", h);

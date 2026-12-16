@@ -95,6 +95,7 @@ static int unlocking;            /* the unlock dialog is up */
 static HWND cover;               /* "pMail is locked" over the window while it's locked */
 static HWND hidden[HIDDEN_MAX];  /* the controls the cover hid */
 static int nhidden;
+static int laid_late;             /* layout() came while covered */
 static int screen = SCR_NONE;
 static int nhdr, sel, cur, lsel, unread;
 static int vh_rows[4], vh_n;   /* the message header's VH_* rows */
@@ -688,6 +689,11 @@ layout(void)
 	RECT r, s;
 	int top, bottom, w, view = screen == SCR_VIEW;
 
+	/* Nothing shows over the cover; cover_set(0) lays out again. */
+	if (cover != NULL) {
+		laid_late = 1;
+		return;
+	}
 	GetClientRect(app_main, &r);
 	SendMessageW(sbar, WM_SIZE, 0, 0);
 	GetWindowRect(sbar, &s);
@@ -2067,7 +2073,7 @@ check_tick(void)
 	char s[40];
 	int err;
 
-	if (!idle_tick || wait == 0 || !ready || !cache_ok || loading || prog_busy() || compose_active()
+	if (!idle_tick || wait == 0 || lock_due() || !ready || !cache_ok || loading || prog_busy() || compose_active()
 		|| modal_up() || g_on || (screen != SCR_LIST && screen != SCR_VIEW)
 		|| GetForegroundWindow() != app_main || GetCapture() != NULL)
 	{
@@ -2128,6 +2134,8 @@ cover_set(int on)
 		if (cover != NULL) {
 			SendMessageW(cover, WM_SETFONT, (WPARAM)(f_bold != NULL ? f_bold : app_ui), 0);
 		}
+		/* No hidden control keeps the keys. */
+		SetFocus(app_main);
 		UpdateWindow(app_main);
 	} else if (!on && cover != NULL) {
 		DestroyWindow(cover);
@@ -2136,6 +2144,10 @@ cover_set(int on)
 			ShowWindow(hidden[i], SW_SHOW);
 		}
 		nhidden = 0;
+		if (laid_late && !compose_active()) {
+			layout();
+		}
+		laid_late = 0;
 	}
 }
 
@@ -2681,7 +2693,7 @@ sub_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 	WNDPROC old = w == lv ? old_lv : w == pane ? old_pane : old_body;
 	LRESULT r;
 
-	if ((msg == WM_KEYDOWN || msg == WM_CHAR) && on_key(w, msg, wp)) {
+	if ((msg == WM_KEYDOWN || msg == WM_CHAR) && (lock_due() || on_key(w, msg, wp))) {
 		return 0;
 	}
 	if (msg == WM_PASTE || msg == WM_CUT || msg == WM_CLEAR || msg == WM_UNDO) {
@@ -3104,6 +3116,10 @@ wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 		start();
 		return 0;
 	case WM_SETFOCUS:
+		/* Locked, the keys stay with the main window. */
+		if (cover != NULL || lock_due()) {
+			return 0;
+		}
 		if (compose_active()) {
 			compose_focus();
 		} else if (screen == SCR_LIST) {
