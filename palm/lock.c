@@ -1070,6 +1070,15 @@ do_set(FormPtr f)
 		return;
 	}
 	prog_begin("Passphrase");
+	if (ui->mode == M_CHANGE && have_old) {
+		/* The old key of a change cut short would be lost: that change is finished first. */
+		settle(secrets_due());
+		if (have_old) {
+			prog_end();
+			say_note("Last change not finished, storage may be full");
+			return;
+		}
+	}
 	err = PM_OK;
 	if (ui->mode == M_CHANGE) {
 		err = check(ui->pass[0], &k0);
