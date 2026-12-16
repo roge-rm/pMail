@@ -13,7 +13,7 @@
  *   fake_helper P   imap-fake.py speaking TLS1 itself (behind pskserver on 4444)
  *   pair ID KEY     pskserver's identity and pairing key
  *   silent P        a server that takes the connection and says nothing
- *   only NAME ...   just these steps ("ir" runs only when named)
+ *   only NAME ...   just these steps ("ir" and "irdirect" run only when named)
  *
  * Each step prints "net NAME: passed" or "net NAME: FAILED ...", with the
  * engine's and the platform's log lines before it.
@@ -318,6 +318,51 @@ step_ir(void)
 	printf("  IR dial: %d in %lu ms\n", err, pm_plat_msec() - t);
 	sprintf(why, "dial gave %d", err);
 	result("ir", err == PM_OK, why);
+}
+
+static void step_direct(void);
+
+/*
+ * The IR route as the ROM has it: a Direct Connection entry on "Infrared Port",
+ * dialled to Frond's IR phone (CLIENT, CLIENTSERVER, then PPP to slirp). Then
+ * the direct step's sync and send over that link, and a hang-up.
+ */
+#define IRD_ENTRY "pMail IR direct"
+
+static void
+step_irdirect(void)
+{
+	char list[200], why[80];
+	unsigned long t;
+	int n, err;
+
+	n = pm_ce_ras_entries(list, sizeof list);
+	printf("  Remote Networking entries (%d): %s\n", n, list);
+	err = pm_ce_ras_make(IRD_ENTRY, "direct", "Infrared Port", "");
+	printf("  made entry %s on Infrared Port: %d\n", IRD_ENTRY, err);
+	t = pm_plat_msec();
+	err = pm_ce_net_open(IRD_ENTRY, 90000UL);
+	printf("  IR direct dial: %d in %lu ms\n", err, pm_plat_msec() - t);
+	sprintf(why, "dial gave %d", err);
+	result("irdirect", err == PM_OK, why);
+	if (err != PM_OK) {
+		return;
+	}
+	step_direct();
+	t = pm_plat_msec();
+	pm_ce_net_close();
+	printf("  IR hang up: link %s after %lu ms\n",
+		pm_ce_link_state() == PM_CE_LINK_UP ? "still up" : "down", pm_plat_msec() - t);
+	/* Dial again on the same IrCOMM connection. */
+	t = pm_plat_msec();
+	err = pm_ce_net_open(IRD_ENTRY, 90000UL);
+	printf("  IR direct dial again: %d in %lu ms\n", err, pm_plat_msec() - t);
+	sprintf(why, "second dial gave %d", err);
+	result("irdirect-again", err == PM_OK, why);
+	if (err == PM_OK) {
+		step_direct();
+		pm_ce_net_close();
+	}
 }
 
 /* Direct TLS to the fake IMAP server: a sync, then a send through the fake SMTP. */
@@ -628,6 +673,9 @@ main(int argc, char **argv)
 	/* Only when named: it needs Frond's --irda phone. */
 	if (strstr(cfg.only, "ir") != NULL && want("ir")) {
 		step_ir();
+	}
+	if (strstr(cfg.only, "irdirect") != NULL && want("irdirect")) {
+		step_irdirect();
 	}
 	if (want("dial")) {
 		step_dial();
