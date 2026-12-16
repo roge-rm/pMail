@@ -836,7 +836,7 @@ make_controls(void)
 		l = child(L"STATIC", labels[k], SS_LEFT | SS_NOPREFIX, 0);
 		MoveWindow(l, 4, top + k * row + 3, LABEL_W - 4, row - 4, FALSE);
 		ed[k] = child(L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, IDC_FIELD + k);
-		MoveWindow(ed[k], LABEL_W, top + k * row, r.right - LABEL_W - 2, row - 1, FALSE);
+		MoveWindow(ed[k], LABEL_W, top + k * row, r.right - LABEL_W - 4, row - 1, FALSE);
 	}
 	top += 3 * row + 1;
 	ed[F_BODY] = child(L"EDIT", L"", WS_BORDER | WS_VSCROLL | WS_TABSTOP | ES_MULTILINE | ES_AUTOVSCROLL

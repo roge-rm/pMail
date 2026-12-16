@@ -228,8 +228,8 @@ init(HWND d)
 	/* The lock: the buttons apply at once, Lock after and Encrypt the cache on OK. */
 	r = 0;
 	make(d, L"STATIC", L"Passphrase", SS_LEFT, ID_L_PASS, LLX, ROW_Y(r) + 3, LCX - LLX - 4, 16);
-	make(d, L"BUTTON", L"Set...", WS_TABSTOP | BS_PUSHBUTTON, ID_PASS, LCX, ROW_Y(r), 64, ROW_H);
-	make(d, L"BUTTON", L"Remove", WS_TABSTOP | BS_PUSHBUTTON, ID_REMOVE, LCX + 70, ROW_Y(r), 60, ROW_H);
+	make(d, L"BUTTON", L"Set...", WS_TABSTOP | BS_PUSHBUTTON, ID_PASS, LCX, ROW_Y(r), 62, ROW_H);
+	make(d, L"BUTTON", L"Remove", WS_TABSTOP | BS_PUSHBUTTON, ID_REMOVE, LCX + 66, ROW_Y(r), 62, ROW_H);
 	r++;
 	make(d, L"STATIC", L"Lock after", SS_LEFT, ID_L_IDLE, LLX, ROW_Y(r) + 3, LCX - LLX - 4, 16);
 	combo(d, ID_IDLE, LCX, r++, min_names, 4, 0);

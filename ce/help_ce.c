@@ -76,7 +76,7 @@ keys_init(HWND d)
 	centre(d, 440, 200);
 	GetClientRect(d, &cr);
 	l = CreateWindowExW(0, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | LVS_REPORT
-		| LVS_SINGLESEL | LVS_NOSORTHEADER, 2, 2, cr.right - 4, cr.bottom - 4, d, (HMENU)IDC_KEYS,
+		| LVS_SINGLESEL | LVS_NOSORTHEADER, 4, 4, cr.right - 8, cr.bottom - 8, d, (HMENU)IDC_KEYS,
 		app_inst, NULL);
 	SendMessageW(l, WM_SETFONT, (WPARAM)app_ui, 0);
 	SendMessageW(l, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_FULLROWSELECT);

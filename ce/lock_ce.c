@@ -639,8 +639,8 @@ init(HWND d)
 	make(d, L"STATIC", "", SS_LEFT | SS_NOPREFIX, ID_NOTE, EX, ROW_Y(ui->nfld) + 1, EW, 16);
 	ch = ROW_Y(ui->nfld) + 20;
 	if (ui->mode == M_LOCK) {
-		make(d, L"BUTTON", "Quit", WS_TABSTOP | BS_PUSHBUTTON, ID_QUIT, EX, ch, 80, 22);
-		make(d, L"BUTTON", "Start again", WS_TABSTOP | BS_PUSHBUTTON, ID_AGAIN, EX + 88, ch, 100, 22);
+		make(d, L"BUTTON", "Quit", WS_TABSTOP | BS_PUSHBUTTON, ID_QUIT, EX, ch, 92, 22);
+		make(d, L"BUTTON", "Start again", WS_TABSTOP | BS_PUSHBUTTON, ID_AGAIN, EX + 98, ch, 92, 22);
 		ch += 28;
 	}
 	say_note(d, NULL);
