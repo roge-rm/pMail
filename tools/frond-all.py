@@ -4,14 +4,15 @@
 Usage: frond-all.py [--quick | --only NAME[,NAME...]] [--list] [--no-rerun] [--new-sessions]
 
 Each mode runs as `heavy build python3 tools/frond-run.py ARGS`, one at a time. A mode
-that fails is run once more before it counts as failed. Builds the .prc files
-first if they're missing, then the saved Frond sessions the modes load if they
+that fails is run once more before it counts as failed. Builds the .prc files, the CE
+exes and pMail.cab first if they're missing, then the saved Frond sessions the modes load if they
 aren't current (frond-run.py --make-sessions; --new-sessions makes them again).
 The log goes to build/frond-all/: NAME.log for each mode (every run),
 sessions.log and summary.txt.
 
 --quick runs the everyday set: launch, an IMAP sync and open, setup, reply, archive, exit and
-crypto on the Dana, and tx and tx-imap on the T|X. With neither, the full set runs.
+crypto on the Dana, tx and tx-imap on the T|X, and ce-actions (setup, a sync and the
+actions) on the 360LX. With neither, the full set runs.
 --only runs the named modes (see --list), --list prints the table and exits.
 """
 import pathlib, re, subprocess, sys, time
@@ -24,7 +25,8 @@ if '--out' in sys.argv:
 
 # name, frond-run.py arguments, sets it belongs to. The Dana modes go over the IR phone
 # (as the releases have been checked); "imap-wifi" is the one on the USB Wi-Fi.
-# 'full' is every release check; 'quick' is the everyday set (about 13 minutes).
+# 'full' is every release check; 'quick' is the everyday set (about 17 minutes).
+# The ce- modes are the Windows CE build on the HP 360LX.
 MODES = [
     ('launch',        [],                            {'full', 'quick'}),
     ('imap-wifi',     ['--imap'],                    {'full'}),
@@ -61,6 +63,16 @@ MODES = [
     ('tx-prefs',      ['--tx', '--prefs'],           {'full'}),
     ('tx-label',      ['--tx', '--label'],           {'full'}),
     ('tx-gmail',      ['--tx', '--gmail'],           {'full'}),
+    ('ce-tests',      ['--ce', '--tests'],           {'full'}),
+    ('ce-net',        ['--ce', '--net'],             {'full'}),
+    ('ce-setup',      ['--ce', '--setup'],           {'full'}),
+    ('ce-imap',       ['--ce', '--imap'],            {'full'}),
+    ('ce-offline',    ['--ce', '--offline'],         {'full'}),
+    ('ce-actions',    ['--ce', '--actions'],         {'full', 'quick'}),
+    ('ce-compose',    ['--ce', '--compose'],         {'full'}),
+    ('ce-accounts',   ['--ce', '--accounts'],        {'full'}),
+    ('ce-lock',       ['--ce', '--lock'],            {'full'}),
+    ('ce-cab',        ['--ce', '--cab'],             {'full'}),
 ]
 
 # Gmail's refusal of the fake password, as the app's log says it.
@@ -71,6 +83,9 @@ BUILDS = [  # file that must exist, make command that makes it
     ('build/os5/pMail-os5.prc', ['make', 'OS5=1']),
     ('build/host/pskserver', ['make', 'build/host/pskserver']),
     ('build/check/pMail.prc', ['make', 'B=build/check', 'PALM_DEFS=-DPM_CRYPTO_CHECK']),
+    ('build/ce/pMail.exe', ['make', 'CE=1']),
+    ('build/ce/pmtests.exe', ['make', 'CE=1']),
+    ('build/ce/pMail.cab', ['make', 'CE=1', 'cab']),
 ]
 
 

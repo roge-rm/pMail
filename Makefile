@@ -301,6 +301,20 @@ $(CEB)/pmtests.exe: $(CE_TEST_OBJ) $(CE_RT_OBJ) $(CEB)/core.lib $(CEB)/mbedtls.l
                    $(CEB)/winsock.lib
 	$(CE_LINK) /stack:0x40000 /map:$(call win,$(CEB)/pmtests.map) /out:$(call win,$@) $(call win,$^)
 
+# The CAB for CE 2.0 on SH3 (make CE=1 cab): CabWiz from the H/PC 2000 SDK under Wine
+# reads ce/pMail.inf and writes pMail.CAB (the .000 setup file and pMail.exe, uncompressed)
+# beside it, here in build/ce/cab.
+CE_CABWIZ = C:\evc3\cd2\HPC30SDK\APPINST\BIN\CABWIZ.EXE
+
+cab: $(CEB)/pMail.cab
+
+$(CEB)/pMail.cab: $(CEB)/pMail.exe ce/pMail.inf
+	rm -rf $(CEB)/cab
+	mkdir -p $(CEB)/cab
+	cp ce/pMail.inf $(CEB)/pMail.exe $(CEB)/cab/
+	cd $(CEB)/cab && $(CE_WINE) "$(CE_CABWIZ)" pMail.inf /err err.txt >/dev/null || { cat err.txt; exit 1; }
+	mv $(CEB)/cab/pMail.CAB $@
+
 -include $(wildcard $(CEB)/core/*.d $(CEB)/mb/*.d $(CEB)/test/*.d)
 
 $(CEB):
@@ -405,4 +419,4 @@ $(HB)/test_core: $(HB)/host/test_core.o $(HB)/host/plat_posix.o $(HB)/core/pm_wi
 clean:
 	rm -rf $(B)
 
-.PHONY: all run clean host host-test host-c89
+.PHONY: all run clean host host-test host-c89 cab

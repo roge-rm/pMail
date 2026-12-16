@@ -17,5 +17,7 @@ mkdir -p "$T"
 # LINK's disassembler DLL needs the VC 5 C++ runtime, which is on the same disc.
 7z e -y -o"$T/cd1/WCE/WCE200/BIN" "$DL/EMBEDVT3_CD1.iso" OS/SYSTEM/MSVCP50.DLL >/dev/null
 7z x -y -o"$T/cd2" "$DL/EMBEDVT3_CD2.iso" 'HPC30SDK/INCLUDE/*' >/dev/null
+# CabWiz and MAKECAB for `make CE=1 cab`.
+7z x -y -o"$T/cd2" "$DL/EMBEDVT3_CD2.iso" 'HPC30SDK/APPINST/*' >/dev/null
 WINEPREFIX=$PREFIX WINEDEBUG=-all wineboot -i >/dev/null 2>&1
 WINEPREFIX=$PREFIX WINEDEBUG=-all wine 'C:\evc3\cd1\WCE\WCE200\BIN\SHCL.EXE' 2>&1 | head -1

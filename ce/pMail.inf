@@ -1,0 +1,41 @@
+; pMail's CAB for Windows CE 2.0 on SH3 (the HP 360LX), made by CabWiz: make CE=1 cab.
+; Installs pMail.exe to \Program Files\pMail with a shortcut in the Start menu's Programs.
+[Version]
+Signature="$Windows NT$"
+Provider="pMail"
+CESignature="$Windows CE$"
+
+[CEStrings]
+AppName="pMail"
+InstallDir=%CE1%\%AppName%
+
+[CEDevice]
+; PROCESSOR_HITACHI_SH3. CE 2.0 only, as pMail imports coredll by the 360LX ROM's ordinals.
+ProcessorType=10003
+VersionMin=2.0
+VersionMax=2.0
+
+[DefaultInstall]
+CopyFiles=Files.App
+CEShortcuts=Links
+
+[SourceDisksNames]
+1=,"pMail",,.
+
+[SourceDisksFiles]
+pMail.exe=1
+
+[DestinationDirs]
+Files.App=0,%InstallDir%
+; The Start menu's Programs on the H/PC is \Windows\Programs. CE 2.0's wceload has no
+; CE directory number for it (CE11 is a later one) and drops a folder written after one,
+; so the path is written out.
+Links=0,\Windows\Programs
+DefaultDestDir=0,%InstallDir%
+
+[Files.App]
+pMail.exe,,,0
+
+[Links]
+; Name, 0 for a file, the file in Files.App; no fourth field, as that puts the shortcut there.
+pMail,0,pMail.exe
