@@ -9,8 +9,14 @@
 
 #define STORE      "pMail Accounts"
 #define FIXED      8          /* bytes before the strings */
-#define FLAG_SEALED 0x0001    /* the Palm's ACCOUNT_SEALED: secrets sealed by the lock (11c3) */
+#define FLAG_SEALED 0x0001    /* the Palm's ACCOUNT_SEALED: secrets sealed by the lock */
 #define REC_MAX    2048
+/* The sealed secrets: the password padded to PW_LEN, then the pairing key. */
+#define PW_LEN     (PM_IMAP_USER_MAX + 1)
+#define SEAL_PLAIN (PW_LEN + PM_PSK_KEY_LEN)
+#define SEAL_LEN   (SEAL_PLAIN + PM_LOCK_OVERHEAD)
+
+static unsigned long address_hash(const char *address);
 
 static unsigned
 get16(const unsigned char *p)
@@ -104,13 +110,39 @@ acct_defaults(ce_acct *a)
 	a->fs = PM_FS_WEEKLY;
 }
 
+/*
+ * The password and key from a sealed blob, with the lock's key or the one
+ * before a change. ACCT_KEYED, ACCT_OLDKEY or ACCT_UNREAD.
+ */
+static int
+open_secrets(ce_acct *a, const unsigned char *in, unsigned long len)
+{
+	unsigned char plain[SEAL_PLAIN];
+	const pm_lock_key *k;
+	unsigned long n;
+	int i, how = ACCT_UNREAD;
+
+	for (i = 0; i < 2 && how == ACCT_UNREAD; i++) {
+		k = lock_open_key(i);
+		if (k != NULL && pm_eng_unseal(k, PM_LOCK_KIND_ACCOUNT, address_hash(a->address), in, len,
+			plain, &n) == PM_OK && n == SEAL_PLAIN && plain[PW_LEN - 1] == 0)
+		{
+			memcpy(a->password, plain, PW_LEN);
+			memcpy(a->pair_key, plain + PW_LEN, PM_PSK_KEY_LEN);
+			how = i == 0 ? ACCT_KEYED : ACCT_OLDKEY;
+		}
+	}
+	memset(plain, 0, sizeof plain);
+	return how;
+}
+
 int
 acct_load(int i, ce_acct *a)
 {
 	unsigned char *p;
 	unsigned long size, pos;
 	long h;
-	int err, ver;
+	int err, ver, sealed = 0;
 
 	acct_defaults(a);
 	a->imap_host[0] = 0;
@@ -178,10 +210,12 @@ acct_load(int i, ce_acct *a)
 			}
 		}
 		if (err == PM_OK && ver >= 5 && (a->flags & FLAG_SEALED)) {
-			/* Sealed by a lock this build doesn't have yet: no password or key. */
+			sealed = 1;
 			a->password[0] = 0;
 			memset(a->pair_key, 0, sizeof a->pair_key);
+			a->stored = ACCT_UNREAD;
 			if (pos + 2 <= size && pos + 2 + get16(p + pos) <= size) {
+				a->stored = open_secrets(a, p + pos + 2, get16(p + pos));
 				pos += 2 + get16(p + pos);
 			} else {
 				pos = size;
@@ -203,6 +237,12 @@ acct_load(int i, ce_acct *a)
 	if (err != PM_OK) {
 		acct_wipe(a);
 		return err;
+	}
+	if (!sealed && !lock_plain_ok()) {
+		/* Plain with a passphrase set and nothing pending: not taken, it's asked for again. */
+		memset(a->password, 0, sizeof a->password);
+		memset(a->pair_key, 0, sizeof a->pair_key);
+		a->stored = ACCT_UNREAD;
 	}
 	if (a->imap_host[0] == 0) {
 		strcpy(a->imap_host, ACCT_IMAP_HOST);
@@ -239,11 +279,16 @@ acct_load(int i, ce_acct *a)
 int
 acct_save(int i, const ce_acct *a)
 {
-	unsigned char *rec;
+	unsigned char *rec, *b;
 	unsigned long pos;
+	const pm_lock_key *k;
 	long h;
 	int err, ok;
 
+	if (lock_blocked()) {
+		return PM_ERR_LOCKED;
+	}
+	k = lock_key();
 	rec = (unsigned char *)LocalAlloc(LMEM_FIXED, REC_MAX);
 	if (rec == NULL) {
 		return PM_ERR_NOMEM;
@@ -252,9 +297,9 @@ acct_save(int i, const ce_acct *a)
 	rec[1] = (unsigned char)a->via;
 	put16(rec + 2, a->imap_port);
 	put16(rec + 4, a->helper_port);
-	put16(rec + 6, a->flags & ~FLAG_SEALED);
+	put16(rec + 6, (a->flags & ~FLAG_SEALED) | (k != NULL ? FLAG_SEALED : 0));
 	pos = FIXED;
-	ok = put_str(rec, &pos, a->address) && put_str(rec, &pos, a->password)
+	ok = put_str(rec, &pos, a->address) && put_str(rec, &pos, k != NULL ? "" : a->password)
 		&& put_str(rec, &pos, a->imap_host) && put_str(rec, &pos, a->helper_host);
 	if (ok && pos + 6 <= REC_MAX) {
 		put16(rec + pos, a->body_kb);
@@ -266,7 +311,11 @@ acct_save(int i, const ce_acct *a)
 	}
 	ok = ok && put_str(rec, &pos, a->smtp_host) && put_str(rec, &pos, a->pair_id);
 	if (ok && pos + PM_PSK_KEY_LEN + 6 <= REC_MAX) {
-		memcpy(rec + pos, a->pair_key, PM_PSK_KEY_LEN);
+		if (k == NULL) {
+			memcpy(rec + pos, a->pair_key, PM_PSK_KEY_LEN);
+		} else {
+			memset(rec + pos, 0, PM_PSK_KEY_LEN);
+		}
 		pos += PM_PSK_KEY_LEN;
 		rec[pos] = (unsigned char)a->fs;
 		rec[pos + 1] = 0;
@@ -275,6 +324,21 @@ acct_save(int i, const ce_acct *a)
 		pos += 6;
 	} else {
 		ok = 0;
+	}
+	if (ok && k != NULL) {
+		/* Sealed in place: the plain secrets go where the nonce ends. */
+		if (pos + 2 + SEAL_LEN <= REC_MAX) {
+			put16(rec + pos, SEAL_LEN);
+			b = rec + pos + 2;
+			memset(b + 12, 0, SEAL_PLAIN);
+			strncpy((char *)b + 12, a->password, PW_LEN - 1);
+			memcpy(b + 12 + PW_LEN, a->pair_key, PM_PSK_KEY_LEN);
+			ok = pm_eng_seal(k, PM_LOCK_KIND_ACCOUNT, address_hash(a->address), b + 12, SEAL_PLAIN,
+				b) == PM_OK;
+			pos += 2 + SEAL_LEN;
+		} else {
+			ok = 0;
+		}
 	}
 	ok = ok && put_str(rec, &pos, a->name) && put_str(rec, &pos, a->sig)
 		&& put_str(rec, &pos, a->dial);
@@ -337,6 +401,13 @@ acct_tickets_name(const char *address, char *name)
 }
 
 void
+acct_store_names(const char *address, char *cache, char *labels)
+{
+	sprintf(cache, "pMail Cache %08lx", address_hash(address));
+	sprintf(labels, "pMail Labels %08lx", address_hash(address));
+}
+
+void
 acct_eng(const ce_acct *a, pm_eng_acct *e)
 {
 	unsigned long h = address_hash(a->address);
@@ -395,7 +466,9 @@ acct_note_dhe(int i, const char *address, unsigned long t)
 	if (a == NULL) {
 		return;
 	}
-	if (acct_load(i, a) == PM_OK && a->password[0] != 0 && same_address(a->address, address)) {
+	if (acct_load(i, a) == PM_OK && a->password[0] != 0 && a->stored != ACCT_UNREAD
+		&& same_address(a->address, address))
+	{
 		a->last_dhe = t;
 		acct_save(i, a);
 	}

@@ -9,6 +9,8 @@
  * The window lists the tests as they go; when all are done a black block
  * fills its lower part, which tools/frond-run.py waits for. With a command
  * line, only the tests whose names are in it run; "net" runs only when named.
+ * "dump" (only when named) copies pMail's stores in \pMail to dumpN beside
+ * the exe, the first N free, so frond-run.py can read them off the card.
  */
 #include <windows.h>
 #include <stdio.h>
@@ -26,6 +28,7 @@ int test_imap_main(int argc, char **argv);
 int test_smtp_main(int argc, char **argv);
 int bench_main(int argc, char **argv);
 int net_main(int argc, char **argv);
+static int dump_main(int argc, char **argv);
 
 static const struct {
 	const char *name;
@@ -40,6 +43,7 @@ static const struct {
 	{ "smtp", test_smtp_main },
 	{ "bench", bench_main },
 	{ "net", net_main },   /* only when named: it needs frond-run.py's servers */
+	{ "dump", dump_main },   /* only when named */
 };
 #define NTESTS (sizeof tests / sizeof tests[0])
 
@@ -251,6 +255,85 @@ pm_ce_ext_modem(const char *key, const char *port, const char *friendly)
 	return ok;
 }
 
+/* Copies file from to to; 1 if it all went. */
+static int
+copy_file(const WCHAR *from, const WCHAR *to)
+{
+	static char buf[4096];
+	HANDLE f, t;
+	DWORD n, w;
+	int ok = 1;
+
+	f = CreateFileW(from, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	if (f == INVALID_HANDLE_VALUE) {
+		return 0;
+	}
+	t = CreateFileW(to, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	if (t == INVALID_HANDLE_VALUE) {
+		CloseHandle(f);
+		return 0;
+	}
+	while (ok && ReadFile(f, buf, sizeof buf, &n, NULL) && n > 0) {
+		ok = WriteFile(t, buf, n, &w, NULL) && w == n;
+	}
+	CloseHandle(f);
+	CloseHandle(t);
+	return ok;
+}
+
+/* \pMail's folders (the stores) and their files to dumpN beside the exe. */
+static int
+dump_main(int argc, char **argv)
+{
+	WIN32_FIND_DATAW fd, rd;
+	WCHAR out[MAX_PATH], dir[MAX_PATH], from[MAX_PATH], to[MAX_PATH];
+	HANDLE h, r;
+	int n, files = 0, bad = 0;
+
+	(void)argc;
+	(void)argv;
+	for (n = 1; n < 100; n++) {
+		wsprintfW(out, L"%s\\dump%d", pm_ce_exe_dir, n);
+		if (GetFileAttributesW(out) == 0xffffffffUL) {
+			break;
+		}
+	}
+	CreateDirectoryW(out, NULL);
+	h = FindFirstFileW(L"\\pMail\\*", &fd);
+	while (h != INVALID_HANDLE_VALUE) {
+		wsprintfW(from, L"\\pMail\\%s", fd.cFileName);
+		wsprintfW(to, L"%s\\%s", out, fd.cFileName);
+		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+			CreateDirectoryW(to, NULL);
+			wsprintfW(dir, L"\\pMail\\%s\\*", fd.cFileName);
+			r = FindFirstFileW(dir, &rd);
+			while (r != INVALID_HANDLE_VALUE) {
+				wsprintfW(from, L"\\pMail\\%s\\%s", fd.cFileName, rd.cFileName);
+				wsprintfW(to, L"%s\\%s\\%s", out, fd.cFileName, rd.cFileName);
+				if (copy_file(from, to)) {
+					files++;
+				} else {
+					bad++;
+				}
+				if (!FindNextFileW(r, &rd)) {
+					FindClose(r);
+					r = INVALID_HANDLE_VALUE;
+				}
+			}
+		} else if (copy_file(from, to)) {
+			files++;
+		} else {
+			bad++;
+		}
+		if (!FindNextFileW(h, &fd)) {
+			FindClose(h);
+			h = INVALID_HANDLE_VALUE;
+		}
+	}
+	printf("dump%d: %d files, %d not copied\n", n, files, bad);
+	return bad != 0;
+}
+
 static DWORD code, status;
 
 static int
@@ -353,7 +436,9 @@ WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show_cmd)
 
 	all = cmd == NULL || cmd[0] == 0;
 	for (k = 0; k < NTESTS; k++) {
-		if (all ? strcmp(tests[k].name, "net") == 0 : !wanted(cmd, tests[k].name)) {
+		if (all ? strcmp(tests[k].name, "net") == 0 || strcmp(tests[k].name, "dump") == 0
+			: !wanted(cmd, tests[k].name))
+		{
 			continue;
 		}
 		sprintf(line, "%s...", tests[k].name);

@@ -1400,6 +1400,18 @@ pm_ce_store_delete(const char *name)
 	RemoveDirectoryW(dir);
 }
 
+int
+pm_ce_store_exists(const char *name)
+{
+	WCHAR dir[PATH_MAX_W], wname[64];
+
+	if (!widen(wname, 64, name) || wcslen(root) + wcslen(wname) + 2 > PATH_MAX_W) {
+		return 0;
+	}
+	wsprintfW(dir, L"%s\\%s", root, wname);
+	return GetFileAttributesW(dir) != 0xffffffffUL;
+}
+
 /* ---- the progress hook ---- */
 
 /*

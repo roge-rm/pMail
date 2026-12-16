@@ -49,6 +49,7 @@ enum { VH_FROM, VH_TOCC, VH_SUBJ, VH_ATT };
 
 #define TIMER_G      1
 #define TIMER_CHECK  2           /* Check for mail, once a second while it's on */
+#define TIMER_LOCK   3           /* the lock's idle time and sleeps, once a second */
 #define HOLD_MS      500UL       /* a tap and hold on a list row */
 #define HOLD_PX      4           /* how far the pen may wander while held */
 #define G_WAIT_MS    2000UL      /* for the key after G */
@@ -63,6 +64,8 @@ enum { VH_FROM, VH_TOCC, VH_SUBJ, VH_ATT };
 #define W_DATE       64
 #define W_SIZE       52
 #define WM_APP_START (WM_USER + 1)
+#define WM_APP_UNLOCK (WM_USER + 2)
+#define HIDDEN_MAX   40
 
 #define V pm_eng_v
 
@@ -71,7 +74,7 @@ enum { SCR_NONE, SCR_LIST, SCR_VIEW, SCR_LABELS };
 RECT app_area;
 HINSTANCE app_inst;
 HWND app_main;
-HFONT app_ui;
+HFONT app_ui, app_bold;
 
 static HFONT f_bold, f_large;
 static int head_h = 18;   /* the list's column headers, in pixels */
@@ -86,6 +89,12 @@ static int acct_idx, acct_n, ready, cache_ok, started;
 static DWORD synced_at;          /* GetTickCount at the last sync, or when the account opened */
 static int timed;                /* a timed check: a failure goes in the status bar only */
 static int idle_tick;            /* TIMER_CHECK came straight from the main message loop */
+static int lock_tick_main;       /* TIMER_LOCK did */
+static int held;                 /* mail closed for the lock's conversions, to open again */
+static int unlocking;            /* the unlock dialog is up */
+static HWND cover;               /* "pMail is locked" over the window while it's locked */
+static HWND hidden[HIDDEN_MAX];  /* the controls the cover hid */
+static int nhidden;
 static int screen = SCR_NONE;
 static int nhdr, sel, cur, lsel, unread;
 static int vh_rows[4], vh_n;   /* the message header's VH_* rows */
@@ -110,6 +119,7 @@ static int quit_wanted;          /* a close came while one was */
 #define modal_up() (modal > 0)
 
 static void act(int k);
+static void g_done(void);
 static void enable_buttons(void);
 static const pm_imap_hdr *hdr(int i);
 
@@ -2006,11 +2016,23 @@ static void check_timer(void);
 static void
 preferences(void)
 {
+	int r;
+
 	if (prog_busy()) {
 		return;
 	}
 	mail_modal(1);
-	if (prefs_run(app_main) == IDOK) {
+	if (lock_convert_pending()) {
+		/* A conversion cut short finishes now, with mail closed. */
+		mail_hold();
+		lock_cache_finish();
+	}
+	r = prefs_run(app_main);
+	if (held) {
+		held = 0;
+		mail_start(acct_idx, 0);
+	}
+	if (r == IDOK) {
 		set_body_font();
 		if (screen == SCR_VIEW) {
 			body_fill(1);
@@ -2062,6 +2084,160 @@ check_tick(void)
 	if (err == PM_OK) {
 		sprintf(s, "Timed check: %d new", V.newn);
 		applog(s);
+	}
+}
+
+/* ---- the lock ---- */
+
+int
+mail_cache_open(void)
+{
+	return cache_ok;
+}
+
+void
+mail_hold(void)
+{
+	if (ready || cache_ok) {
+		mail_close();
+		held = 1;
+	}
+}
+
+/* The window's controls hidden under "pMail is locked" (on), or shown again (off). */
+static void
+cover_set(int on)
+{
+	RECT r;
+	HWND c;
+	int i;
+
+	if (on && cover == NULL) {
+		nhidden = 0;
+		for (c = GetWindow(app_main, GW_CHILD); c != NULL; c = GetWindow(c, GW_HWNDNEXT)) {
+			if (IsWindowVisible(c) && nhidden < HIDDEN_MAX) {
+				hidden[nhidden++] = c;
+			}
+		}
+		for (i = 0; i < nhidden; i++) {
+			ShowWindow(hidden[i], SW_HIDE);
+		}
+		GetClientRect(app_main, &r);
+		cover = CreateWindowExW(0, L"STATIC", L"pMail is locked", WS_CHILD | WS_VISIBLE | SS_CENTER,
+			0, 8, r.right, 20, app_main, NULL, app_inst, NULL);
+		if (cover != NULL) {
+			SendMessageW(cover, WM_SETFONT, (WPARAM)(f_bold != NULL ? f_bold : app_ui), 0);
+		}
+		UpdateWindow(app_main);
+	} else if (!on && cover != NULL) {
+		DestroyWindow(cover);
+		cover = NULL;
+		for (i = 0; i < nhidden; i++) {
+			ShowWindow(hidden[i], SW_SHOW);
+		}
+		nhidden = 0;
+	}
+}
+
+/* The account's password and key read again after an unlock. */
+static void
+secrets_back(void)
+{
+	ce_acct *a;
+
+	if (!ready) {
+		return;
+	}
+	a = (ce_acct *)LocalAlloc(LMEM_FIXED, sizeof *a);
+	if (a == NULL) {
+		return;
+	}
+	if (acct_load(acct_idx, a) == PM_OK && strcmp(a->address, acct.address) == 0) {
+		memcpy(acct.password, a->password, sizeof acct.password);
+		memcpy(acct.pair_key, a->pair_key, sizeof acct.pair_key);
+		acct.stored = a->stored;
+		acct_eng(&acct, &eacct);
+		pm_eng_secrets(&eacct);
+	}
+	acct_wipe(a);
+	LocalFree(a);
+}
+
+/*
+ * The unlock dialog over the covered window. Quit closes pMail (0); Start
+ * again leaves the accounts without passwords and opens mail again empty.
+ */
+static int
+unlock(void)
+{
+	int r;
+
+	if (unlocking || !lock_due()) {
+		return 1;
+	}
+	unlocking = 1;
+	g_done();
+	cover_set(1);
+	mail_modal(1);
+	r = lock_run(app_main);
+	unlocking = 0;
+	if (r == LOCK_QUIT) {
+		quit_wanted = 1;
+		mail_modal(0);
+		return 0;
+	}
+	cover_set(0);
+	if (r == LOCK_AGAIN) {
+		if (held) {
+			held = 0;
+			acct_n = acct_count();
+			mail_start(acct_idx, 0);
+		}
+	} else {
+		secrets_back();
+	}
+	mail_modal(0);
+	SetFocus(app_main);
+	return 1;
+}
+
+/* Locks now: the connection goes without a word to the server, and the secrets with the key. */
+static void
+lock_app(const char *why)
+{
+	applog(why);
+	g_done();
+	if (V.online) {
+		pm_eng_close(0, 0);
+	}
+	memset(acct.password, 0, sizeof acct.password);
+	memset(acct.pair_key, 0, sizeof acct.pair_key);
+	memset(eacct.password, 0, sizeof eacct.password);
+	memset(eacct.pair_key, 0, sizeof eacct.pair_key);
+	pm_eng_secrets(NULL);
+	lock_now();
+	cover_set(1);
+}
+
+/*
+ * Once a second: locks once the idle time has run out or the device slept,
+ * then shows the unlock dialog when pMail is in front. Only from the main
+ * message loop with nothing over the window (a menu, box, dialog or the
+ * progress dialog), so a lock waits for them to close.
+ */
+static void
+lock_tick(void)
+{
+	int why = lock_check();
+
+	if (!lock_tick_main || unlocking || modal_up() || prog_busy() || GetCapture() != NULL) {
+		return;
+	}
+	if (why != 0) {
+		lock_app(why == LOCK_SLEPT ? "Locked after a sleep" : "Locked after idle");
+	}
+	if (lock_due() && GetForegroundWindow() == app_main) {
+		unlock();
 	}
 }
 
@@ -2118,6 +2294,11 @@ start(void)
 	}
 	prefs_load();
 	set_body_font();
+	lock_init();
+	if (lock_on() && !unlock()) {
+		return;
+	}
+	SetTimer(app_main, TIMER_LOCK, 1000, NULL);
 	if (acct_count() == 0) {
 		applog("First run");
 		if (setup_run(app_main, 0, 1) != IDOK) {
@@ -2550,6 +2731,7 @@ void
 mail_modal(int on)
 {
 	modal += on ? 1 : -1;
+	lock_input();
 	if (modal == 0 && quit_wanted) {
 		quit_wanted = 0;
 		PostMessageW(app_main, WM_CLOSE, 0, 0);
@@ -2566,6 +2748,7 @@ quit(void)
 		mail_close();
 	}
 	pm_eng_stop(0, 0);
+	lock_stop();
 	pm_eng_quit();
 	pm_ce_net_close();
 	applog("Stopped");
@@ -2901,6 +3084,7 @@ make_fonts(void)
 	ReleaseDC(NULL, dc);
 	text_h = tm.tmHeight + tm.tmExternalLeading;
 	f_bold = CreateFontIndirectW(&lf);
+	app_bold = f_bold;
 	/* Message font Large: the same face a third taller, for the message text. */
 	lf.lfHeight = tm.tmHeight * 4 / 3;
 	lf.lfWeight = FW_NORMAL;
@@ -2930,7 +3114,9 @@ wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 	case WM_KEYDOWN:
 	case WM_CHAR:
-		on_key(w, msg, wp);
+		if (!lock_due()) {
+			on_key(w, msg, wp);
+		}
 		return 0;
 	case WM_TIMER:
 		if (wp == TIMER_G) {
@@ -2938,6 +3124,9 @@ wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 		} else if (wp == TIMER_CHECK) {
 			check_tick();
 			idle_tick = 0;
+		} else if (wp == TIMER_LOCK) {
+			lock_tick();
+			lock_tick_main = 0;
 		}
 		return 0;
 	case WM_LBUTTONDOWN:
@@ -2972,7 +3161,9 @@ wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 			}
 			return 0;
 		}
-		command(LOWORD(wp));
+		if (!lock_due()) {
+			command(LOWORD(wp));
+		}
 		return 0;
 	case WM_CLOSE:
 		if (modal > 0) {
@@ -3036,8 +3227,13 @@ WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
 		TranslateMessage(&m);
 		/* A timed check only from here, not from a menu's or a box's own loop. */
 		idle_tick = m.message == WM_TIMER && m.hwnd == w && m.wParam == TIMER_CHECK;
+		lock_tick_main = m.message == WM_TIMER && m.hwnd == w && m.wParam == TIMER_LOCK;
+		if (m.message == WM_KEYDOWN || m.message == WM_LBUTTONDOWN) {
+			lock_input();
+		}
 		DispatchMessageW(&m);
 		idle_tick = 0;
+		lock_tick_main = 0;
 	}
 	return (int)m.wParam;
 }

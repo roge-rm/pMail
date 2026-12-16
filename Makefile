@@ -183,9 +183,9 @@ CE_LINK   = $(CE_WINE) "$(CE_BIN)\LINK.EXE" /nologo /subsystem:windowsce,2.00 /m
 win = $(subst /,\\,$(1))
 
 # The app: ce/pmail.c (the main window), compose_ce.c, setup_ce.c, prog_ce.c, acct_ce.c,
-# prefs_ce.c, help_ce.c and applog.c over the mail engine in core.lib, with plat_ce.c and the
+# prefs_ce.c, help_ce.c, lock_ce.c and applog.c over the mail engine in core.lib, with plat_ce.c and the
 # C library. About shows the Palm's version, VERSION ID 1 in palm/pMail.rcp.
-CE_APP_OBJ = $(patsubst %,$(CEB)/%.obj,pmail compose_ce setup_ce prog_ce acct_ce prefs_ce help_ce applog plat_ce)
+CE_APP_OBJ = $(patsubst %,$(CEB)/%.obj,pmail compose_ce setup_ce prog_ce acct_ce prefs_ce help_ce lock_ce applog plat_ce)
 CE_VERSION := $(shell sed -n 's/^VERSION ID 1 "\(.*\)"/\1/p' palm/pMail.rcp)
 
 $(CEB)/help_ce.obj: palm/pMail.rcp
