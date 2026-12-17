@@ -341,6 +341,11 @@ ras_state_name(DWORD s)
 	}
 }
 
+/* CE closes the IR port about 1 s after a hang-up, and a dial inside that fails. */
+#define REDIAL_MS 3000UL
+static DWORD last_hangup;
+static int have_hangup;
+
 int
 pm_ce_net_open(const char *entry, unsigned long timeout_ms)
 {
@@ -383,6 +388,12 @@ pm_ce_net_open(const char *entry, unsigned long timeout_ms)
 	RasGetEntryDialParams(NULL, &dp, &saved);
 	sprintf(msg, "Dialling %s", entry);
 	say(msg);
+	while (have_hangup && GetTickCount() - last_hangup < REDIAL_MS) {
+		if (pm_prog(PM_PROG_ALIVE, 0, 0)) {
+			return PM_ERR_CANCEL;
+		}
+		Sleep(SLICE_MS);
+	}
 	ras_conn = NULL;
 	ras_state = RASCS_OpenPort;
 	ras_error = 0;
@@ -393,6 +404,8 @@ pm_ce_net_open(const char *entry, unsigned long timeout_ms)
 		say(msg);
 		if (ras_conn != NULL) {
 			RasHangUp(ras_conn);
+			last_hangup = GetTickCount();
+			have_hangup = 1;
 			ras_conn = NULL;
 		}
 		return PM_ERR_CONNECT;
@@ -433,6 +446,8 @@ pm_ce_net_close(void)
 
 	if (ras_conn != NULL && ras_ours) {
 		RasHangUp(ras_conn);
+		last_hangup = GetTickCount();
+		have_hangup = 1;
 		/* The port stays busy until the hang-up is through. */
 		start = GetTickCount();
 		while (pm_ce_link_state() != PM_CE_LINK_DOWN && GetTickCount() - start < 5000) {

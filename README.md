@@ -62,7 +62,7 @@ Connecting: pMail uses Remote Networking. Make a dial-up entry, or a Direct Conn
 
 It works as on the Palm: the same keys (J, K, O, E, C, R, G then I and the rest, ? shows them), Gmail or Other with an app password, more than one account (Tab switches), the passphrase lock with Encrypt the cache, drafts, labels, and archives and deletes queued while you're offline. Accounts and Preferences are in the File menu. Tap and hold on a message for its actions.
 
-Differences: there's no Fn or Command stroke, and the toolbar and menus are Windows CE's. With TLS on the device, a server with only an ECDSA certificate won't connect yet (Gmail is fine). Dialling again over Infrared Port right after hanging up may fail with no carrier.
+Differences: there's no Fn or Command stroke, and the toolbar and menus are Windows CE's. With TLS on the device, a server with only an ECDSA certificate won't connect yet (Gmail is fine).
 
 ## Building
 
