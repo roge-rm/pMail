@@ -2,7 +2,7 @@
 
 A mail client for Palm OS, made first for the AlphaSmart Dana and its 560 x 160 screen and full keyboard, with a build for Palm OS 5 devices like the T|X and one for Windows CE 2.0 handhelds like the HP 360LX. It works with Gmail or any other IMAP and SMTP server. It reads, writes, replies to and forwards mail, archives and deletes, and works through your folders and Gmail labels, with more than one account. What you've read stays on the device, so you can read it again without connecting.
 
-Version 0.9.5 is a beta. It has been tested in the Frond emulator against fake mail servers and tried on a real Dana with Gmail through Pollen, but not much yet. The Palm OS 5 build has only been tried in Frond's T|X so far. The Windows CE build has only been tried in Frond's 360LX so far.
+Version 0.9.5 is a beta. It has been tested in the Frond emulator against fake mail servers and tried on a real Dana with Gmail through Pollen, but not much yet. The Palm OS 5 build has only been tried in Frond's T|X so far. The Windows CE build has been tried on a real 360LX through Pollen over IR.
 
 ## What you need
 
