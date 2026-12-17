@@ -1,6 +1,6 @@
 #include "pMailRsc.h"
 
-VERSION ID 1 "0.9.6"
+VERSION ID 1 "0.9.7"
 
 #ifdef PM_OS5
 #include "forms-os5.rcp"

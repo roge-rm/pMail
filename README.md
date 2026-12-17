@@ -4,7 +4,7 @@ pMail is a mail client for Palm OS, made first for the AlphaSmart Dana and its 5
 
 Read, write, reply and forward, archive, delete and label, across your folders and more than one account. What you've read stays on the device, so you can read it again offline.
 
-Version 0.9.6 is a beta. It's been tested in the Frond emulator against fake mail servers and tried on a real Dana with Gmail through Pollen, but not much yet. The Palm OS 5 build has only been tried in Frond's T|X. The Windows CE build has been tried on a real 360LX through Pollen over IR.
+Version 0.9.7 is a beta. It's been tested in the Frond emulator against fake mail servers and tried on a real Dana with Gmail through Pollen, but not much yet. The Palm OS 5 build has only been tried in Frond's T|X. The Windows CE build has been tried on a real 360LX through Pollen over IR.
 
 <img src="screenshots/dana-list.png" alt="Inbox on the Dana" width="560" />
 
