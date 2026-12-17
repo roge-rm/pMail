@@ -2,7 +2,7 @@
 ; Installs pMail.exe to \Program Files\pMail with a shortcut in the Start menu's Programs.
 [Version]
 Signature="$Windows NT$"
-Provider="pMail"
+Provider="rmrf"
 CESignature="$Windows CE$"
 
 [CEStrings]
