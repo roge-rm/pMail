@@ -39,10 +39,14 @@ static void
 set_item(int id, const char *s)
 {
 	WCHAR w[120];
+	HWND c;
 
 	if (dlg != NULL) {
 		app_wide(w, 120, s, -1);
-		SetWindowTextW(GetDlgItem(dlg, id), w);
+		c = GetDlgItem(dlg, id);
+		SetWindowTextW(c, w);
+		/* Painted now: CE's PeekMessage doesn't hand the pump the WM_PAINT while the work runs. */
+		UpdateWindow(c);
 	}
 }
 
