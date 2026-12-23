@@ -28,11 +28,13 @@ os4(void)
 
 #ifdef PM_LOWRES
 /*
- * Heap the rest of pMail takes at its peak, beyond the text, line table
- * and reply sized here: the engine with its link and cache, the account,
- * the view's state and the forms, measured on the m100 and IIIxe.
+ * Heap the rest takes at its peak, beyond the text, line table and reply
+ * sized here: about 26 KB of pMail's own (the engine, cache, account,
+ * state and forms, from the IIIxe's log) and about 48 KB that NetLib and
+ * PPP take when pMail dials (the m100's largest chunk went from 61 KB to
+ * 12 KB), with 6 KB to spare.
  */
-#define HEAP_FIXED  50000UL
+#define HEAP_FIXED  80000UL
 #define TEXT_MIN    4000UL    /* holds the largest body record's headers and some text */
 
 UInt32 px_text_max = PM_ENG_TEXT_MAX, px_lines_max = 2000, px_reply_max = PM_REPLY_BODY_MAX;
