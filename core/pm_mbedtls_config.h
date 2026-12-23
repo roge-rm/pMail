@@ -18,7 +18,9 @@
 #define MBEDTLS_MEMORY_BUFFER_ALLOC_C
 #define MBEDTLS_HAVE_TIME
 #define MBEDTLS_HAVE_TIME_DATE
-#define MBEDTLS_PLATFORM_TIME_TYPE_MACRO     unsigned long  /* to 2106 */
+/* Signed, so mbedTLS sees a clock that went backwards, and 64-bit for 2038. */
+#include <stdint.h>
+#define MBEDTLS_PLATFORM_TIME_TYPE_MACRO     int64_t
 #define MBEDTLS_PLATFORM_TIME_MACRO          pm_mbedtls_time
 #define MBEDTLS_PLATFORM_MS_TIME_ALT
 #define MBEDTLS_PLATFORM_GMTIME_R_ALT
@@ -173,7 +175,7 @@ unsigned long pm_sh_mla(unsigned long *d, const unsigned long *s, unsigned long 
 /* The calls named above, in core/pm_tls.c. */
 #ifndef PM_MBEDTLS_NO_PROTOS
 #include <stddef.h>
-unsigned long pm_mbedtls_time(unsigned long *t);
+int64_t pm_mbedtls_time(int64_t *t);
 void *pm_mbedtls_no_calloc(size_t n, size_t size);
 void pm_mbedtls_no_free(void *p);
 int pm_mbedtls_snprintf(char *s, size_t n, const char *fmt, ...);

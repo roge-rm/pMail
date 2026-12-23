@@ -50,10 +50,10 @@ static pm_rand *cur_rand;
  * Platform calls for mbedTLS (see pm_mbedtls_config.h): the clock from
  * pm_plat, and no allocation outside a pm_tls pool.
  */
-unsigned long
-pm_mbedtls_time(unsigned long *t)
+int64_t
+pm_mbedtls_time(int64_t *t)
 {
-	unsigned long now;
+	int64_t now;
 
 	now = pm_plat_time();
 	if (t != NULL) {
@@ -90,7 +90,7 @@ mbedtls_platform_gmtime_r(const mbedtls_time_t *tt, struct tm *tm_buf)
 	long y;
 	unsigned d, m;
 
-	secs = *tt;
+	secs = (unsigned long)*tt;    /* from pm_plat_time, so it fits */
 	days = secs / 86400UL;
 	secs %= 86400UL;
 	memset(tm_buf, 0, sizeof *tm_buf);

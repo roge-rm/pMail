@@ -1416,6 +1416,8 @@ write_file(const WCHAR *path, const void *a, unsigned long alen, const void *b,
 	return CloseHandle(f) && ok;
 }
 
+#define STUB_MAX 4
+
 /*
  * The record is written to rN.tmp, renamed rN.new once whole, and then
  * takes rN's place, so a write cut short leaves the old record or the new.
@@ -1461,10 +1463,14 @@ pm_plat_store_put(long h, unsigned long idx, const void *a, unsigned long alen,
 	} else {
 		DeleteFileW(tmp);
 		/*
-		 * No room for two copies. One that doesn't grow is written in
-		 * place, so a full store can still be trimmed.
+		 * No room for two copies, so the store is full and the old record
+		 * stays. Only a stub as small as the cache's free record is written
+		 * in place, as what it replaces is being thrown away and a full
+		 * cache can't be trimmed without it.
 		 */
-		if (alen + blen > old || !write_file(path, a, alen, b, blen)) {
+		if (alen + blen > STUB_MAX || alen + blen > old
+			|| !write_file(path, a, alen, b, blen))
+		{
 			return PM_ERR_STORE;
 		}
 	}
@@ -1517,6 +1523,10 @@ pm_plat_store_cut(long h, unsigned long n)
 	return PM_OK;
 }
 
+/*
+ * Takes record idx out, the ones after it moving down by a rename each, so
+ * a cut-short remove leaves a gap and never two of a record.
+ */
 int
 pm_ce_store_remove(long h, unsigned long idx)
 {
@@ -1525,6 +1535,24 @@ pm_ce_store_remove(long h, unsigned long idx)
 
 	if (!valid(h) || (long)idx >= stores[h].count) {
 		return PM_ERR_PARAM;
+	}
+	/*
+	 * A .new left behind would replace whatever moves to its number, so it
+	 * goes first. One that is its record's only copy takes its place.
+	 */
+	for (j = (long)idx; j < stores[h].count; j++) {
+		rec_path(h, (unsigned long)j, to);
+		side_path(h, (unsigned long)j, L".new", from);
+		if (!exists(from)) {
+			continue;
+		}
+		if (j == (long)idx || exists(to)) {
+			if (!DeleteFileW(from)) {
+				return PM_ERR_STORE;
+			}
+		} else if (!MoveFileW(from, to)) {
+			return PM_ERR_STORE;
+		}
 	}
 	rec_path(h, idx, to);
 	if (!DeleteFileW(to) && exists(to)) {
