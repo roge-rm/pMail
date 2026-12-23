@@ -5,10 +5,13 @@
 /* Stir an input event into the entropy pool, as the message loop gets it. */
 void pm_ce_stir(unsigned long v);
 
-/* pm_prog_fn for the app: pumps messages, stops on Escape. */
+/* Tests only (PM_CE_TEST). pm_prog_fn: pumps messages, stops on Escape. */
 int pm_ce_prog(int what, unsigned long n, unsigned long total);
 
-/* Moves the record stores' folder and the seed file (ASCII paths, either may be NULL). */
+/*
+ * Tests only. Moves the record stores' folder and the seed file (ASCII paths,
+ * either may be NULL).
+ */
 void pm_ce_set_dir(const char *dir, const char *seed);
 
 /* Deletes the record store called name, records and folder. It must not be open. */
@@ -49,13 +52,16 @@ int pm_ce_link_state(void);
 /* The Remote Networking entries, joined by commas into out. Returns how many, -1 on error. */
 int pm_ce_ras_entries(char *out, unsigned long max);
 
-/* The TAPI lines (modems and the like, the device names RAS takes), joined by commas. */
+/*
+ * Tests only. The TAPI lines (modems and the like, the device names RAS takes),
+ * joined by commas.
+ */
 int pm_ce_lines(char *out, unsigned long max);
 
 /*
- * Makes (or replaces) a Remote Networking entry: PPP with the server's IP
- * address and DNS, type "modem" or "direct", device a TAPI line name like
- * "Hayes Compatible on COM1". Returns 0 or the RAS error.
+ * Tests only. Makes (or replaces) a Remote Networking entry: PPP with the
+ * server's IP address and DNS, type "modem" or "direct", device a TAPI line
+ * name like "Hayes Compatible on COM1". Returns 0 or the RAS error.
  */
 int pm_ce_ras_make(const char *entry, const char *type, const char *device,
 	const char *phone);

@@ -722,7 +722,7 @@ test_logins(int chunk)
 		CHECK(pm_imap_greeting(&im) == PM_OK);
 		CHECK(im.caps & PM_CAP_LOGINDIS);
 		CHECK(pm_imap_login(&im, "test.user@example.com", "abcd efgh ijkl mnop") == PM_OK);
-		CHECK(im.caps == (PM_CAP_KNOWN | PM_CAP_IMAP4REV1 | PM_CAP_IDLE));
+		CHECK(im.caps == (PM_CAP_KNOWN | PM_CAP_IMAP4REV1));
 		CHECK(pm_imap_select(&im, "Archive") == PM_ERR_NOMAILBOX);
 		CHECK_STR(im.code, "NONEXISTENT");
 		check_done(&fk, __LINE__);

@@ -7,8 +7,9 @@
  * ..., as on the host. The random seed is \pMail\seed.bin.
  *
  * Built twice: as is for the app, and with PM_CE_TEST for the tests, which
- * adds the host's test switches (pm_host_fake_time and the rest) and lets
- * pm_ce_set_dir move the stores and seed elsewhere.
+ * adds the host's test switches (pm_host_fake_time and the rest) and what
+ * only the tests call: pm_ce_set_dir, pm_ce_lines, pm_ce_ras_make and
+ * pm_ce_prog.
  */
 #include <windows.h>
 #include <winsock.h>
@@ -59,6 +60,7 @@ widen(WCHAR *out, int max, const char *s)
 	return 1;
 }
 
+#ifdef PM_CE_TEST
 void
 pm_ce_set_dir(const char *dir, const char *seed)
 {
@@ -69,6 +71,7 @@ pm_ce_set_dir(const char *dir, const char *seed)
 		widen(seed_file, PATH_MAX_W, seed);
 	}
 }
+#endif
 
 void
 pm_ce_stir(unsigned long v)
@@ -243,6 +246,7 @@ pm_ce_ras_entries(char *out, unsigned long max)
 	return (int)n;
 }
 
+#ifdef PM_CE_TEST
 int
 pm_ce_ras_make(const char *entry, const char *type, const char *device,
 	const char *phone)
@@ -321,6 +325,7 @@ pm_ce_lines(char *out, unsigned long max)
 	lineShutdown(app);
 	return (int)n;
 }
+#endif
 
 static const char *
 ras_state_name(DWORD s)
@@ -1327,6 +1332,7 @@ pm_plat_store_get(long h, unsigned long idx, void *buf, unsigned long max,
 	return PM_OK;
 }
 
+#ifdef PM_CE_TEST
 long pm_plat_fail_after = -1;
 
 int
@@ -1341,6 +1347,7 @@ pm_plat_alloc_fails(void)
 	pm_plat_fail_after--;
 	return 0;
 }
+#endif
 
 static unsigned long
 file_size(const WCHAR *path)
@@ -1426,16 +1433,15 @@ pm_plat_store_put(long h, unsigned long idx, const void *a, unsigned long alen,
 	}
 	rec_path(h, idx, path);
 	old = (long)idx < stores[h].count ? file_size(path) : 0;
-	/* A write that needs more room can fail, as on a full Palm. */
-	if (alen + blen > old && (pm_plat_alloc_fails()
 #ifdef PM_CE_TEST
+	/* The tests can make a write that needs more room fail, as on a full Palm. */
+	if (alen + blen > old && (pm_plat_alloc_fails()
 		|| (pm_posix_store_cap > 0
-			&& store_bytes() - old + alen + blen > pm_posix_store_cap)
-#endif
-		))
+			&& store_bytes() - old + alen + blen > pm_posix_store_cap)))
 	{
 		return PM_ERR_STORE;
 	}
+#endif
 	side_path(h, idx, L".tmp", tmp);
 	side_path(h, idx, L".new", whole);
 	ok = write_file(tmp, a, alen, b, blen);
@@ -1566,9 +1572,10 @@ pm_ce_store_exists(const char *name)
 
 /* ---- the progress hook ---- */
 
+#ifdef PM_CE_TEST
 /*
- * A pm_prog_fn for the app: lets the window repaint, stirs input timing into
- * the entropy pool, and says stop when Escape is pressed.
+ * A pm_prog_fn for the net tests: lets the window repaint, stirs input timing
+ * into the entropy pool, and says stop when Escape is pressed.
  */
 int
 pm_ce_prog(int what, unsigned long n, unsigned long total)
@@ -1595,3 +1602,4 @@ pm_ce_prog(int what, unsigned long n, unsigned long total)
 	}
 	return stop;
 }
+#endif

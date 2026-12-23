@@ -2,6 +2,7 @@
 
 #include "pm_imap.h"
 #include "pm_prog.h"
+#include "pm_util.h"
 
 /* Token types */
 #define T_EOL   1
@@ -73,17 +74,6 @@ pm_imap_init(pm_imap *im, const pm_imap_io *io)
 }
 
 /* Small string helpers; Palm's libc has only the basics. */
-
-static void
-copy_cut(char *dst, const char *src, unsigned long max)
-{
-	unsigned long n;
-
-	for (n = 0; src[n] != 0 && n + 1 < max; n ++) {
-		dst[n] = src[n];
-	}
-	dst[n] = 0;
-}
 
 static void
 lower_str(char *s)
@@ -201,10 +191,6 @@ lex(pm_imap *im)
 	unsigned long n;
 	int c, br;
 
-	if (im->again) {
-		im->again = 0;
-		return im->tt;
-	}
 	im->tok[0] = 0;
 	im->toklen = 0;
 	for (;;) {
@@ -464,8 +450,6 @@ cap_word(pm_imap *im, const char *w)
 		im->caps |= PM_CAP_AUTHPLAIN;
 	} else if (pm_mime_ieq(w, "SASL-IR")) {
 		im->caps |= PM_CAP_SASLIR;
-	} else if (pm_mime_ieq(w, "IDLE")) {
-		im->caps |= PM_CAP_IDLE;
 	} else if (pm_mime_ieq(w, "X-GM-EXT-1")) {
 		im->caps |= PM_CAP_GMAIL;
 	} else if (pm_mime_ieq(w, "UIDPLUS")) {
@@ -636,8 +620,8 @@ static const char *const env_names[PM_ENV_FIELDS] = {
 	"message-id", "references", "from", "reply-to", "to", "cc", "date", "subject"
 };
 
-static char *
-env_slot(pm_imap_env *e, int f, unsigned *max)
+char *
+pm_imap_env_field(pm_imap_env *e, int f, unsigned *max)
 {
 	switch (f) {
 	case 0: *max = sizeof e->msgid; return e->msgid;
@@ -690,7 +674,7 @@ env_field_end(pm_imap_env *e, pm_envscan *s)
 	if (s->field <= 0 || !s->over) {
 		return;
 	}
-	p = env_slot(e, s->field - 1, &max);
+	p = pm_imap_env_field(e, s->field - 1, &max);
 	switch (s->field - 1) {
 	case 0:
 		p[0] = 0;
@@ -712,7 +696,7 @@ env_put(pm_imap_env *e, pm_envscan *s, char c)
 	if (s->field <= 0) {
 		return;
 	}
-	p = env_slot(e, s->field - 1, &max);
+	p = pm_imap_env_field(e, s->field - 1, &max);
 	if (s->len + 1 >= max && s->field - 1 == 1) {
 		/* References: drop the oldest IDs to make room. */
 		q = strchr(p, '>');
@@ -770,7 +754,7 @@ env_byte(pm_imap_env *e, pm_envscan *s, unsigned char c)
 			s->st = ES_VALUE;
 			for (f = 0; f < PM_ENV_FIELDS; f ++) {
 				if (pm_mime_ieq(s->name, env_names[f])) {
-					p = env_slot(e, f, &max);
+					p = pm_imap_env_field(e, f, &max);
 					/* A repeated field keeps its first value. */
 					if (p[0] == 0) {
 						s->field = f + 1;
@@ -831,12 +815,12 @@ env_end(pm_imap_env *e, pm_envscan *s)
 	env_field_end(e, s);
 	s->field = 0;
 	for (f = 0; f < PM_ENV_FIELDS; f ++) {
-		p = env_slot(e, f, &max);
+		p = pm_imap_env_field(e, f, &max);
 		if (f < 2) {
 			squeeze(p);
 			continue;
 		}
-		copy_cut(tmp, p, sizeof tmp);
+		pm_strcut(tmp, p, sizeof tmp);
 		if (f < 6) {
 			pm_mime_addrs(tmp, p, max);   /* From, Reply-To, To, Cc */
 		} else {
@@ -1031,7 +1015,7 @@ bs_params(pm_imap *im, pm_imap_part *p)
 		if (t != T_STR && t != T_ATOM) {
 			return im->err = PM_ERR_PROTO;
 		}
-		copy_cut(key, im->tok, sizeof key);
+		pm_strcut(key, im->tok, sizeof key);
 		lower_str(key);
 		t = next(im);
 		if (t < 0) {
@@ -1137,7 +1121,7 @@ bs_body(pm_imap *im, pm_imap_msg *m, const char *sect, int depth)
 	if (m->nparts < PM_IMAP_PARTS && sect[0] != '?') {
 		p = &m->part[m->nparts ++];
 		memset(p, 0, sizeof *p);
-		copy_cut(p->section, sect[0] != 0 ? sect : "1", sizeof p->section);
+		pm_strcut(p->section, sect[0] != 0 ? sect : "1", sizeof p->section);
 	} else {
 		m->dropped ++;
 	}
@@ -1174,12 +1158,12 @@ bs_body(pm_imap *im, pm_imap_msg *m, const char *sect, int depth)
 		}
 		switch (i) {
 		case 0:
-			copy_cut(p->type, im->tok, sizeof p->type);
+			pm_strcut(p->type, im->tok, sizeof p->type);
 			lower_str(p->type);
 			text = strcmp(p->type, "text") == 0;
 			break;
 		case 1:
-			copy_cut(p->subtype, im->tok, sizeof p->subtype);
+			pm_strcut(p->subtype, im->tok, sizeof p->subtype);
 			lower_str(p->subtype);
 			msg = strcmp(p->type, "message") == 0
 				&& strcmp(p->subtype, "rfc822") == 0;
@@ -1596,7 +1580,7 @@ untagged(pm_imap *im)
 			return t;
 		}
 		if (pm_mime_ieq(code, "ALERT")) {
-			copy_cut(im->alert, text, sizeof im->alert);
+			pm_strcut(im->alert, text, sizeof im->alert);
 		}
 		return PM_OK;
 	}
@@ -1642,7 +1626,7 @@ response(pm_imap *im)
 			return im->err;
 		}
 		if (pm_mime_ieq(im->code, "ALERT")) {
-			copy_cut(im->alert, im->text, sizeof im->alert);
+			pm_strcut(im->alert, im->text, sizeof im->alert);
 		}
 		return t;
 	}
@@ -1798,9 +1782,6 @@ pm_imap_greeting(pm_imap *im)
 	t = next(im);
 	if (t < 0) {
 		return t;
-	}
-	if (im->mode == M_LIST && pm_mime_ieq(im->tok, "LIST")) {
-		return list_line(im);
 	}
 	if (pm_mime_ieq(im->tok, "BYE")) {
 		im->bye = 1;
@@ -2120,7 +2101,7 @@ pm_imap_body_init(pm_imap_body *b, const pm_imap_msg *m, int part)
 		return;
 	}
 	p = &m->part[part];
-	copy_cut(b->section, p->section, sizeof b->section);
+	pm_strcut(b->section, p->section, sizeof b->section);
 	b->size = p->size;
 	/* No charset or one we don't know: UTF-8, which falls back to
 	   windows-1252 byte by byte. */

@@ -19,6 +19,7 @@
 #include "pm_rand.h"
 #include "pm_reply.h"
 #include "pm_sess.h"
+#include "pm_util.h"
 
 #define TIMEOUT_MS   30000UL
 #define LOG_LINE     200
@@ -69,17 +70,6 @@ static char body_line[PM_ENG_LINE];
 static const pm_lock_key *secret_key;
 
 /* Text */
-
-static void
-cpy(char *dst, const char *src, unsigned long max)
-{
-	unsigned long n;
-
-	for (n = 0; n + 1 < max && src[n] != 0; n ++) {
-		dst[n] = src[n];
-	}
-	dst[n] = 0;
-}
 
 static void
 put_ul(char **p, char *end, unsigned long v, unsigned base, int width)
@@ -190,7 +180,7 @@ say(int show, const char *f, ...)
 static void
 what(const char *w)
 {
-	cpy(pm_eng_v.what, w, sizeof pm_eng_v.what);
+	pm_strcut(pm_eng_v.what, w, sizeof pm_eng_v.what);
 }
 
 /* The view */
@@ -204,7 +194,7 @@ view_counts(void)
 	if (ms == NULL) {
 		return;
 	}
-	cpy(v->folder, ms->folder, sizeof v->folder);
+	pm_strcut(v->folder, ms->folder, sizeof v->folder);
 	v->nhdr = cache_ok ? pm_cache_count(&ms->cache) : 0;
 	v->nbody = cache_ok ? pm_cache_body_count(&ms->cache) : 0;
 	v->uidvalidity = cache_ok ? pm_cache_uidvalidity(&ms->cache) : 0;
@@ -221,10 +211,10 @@ view_counts(void)
 	v->specials = ms->im.specials;
 	v->uidnext = ms->im.uidnext;
 	v->rx = ms->im.rx;
-	cpy(v->allmail, ms->im.allmail, sizeof v->allmail);
-	cpy(v->text, ms->im.text, sizeof v->text);
-	cpy(v->code, ms->im.code, sizeof v->code);
-	cpy(v->alert, ms->im.alert, sizeof v->alert);
+	pm_strcut(v->allmail, ms->im.allmail, sizeof v->allmail);
+	pm_strcut(v->text, ms->im.text, sizeof v->text);
+	pm_strcut(v->code, ms->im.code, sizeof v->code);
+	pm_strcut(v->alert, ms->im.alert, sizeof v->alert);
 	v->note[0] = 0;
 	if (ms->queue.lost[0] != 0) {
 		fmt(v->note, sizeof v->note, "Couldn't add label %s: %s", ms->queue.lost,
@@ -237,8 +227,8 @@ view_counts(void)
 	v->body_size = ms->body.size;
 	v->body_offset = ms->body.offset;
 	v->textlen = textlen;
-	cpy(v->to, ms->msg.env.to, sizeof v->to);
-	cpy(v->cc, ms->msg.env.cc, sizeof v->cc);
+	pm_strcut(v->to, ms->msg.env.to, sizeof v->to);
+	pm_strcut(v->cc, ms->msg.env.cc, sizeof v->cc);
 	memcpy(&v->folders, &ms->folders, sizeof v->folders);
 	for (i = 0; i < PM_FOLDERS_MAX; i ++) {
 		v->qwait[i] = i < ms->folders.n ? pm_queue_count(&ms->queue, ms->folders.b[i].name) : 0;
@@ -378,18 +368,18 @@ conn_cfg(const pm_eng_acct *a, pm_conn_cfg *cfg)
 	pm_conn_cfg_default(cfg);
 	cfg->via = a->via;
 	if (a->helper_host[0] != 0) {
-		cpy(cfg->helper_host, a->helper_host, sizeof cfg->helper_host);
+		pm_strcut(cfg->helper_host, a->helper_host, sizeof cfg->helper_host);
 	}
 	if (a->helper_port != 0) {
 		cfg->helper_port = (unsigned short)a->helper_port;
 	}
 	if (a->via == PM_VIA_HELPER && a->pair_id[0] != 0) {
 		cfg->helper_port = PM_HELPER_PSK_PORT;
-		cpy(cfg->pair.id, a->pair_id, sizeof cfg->pair.id);
+		pm_strcut(cfg->pair.id, a->pair_id, sizeof cfg->pair.id);
 		memcpy(cfg->pair.key, a->pair_key, PM_PSK_KEY_LEN);
 		cfg->pair.fs = a->fs;
 		cfg->pair.last_dhe = a->last_dhe;
-		cpy(cfg->pair.store, a->tickets, sizeof cfg->pair.store);
+		pm_strcut(cfg->pair.store, a->tickets, sizeof cfg->pair.store);
 		cfg->pair.seal = secret_key;
 		cfg->pair.rnd = rnd;
 	}
@@ -498,7 +488,7 @@ set_folder(const char *name)
 		return err;
 	}
 	if (strcmp(name, ms->folder) != 0) {
-		cpy(ms->folder, name, sizeof ms->folder);
+		pm_strcut(ms->folder, name, sizeof ms->folder);
 		pm_folders_save_cur(name, ms->acct.labels);
 	}
 	pm_queue_apply(&ms->queue, &ms->cache, ms->folder);
@@ -843,7 +833,7 @@ att_add(const char *s)
 	unsigned long n;
 
 	n = strlen(pm_eng_v.att);
-	cpy(pm_eng_v.att + n, s, sizeof pm_eng_v.att - n);
+	pm_strcut(pm_eng_v.att + n, s, sizeof pm_eng_v.att - n);
 }
 
 static void
@@ -1277,12 +1267,12 @@ pm_eng_reply(int kind, pm_eng_reply_out *o, char *body, unsigned long max)
 		/* Without the reply fields the list's From is all there is; it may be only a name. */
 		t = e->have ? pm_reply_to(e, ms->acct.address)
 			: strchr(h->from, '@') != NULL ? h->from : "";
-		cpy(o->to, t, sizeof o->to);
+		pm_strcut(o->to, t, sizeof o->to);
 		if (kind == PM_ENG_RE_ALL && e->have) {
 			pm_reply_cc(e, o->to, ms->acct.address, o->cc, sizeof o->cc);
 		}
 		pm_reply_refs(e, o->refs, sizeof o->refs);
-		cpy(o->msgid, e->msgid, sizeof o->msgid);
+		pm_strcut(o->msgid, e->msgid, sizeof o->msgid);
 	}
 	cut = ms->msg.text >= 0 && ms->body.more;
 	if (kind == PM_ENG_RE_FWD) {
@@ -1405,10 +1395,10 @@ pm_eng_send(const char *to, const char *cc, const char *subj, const char *body,
 		if (err == PM_OK) {
 			pm_smtp_quit(&st->u.sm);
 		}
-		cpy(v->s_text, st->u.sm.text, sizeof v->s_text);
-		cpy(v->s_code, st->u.sm.code, sizeof v->s_code);
-		cpy(v->s_bad, st->u.sm.bad, sizeof v->s_bad);
-		cpy(v->s_msgid, st->u.sm.msgid, sizeof v->s_msgid);
+		pm_strcut(v->s_text, st->u.sm.text, sizeof v->s_text);
+		pm_strcut(v->s_code, st->u.sm.code, sizeof v->s_code);
+		pm_strcut(v->s_bad, st->u.sm.bad, sizeof v->s_bad);
+		pm_strcut(v->s_msgid, st->u.sm.msgid, sizeof v->s_msgid);
 	}
 	if (err == PM_OK) {
 		say(0, "Compose: sent in %lu ms, %lu body bytes", pm_plat_msec() - t0,
@@ -1477,7 +1467,7 @@ pm_eng_test(const pm_eng_acct *a, char *server, unsigned long max)
 		if (err == PM_OK) {
 			pm_imap_logout(&t->u.im);
 		} else if (t->u.im.text[0] != 0 && err != PM_ERR_CANCEL) {
-			cpy(server, t->u.im.text, max);
+			pm_strcut(server, t->u.im.text, max);
 		}
 		pm_conn_close(&t->conn);
 	}
@@ -1545,7 +1535,7 @@ pm_eng_account(const pm_eng_acct *a)
 	if (err == PM_OK) {
 		err = pm_cache_folder(&ms->cache, ms->folder);
 		if (err != PM_OK && strcmp(ms->folder, "INBOX") != 0) {
-			cpy(ms->folder, "INBOX", sizeof ms->folder);
+			pm_strcut(ms->folder, "INBOX", sizeof ms->folder);
 			err = pm_cache_folder(&ms->cache, ms->folder);
 		}
 		if (err != PM_OK) {
@@ -1811,9 +1801,9 @@ pm_eng_reseal(const char *id, const unsigned char *key, const char *store,
 		return PM_ERR_NOMEM;
 	}
 	memset(p, 0, 2 * sizeof *p);
-	cpy(p[0].id, id, sizeof p[0].id);
+	pm_strcut(p[0].id, id, sizeof p[0].id);
 	memcpy(p[0].key, key, PM_PSK_KEY_LEN);
-	cpy(p[0].store, store, sizeof p[0].store);
+	pm_strcut(p[0].store, store, sizeof p[0].store);
 	p[0].seal = from;
 	p[1] = p[0];
 	p[1].seal = secret_key;

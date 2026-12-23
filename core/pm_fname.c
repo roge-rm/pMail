@@ -5,23 +5,12 @@
 #include <string.h>
 
 #include "pm_folders.h"
+#include "pm_mime.h"
 
 int
 pm_folders_is_inbox(const char *s)
 {
-	const char *t = "INBOX";
-	char c;
-
-	for (; *t != 0; s ++, t ++) {
-		c = *s;
-		if (c >= 'a' && c <= 'z') {
-			c = (char)(c - 'a' + 'A');
-		}
-		if (c != *t) {
-			return 0;
-		}
-	}
-	return *s == 0;
+	return pm_mime_ieq(s, "INBOX");
 }
 
 int

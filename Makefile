@@ -40,7 +40,7 @@ CFLAGS += -DPM_ARM
 RCFLAGS = -D PM_OS5
 ARM_STAMP = $(B)/arm.stamp
 PALM_C = $(filter-out palm/px68k.c palm/cryptocheck.c,$(wildcard palm/*.c)) \
-         $(addprefix core/,pm_err.c pm_b32.c pm_prog.c pm_wire.c pm_fname.c pm_sig.c pm_dns.c)
+         $(addprefix core/,pm_err.c pm_b32.c pm_prog.c pm_wire.c pm_fname.c pm_util.c pm_sig.c pm_dns.c)
 PALM_A =
 else
 B   ?= build
@@ -230,7 +230,7 @@ CE_CORE_OBJ = $(patsubst core/%.c,$(CEB)/core/%.obj,$(CORE_SRC))
 CE_MB_OBJ   = $(patsubst $(MBEDTLS)/library/%.c,$(CEB)/mb/%.obj,$(MB_SRC))
 CE_TEST_OBJ = $(patsubst %,$(CEB)/test/test_%.obj,$(CE_TESTS)) $(CEB)/test/bench.obj \
               $(CEB)/test/net.obj $(CEB)/test/anchors_b.obj $(CEB)/plat_ce_t.obj $(CEB)/testio.obj $(CEB)/tests.obj
-CE_RT_OBJ   = $(CEB)/libc.obj $(CEB)/rt.obj $(CEB)/mla.obj
+CE_RT_OBJ   = $(CEB)/libc_t.obj $(CEB)/rt.obj $(CEB)/mla.obj
 
 $(CEB)/core/%.c: core/%.c tools/c99to89.py | $(CEB)
 	@mkdir -p $(dir $@)
@@ -279,6 +279,10 @@ $(CEB)/test/%.obj: $(CEB)/test/%.c
 
 $(CEB)/libc.obj $(CEB)/rt.obj: $(CEB)/%.obj: ce/%.c $(wildcard ce/libc/*.h) | $(CEB)
 	$(CE_WINE) "$(CE_BIN)\SHCL.EXE" /nologo /c /W3 /O2 /Ice\\libc $(CE_DEFS) /Fo$(call win,$@) $(call win,$<)
+
+# The C library with rand, printf and sscanf, for the tests.
+$(CEB)/libc_t.obj: ce/libc.c $(wildcard ce/libc/*.h) | $(CEB)
+	$(CE_WINE) "$(CE_BIN)\SHCL.EXE" /nologo /c /W3 /O2 /Ice\\libc $(CE_DEFS) /DPM_CE_TEST /Fo$(call win,$@) $(call win,$<)
 
 $(CEB)/mla.obj: ce/mla.asm | $(CEB)
 	$(CE_WINE) "$(CE_BIN)\SHASM.EXE" -nologo -cpu=SH3 -Fo$(call win,$@) $(call win,$<)

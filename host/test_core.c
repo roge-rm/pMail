@@ -271,12 +271,14 @@ test_clock_before_build(void)
 static void
 test_gmtime(void)
 {
-	static const struct { long t; int y, mo, d, h, mi, s; } cases[] = {
+	static const struct { unsigned long t; int y, mo, d, h, mi, s; } cases[] = {
 		{ 0L,          70, 0, 1, 0, 0, 0 },
 		{ 951782400L, 100, 1, 29, 0, 0, 0 },     /* 2000-02-29 */
 		{ 1796083200L, 126, 11, 1, 0, 0, 0 },    /* 2026-12-01 */
 		{ 1798761599L, 126, 11, 31, 23, 59, 59 },
-		{ 2147483647L, 138, 0, 19, 3, 14, 7 }
+		{ 2147483647UL, 138, 0, 19, 3, 14, 7 },
+		{ 2147483648UL, 138, 0, 19, 3, 14, 8 },  /* past a signed 32 bits */
+		{ 4294967295UL, 206, 1, 7, 6, 28, 15 }
 	};
 	struct tm tm;
 	unsigned i;
@@ -309,6 +311,12 @@ test_snprintf(void)
 		&& strcmp(b, "-42") == 0);
 }
 
+#ifdef PM_CE
+#define ANCHORS 3
+#else
+#define ANCHORS 5
+#endif
+
 /* The built-in roots parse with mbedTLS, in a pool of their own. */
 static void
 test_trust_anchors(void)
@@ -321,7 +329,7 @@ test_trust_anchors(void)
 	int rsa, ec, n;
 
 	ta = pm_trust_anchors(&num);
-	CHECK(num == 5);
+	CHECK(num == ANCHORS);
 	CHECK(strcmp(ta[0].name, "GTS Root R1") == 0);
 
 	mbedtls_memory_buffer_alloc_init(pool, sizeof pool);
@@ -339,10 +347,10 @@ test_trust_anchors(void)
 			ec ++;
 		}
 	}
-	CHECK(n == 5);
-	/* R1, R2 and GlobalSign are RSA; R3 and R4 are P-384. */
+	CHECK(n == ANCHORS);
+	/* R1, R2 and GlobalSign are RSA; R3 and R4 are P-384, left out on CE. */
 	CHECK(rsa == 3);
-	CHECK(ec == 2);
+	CHECK(ec == ANCHORS - 3);
 	mbedtls_x509_crt_free(&chain);
 	mbedtls_memory_buffer_alloc_free();
 

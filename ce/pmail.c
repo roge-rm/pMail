@@ -65,7 +65,6 @@ enum { VH_FROM, VH_TOCC, VH_SUBJ, VH_ATT };
 #define W_DATE       64
 #define W_SIZE       52
 #define WM_APP_START (WM_USER + 1)
-#define WM_APP_UNLOCK (WM_USER + 2)
 #define HIDDEN_MAX   40
 
 #define V pm_eng_v

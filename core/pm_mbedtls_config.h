@@ -3,6 +3,7 @@
  * only: TLS 1.3 with session tickets, TLS 1.2 as fallback, X25519 then
  * P-256, ChaCha20-Poly1305 then AES-128-GCM, and the X.509 checks
  * Gmail's chains need (ECDSA P-256 and P-384, RSA PKCS#1 v1.5 and PSS).
+ * Windows CE has no ECDSA, only the RSA chain.
  *
  * No files, sockets, threads or libc clock: time comes from pm_plat
  * and memory from a pool pm_tls hands to the buffer allocator.
@@ -17,7 +18,7 @@
 #define MBEDTLS_MEMORY_BUFFER_ALLOC_C
 #define MBEDTLS_HAVE_TIME
 #define MBEDTLS_HAVE_TIME_DATE
-#define MBEDTLS_PLATFORM_TIME_TYPE_MACRO     long
+#define MBEDTLS_PLATFORM_TIME_TYPE_MACRO     unsigned long  /* to 2106 */
 #define MBEDTLS_PLATFORM_TIME_MACRO          pm_mbedtls_time
 #define MBEDTLS_PLATFORM_MS_TIME_ALT
 #define MBEDTLS_PLATFORM_GMTIME_R_ALT
@@ -36,8 +37,7 @@
 #define MBEDTLS_ECP_C
 #ifdef PM_CE
 /*
- * Windows CE (SH3): Gmail drops a handshake that takes over about 10 s, and
- * the ECDSA P-256 check of its CertificateVerify was 4.7 s of 11. The
+ * Windows CE (SH3): Gmail drops a handshake that takes over about 10 s. The
  * built-in tables for the base point and a wider window for the other.
  */
 #define MBEDTLS_ECP_WINDOW_SIZE              4
@@ -51,7 +51,10 @@
 #define MBEDTLS_ECP_DP_SECP256R1_ENABLED
 #define MBEDTLS_ECP_DP_SECP384R1_ENABLED
 #define MBEDTLS_ECDH_C
+/* CE offers no ECDSA (pm_tls.c), so it's built without. */
+#ifndef PM_CE
 #define MBEDTLS_ECDSA_C
+#endif
 #define MBEDTLS_RSA_C
 /*
  * The ARM blob: libgcc's 64-bit divide is built with PIC (a GOT), so bignum does without it.
@@ -81,7 +84,7 @@ unsigned long pm_sh_mla(unsigned long *d, const unsigned long *s, unsigned long 
 #define MBEDTLS_PKCS1_V15
 #define MBEDTLS_PKCS1_V21
 
-/* Hashes, ciphers and the DRBG for pm_rand */
+/* Hashes and ciphers */
 #define MBEDTLS_MD_C
 /*
  * SHA-1 only so GlobalSign's root (self-signed with it) parses. The
@@ -103,7 +106,6 @@ unsigned long pm_sh_mla(unsigned long *d, const unsigned long *s, unsigned long 
 #define MBEDTLS_CHACHA20_C
 #define MBEDTLS_POLY1305_C
 #define MBEDTLS_CHACHAPOLY_C
-#define MBEDTLS_CTR_DRBG_C
 
 /* PSA crypto, which TLS 1.3 runs on */
 #define MBEDTLS_PSA_CRYPTO_C
@@ -126,7 +128,9 @@ unsigned long pm_sh_mla(unsigned long *d, const unsigned long *s, unsigned long 
 #define MBEDTLS_SSL_CLI_C
 #define MBEDTLS_SSL_PROTO_TLS1_2
 #define MBEDTLS_SSL_PROTO_TLS1_3
+#ifndef PM_CE
 #define MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA_ENABLED
+#endif
 #define MBEDTLS_KEY_EXCHANGE_ECDHE_RSA_ENABLED
 #define MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED
 #define MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_EPHEMERAL_ENABLED
@@ -144,6 +148,13 @@ unsigned long pm_sh_mla(unsigned long *d, const unsigned long *s, unsigned long 
 #define MBEDTLS_SSL_IN_CONTENT_LEN           16384
 #define MBEDTLS_SSL_OUT_CONTENT_LEN          4096
 
+#ifdef PM_CE
+#define MBEDTLS_SSL_CIPHERSUITES \
+	MBEDTLS_TLS1_3_CHACHA20_POLY1305_SHA256, \
+	MBEDTLS_TLS1_3_AES_128_GCM_SHA256, \
+	MBEDTLS_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256, \
+	MBEDTLS_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+#else
 #define MBEDTLS_SSL_CIPHERSUITES \
 	MBEDTLS_TLS1_3_CHACHA20_POLY1305_SHA256, \
 	MBEDTLS_TLS1_3_AES_128_GCM_SHA256, \
@@ -151,6 +162,7 @@ unsigned long pm_sh_mla(unsigned long *d, const unsigned long *s, unsigned long 
 	MBEDTLS_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256, \
 	MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, \
 	MBEDTLS_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+#endif
 
 /* Pool statistics for the host's tlsprobe. */
 #ifdef PM_TLS_MEMSTATS
@@ -161,7 +173,7 @@ unsigned long pm_sh_mla(unsigned long *d, const unsigned long *s, unsigned long 
 /* The calls named above, in core/pm_tls.c. */
 #ifndef PM_MBEDTLS_NO_PROTOS
 #include <stddef.h>
-long pm_mbedtls_time(long *t);
+unsigned long pm_mbedtls_time(unsigned long *t);
 void *pm_mbedtls_no_calloc(size_t n, size_t size);
 void pm_mbedtls_no_free(void *p);
 int pm_mbedtls_snprintf(char *s, size_t n, const char *fmt, ...);

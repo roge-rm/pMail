@@ -1,9 +1,9 @@
 /*
  * Timings for on-device TLS on Windows CE, run by pmtests.exe as "bench".
  * Each line is "bench: WHAT N ms" (or KB/s), with the time for one go.
- * X25519 (core's and mbedTLS's), a P-256 point multiply (an ECDHE key) and
- * ECDSA sign and verify, the signature checks on the built-in roots (RSA-4096
- * and ECDSA P-384), and SHA-256, ChaCha20-Poly1305 and AES-128-GCM speed.
+ * X25519 (core's and mbedTLS's), a P-256 point multiply (an ECDHE key), the
+ * signature checks on the built-in roots (RSA), and SHA-256, ChaCha20-Poly1305
+ * and AES-128-GCM speed.
  */
 #include <stdio.h>
 #include <string.h>
@@ -14,7 +14,6 @@
 #include "pm_tls.h"
 #include "mbedtls/memory_buffer_alloc.h"
 #include "mbedtls/ecp.h"
-#include "mbedtls/ecdsa.h"
 #include "mbedtls/gcm.h"
 #include "mbedtls/md.h"
 #include "mbedtls/pk.h"
@@ -106,43 +105,28 @@ x25519(void)
 static void
 p256(void)
 {
-	mbedtls_ecdsa_context key;
-	mbedtls_mpi r, s;
-	unsigned char hash[32];
+	mbedtls_ecp_group grp;
+	mbedtls_ecp_point Q;
+	mbedtls_mpi d;
 	unsigned long t0;
 	int ret;
 
-	mbedtls_ecdsa_init(&key);
-	mbedtls_mpi_init(&r);
-	mbedtls_mpi_init(&s);
-	pm_rand_bytes(&rnd, hash, sizeof hash);
+	mbedtls_ecp_group_init(&grp);
+	mbedtls_ecp_point_init(&Q);
+	mbedtls_mpi_init(&d);
 	t0 = pm_plat_msec();
-	ret = mbedtls_ecdsa_genkey(&key, MBEDTLS_ECP_DP_SECP256R1, pm_rand_fill, &rnd);
+	ret = mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1);
+	if (ret == 0) {
+		ret = mbedtls_ecp_gen_keypair(&grp, &d, &Q, pm_rand_fill, &rnd);
+	}
 	if (ret != 0) {
 		fail("p256 key", ret);
-		goto out;
+	} else {
+		report("p256 key (ECDHE share)", t0, 1);
 	}
-	report("p256 key (ECDHE share)", t0, 1);
-	t0 = pm_plat_msec();
-	ret = mbedtls_ecdsa_sign(&key.MBEDTLS_PRIVATE(grp), &r, &s, &key.MBEDTLS_PRIVATE(d),
-		hash, sizeof hash, pm_rand_fill, &rnd);
-	if (ret != 0) {
-		fail("p256 sign", ret);
-		goto out;
-	}
-	report("ecdsa p256 sign", t0, 1);
-	t0 = pm_plat_msec();
-	ret = mbedtls_ecdsa_verify(&key.MBEDTLS_PRIVATE(grp), hash, sizeof hash,
-		&key.MBEDTLS_PRIVATE(Q), &r, &s);
-	if (ret != 0) {
-		fail("p256 verify", ret);
-		goto out;
-	}
-	report("ecdsa p256 verify", t0, 1);
-out:
-	mbedtls_ecdsa_free(&key);
-	mbedtls_mpi_free(&r);
-	mbedtls_mpi_free(&s);
+	mbedtls_ecp_group_free(&grp);
+	mbedtls_ecp_point_free(&Q);
+	mbedtls_mpi_free(&d);
 }
 
 /* Known answers for the 64-bit helpers (ce/rt.c) and the hashes the roots use. */

@@ -4,6 +4,7 @@
 #include "pm_queue.h"
 #include "pm_plat.h"
 #include "pm_prog.h"
+#include "pm_util.h"
 
 /*
  * Record 0: "pMQ3", entry count (2 bytes), then each entry: uid 4,
@@ -20,22 +21,6 @@
 #define REC_MAX   (HEAD + PM_QUEUE_MAX * ENT)
 
 static unsigned char b[REC_MAX];   /* the record, read or being written */
-
-static void
-put32(unsigned char *p, unsigned long v)
-{
-	p[0] = (unsigned char)(v >> 24);
-	p[1] = (unsigned char)(v >> 16);
-	p[2] = (unsigned char)(v >> 8);
-	p[3] = (unsigned char)v;
-}
-
-static unsigned long
-get32(const unsigned char *p)
-{
-	return ((unsigned long)p[0] << 24) | ((unsigned long)p[1] << 16)
-		| ((unsigned long)p[2] << 8) | (unsigned long)p[3];
-}
 
 int
 pm_queue_open(pm_queue *q, const char *store)
@@ -74,8 +59,8 @@ pm_queue_open(pm_queue *q, const char *store)
 		const unsigned char *p = b + HEAD + (unsigned long)i * ent;
 
 		e = &q->e[q->n];
-		e->uid = get32(p);
-		e->uidvalidity = get32(p + 4);
+		e->uid = pm_get32(p);
+		e->uidvalidity = pm_get32(p + 4);
 		e->op = p[8];
 		e->tries = p[9];
 		memcpy(e->folder, p + 10, name);
@@ -94,19 +79,6 @@ pm_queue_open(pm_queue *q, const char *store)
 	return PM_OK;
 }
 
-/* Copies s to out, cut to fit. */
-static void
-note(char *out, unsigned long max, const char *s)
-{
-	unsigned long n = strlen(s);
-
-	if (n >= max) {
-		n = max - 1;
-	}
-	memcpy(out, s, n);
-	out[n] = 0;
-}
-
 static int
 save(const pm_queue *q)
 {
@@ -122,8 +94,8 @@ save(const pm_queue *q)
 		unsigned char *p = b + HEAD + i * ENT;
 
 		e = &q->e[i];
-		put32(p, e->uid);
-		put32(p + 4, e->uidvalidity);
+		pm_put32(p, e->uid);
+		pm_put32(p + 4, e->uidvalidity);
 		p[8] = e->op;
 		p[9] = e->tries;
 		memset(p + 10, 0, 2 * PM_CACHE_NAME);
@@ -230,7 +202,6 @@ int
 pm_queue_apply(const pm_queue *q, pm_cache *c, const char *folder)
 {
 	const pm_queue_ent *e;
-	pm_imap_hdr h;
 	int i, k, err;
 
 	for (i = 0; i < q->n; i ++) {
@@ -247,10 +218,12 @@ pm_queue_apply(const pm_queue *q, pm_cache *c, const char *folder)
 		if (e->op == PM_Q_SEEN || e->op == PM_Q_UNSEEN) {
 			int want = e->op == PM_Q_SEEN ? PM_IMAP_SEEN : 0;
 
-			err = pm_cache_hdr(c, k, &h);
-			if (err == PM_OK && (h.flags & PM_IMAP_SEEN) != want) {
-				err = pm_cache_hdr_flags(c, e->uid, (unsigned char)(h.flags
-					^ PM_IMAP_SEEN));
+			unsigned char flags = c->dir.hdr[k].flags;
+
+			err = PM_OK;
+			if ((flags & PM_IMAP_SEEN) != want) {
+				err = pm_cache_hdr_flags(c, e->uid,
+					(unsigned char)(flags ^ PM_IMAP_SEEN));
 			}
 		} else {
 			err = pm_cache_drop(c, e->uid);
@@ -384,8 +357,8 @@ pm_queue_send(pm_queue *q, pm_imap *im, pm_cache *c, const char *folder,
 					/* The message comes back to the list; a label leaves it there anyway. */
 					gave = 1;
 				} else if (there) {
-					note(q->lost, sizeof q->lost, e->dest);
-					note(q->lost_text, sizeof q->lost_text, im->text);
+					pm_strcut(q->lost, e->dest, sizeof q->lost);
+					pm_strcut(q->lost_text, im->text, sizeof q->lost_text);
 				}
 				changed = 1;
 				err = PM_OK;

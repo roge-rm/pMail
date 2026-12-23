@@ -1,7 +1,8 @@
 /*
  * The libc calls core/, mbedTLS and the tests use, for the CE 2.0 build:
  * CE 2.0's coredll has almost none of the C library. malloc is LocalAlloc.
- * printf goes to pm_ce_out, which the tests point at their results file.
+ * Built twice: with PM_CE_TEST the tests also get rand, printf and sscanf;
+ * printf goes to pm_ce_out, which they point at their results file.
  */
 #include <stddef.h>
 #include <stdarg.h>
@@ -18,8 +19,10 @@ void *LocalFree(void *mem);
 #define LMEM_FIXED     0
 #define LMEM_ZEROINIT  0x40
 
+#ifdef PM_CE_TEST
 /* Where printf's text goes; nothing if NULL. */
 void (*pm_ce_out)(const char *s, unsigned long len);
+#endif
 
 void *
 memcpy(void *dst, const void *src, size_t len)
@@ -238,6 +241,7 @@ abs(int v)
 	return v < 0 ? -v : v;
 }
 
+#ifdef PM_CE_TEST
 static unsigned long rand_state = 1;
 
 int
@@ -252,6 +256,7 @@ srand(unsigned int seed)
 {
 	rand_state = seed;
 }
+#endif
 
 unsigned long
 strtoul(const char *s, char **end, int base)
@@ -502,6 +507,7 @@ sprintf(char *s, const char *fmt, ...)
 	return r;
 }
 
+#ifdef PM_CE_TEST
 static char line[1024];
 
 static int
@@ -605,3 +611,4 @@ sscanf(const char *s, const char *fmt, ...)
 	va_end(ap);
 	return got;
 }
+#endif

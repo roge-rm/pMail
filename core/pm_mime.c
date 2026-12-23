@@ -41,16 +41,6 @@ is_ws(int c)
 }
 
 int
-pm_mime_ieq(const char *a, const char *b)
-{
-	while (*a != 0 && lower((unsigned char)*a) == lower((unsigned char)*b)) {
-		a ++;
-		b ++;
-	}
-	return *a == 0 && *b == 0;
-}
-
-int
 pm_mime_iprefix(const char *s, const char *prefix)
 {
 	while (*prefix != 0) {

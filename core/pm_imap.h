@@ -38,7 +38,6 @@ void pm_imap_io_conn(pm_imap_io *io, pm_conn *c);
 #define PM_CAP_LOGINDIS   0x02UL
 #define PM_CAP_AUTHPLAIN  0x04UL
 #define PM_CAP_SASLIR     0x08UL
-#define PM_CAP_IDLE       0x10UL
 #define PM_CAP_GMAIL      0x20UL   /* X-GM-EXT-1 */
 #define PM_CAP_UIDPLUS    0x40UL
 #define PM_CAP_MOVE       0x100UL
@@ -131,6 +130,9 @@ typedef struct {
 	char subject[PM_ENV_SUBJ];
 } pm_imap_env;
 
+/* Value f (0 to PM_ENV_FIELDS - 1) of e; *max is its size. */
+char *pm_imap_env_field(pm_imap_env *e, int f, unsigned *max);
+
 /* Scanner state while the header comes in. */
 typedef struct {
 	int st, field, nlen, over;
@@ -172,7 +174,6 @@ typedef struct {
 	char tok[PM_IMAP_TOK];
 	unsigned long toklen;          /* full length; tok is cut */
 	unsigned long lit;             /* literal bytes still unread */
-	int again;                     /* give the last token again */
 	/* state */
 	unsigned long caps;
 	unsigned long exists, recent, uidvalidity, uidnext;
