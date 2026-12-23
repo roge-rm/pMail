@@ -565,13 +565,16 @@ is_escape(WChar c, UInt16 code)
 	return c == chrEscape || (c == AS_VIRTUAL_KEY && (code & 0xFF) == ICODE_ESC);
 }
 
-/* Keys typed during a send are dropped, so an Esc behind them is still seen. */
+/*
+ * Keys typed during a send are dropped, so an Esc behind them is still seen.
+ * Not on Palm OS 5, where peeking at a navigator key can give Sys 0505.
+ */
 void
 compose_keys(void)
 {
 	SysEventType e;
 
-	while (!EvtKeyQueueEmpty() && EvtDequeueKeyEvent(&e, 1) == errNone
+	while (!LAY_OS5 && !EvtKeyQueueEmpty() && EvtDequeueKeyEvent(&e, 1) == errNone
 		&& !is_escape(e.data.keyDown.chr, e.data.keyDown.keyCode))
 	{
 		EvtDequeueKeyEvent(&e, 0);

@@ -17,10 +17,13 @@ void
 prefs_load(void)
 {
 	UInt16 size;
+	Int16 ver;
 
 	MemSet(&prefs, sizeof prefs, 0);
 	size = sizeof prefs;
-	if (PrefGetAppPreferences('RMRF', PREFS_ID, &prefs, &size, true) == noPreferenceFound) {
+	ver = PrefGetAppPreferences('RMRF', PREFS_ID, &prefs, &size, true);
+	/* No record (-1) or a version this one doesn't know: the defaults. Older ones are only shorter. */
+	if (ver < 1 || ver > PREFS_VERSION) {
 		MemSet(&prefs, sizeof prefs, 0);
 	}
 	if (prefs.action > 2) {

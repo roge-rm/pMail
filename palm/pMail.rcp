@@ -60,10 +60,10 @@ BEGIN
     MENUITEM SEPARATOR
     MENUITEM "Archive" ID MnArchive "E"
     MENUITEM "Delete" ID MnDelete "D"
-    MENUITEM "Label..." ID MnLabel
+    MENUITEM "Label..." ID MnLabel "B"
     MENUITEM "Mark read" ID MnRead "I"
     MENUITEM "Mark unread" ID MnUnread "U"
-    MENUITEM "Load the rest" ID MnLoadRest
+    MENUITEM "Load the rest" ID MnLoadRest "T"
   END
   PULLDOWN "Mail"
   BEGIN
@@ -75,8 +75,8 @@ BEGIN
   END
   PULLDOWN "Options"
   BEGIN
-    MENUITEM "Accounts" ID MnSettings
-    MENUITEM "Preferences" ID MnPrefs
+    MENUITEM "Accounts..." ID MnSettings "O"
+    MENUITEM "Preferences..." ID MnPrefs "P"
     MENUITEM "Keys" ID MnKeys "K"
     MENUITEM "About pMail" ID MnAbout
   END

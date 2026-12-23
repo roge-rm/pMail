@@ -65,7 +65,7 @@ static Boolean restarting;   /* Start again with mail open: pMail closes and sta
 static UInt8 flags;          /* F_CACHE, F_CONVERT and F_SECRETS as stored */
 static UInt8 idle_min;
 static UInt32 last_input;    /* ticks at the last key or pen event */
-static char conv_note[80];   /* the last conversion, for the log once it's open */
+static char conv_note[96];   /* the last conversion, for the log once it's open */
 static const char *mac_note; /* what the unlock found of the record's MAC, the same way */
 
 /* The form being shown: typed passphrases (the fields show stars). */
