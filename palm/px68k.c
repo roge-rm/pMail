@@ -41,6 +41,22 @@ UInt32 px_text_max = PM_ENG_TEXT_MAX, px_lines_max = 2000, px_reply_max = PM_REP
 static UInt32 budget_max = 0xFFFFFFFFUL;
 
 /*
+ * On a colour screen, draw at the OS's default depth (8 or 16 bits) so the
+ * forms take the system's UI colours, as on OS 5. Grey and mono screens
+ * keep the depth they have.
+ */
+static void
+screen_colour(void)
+{
+	Boolean colour = false;
+
+	if (WinScreenMode(winScreenModeGetSupportsColor, NULL, NULL, NULL,
+	    &colour) == 0 && colour) {
+		WinScreenMode(winScreenModeSetToDefaults, NULL, NULL, NULL, NULL);
+	}
+}
+
+/*
  * Sizes the buffers from the largest free chunk of the dynamic heap: the
  * text, a line per 16 characters and a reply as big as the text (17/8 of
  * the text in all), in steps of 1000 so the sizes stay put from one
@@ -97,6 +113,7 @@ px_device_alert(void)
 	if (FtrGet(DANA_FTR_CREATOR, DANA_FTR_SCREEN, &v) == 0) {
 		return NeedPalmAlert;
 	}
+	screen_colour();
 	return size_buffers();
 #else
 	if (FtrGet(DANA_FTR_CREATOR, DANA_FTR_SCREEN, &v) != 0) {
