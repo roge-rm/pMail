@@ -10,6 +10,7 @@
 
 #include <PalmOS.h>
 #include "pm_eng.h"
+#include "pm_reply.h"
 
 /* At launch. False if the engine can't run here (the OS 5 build off Palm OS 5, or the blob won't load). */
 Boolean px_init(void);
@@ -23,6 +24,23 @@ Int16 px_top_item(ListType *lp);
 void px_win_bounds(WinHandle w, RectangleType *r);
 /* An object's index, frmInvalidObjectId if f hasn't got it (3.5's FrmGetObjectIndex stops with a fatal alert). */
 UInt16 px_obj_index(FormPtr f, UInt16 id);
+
+/*
+ * Buffer sizes: the message text (and the cache's body reader), the line
+ * table, the reply being built, and the cache budget's ceiling. The
+ * lowres build sizes them in px_device_alert from the free heap and
+ * storage, the Dana and OS 5 builds keep the fixed ones.
+ */
+#ifdef PM_LOWRES
+extern UInt32 px_text_max, px_lines_max, px_reply_max;
+UInt32 px_budget(UInt32 budget);
+#define PX_ALERT_SHOWN 0xFFFF   /* px_device_alert showed its own alert */
+#else
+#define px_text_max   PM_ENG_TEXT_MAX
+#define px_lines_max  2000
+#define px_reply_max  PM_REPLY_BODY_MAX
+#define px_budget(b)  (b)
+#endif
 
 /* At exit, on every path: the engine's state goes and the blob is freed. */
 void px_quit(void);

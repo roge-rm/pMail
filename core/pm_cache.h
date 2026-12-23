@@ -55,6 +55,9 @@
 #define PM_CACHE_OVERHEAD  8          /* what a record costs beyond its bytes */
 #define PM_CACHE_CONV_BUF  (PM_CACHE_BODY_BUF + 32)   /* scratch for pm_cache_convert */
 
+/* The body reader's buffer, PM_CACHE_BODY_BUF unless set smaller at start (4000 at least). */
+extern unsigned long pm_cache_body_buf;
+
 typedef struct {
 	unsigned long uid, rec;
 	unsigned char flags;                   /* PM_IMAP_SEEN etc. */
@@ -186,7 +189,7 @@ int pm_cache_sync(pm_cache *c, pm_imap *im, pm_imap_hdr *tmp, int tmpmax,
  * Keep a body: m (its attachments, whether it has text and the reply
  * fields if they came), b (where the fetch is up to, with the decoder)
  * and the decoded text of len bytes. Text past the body cap, or past what
- * fits PM_CACHE_BODY_BUF with the rest of the record, is cut and the
+ * fits pm_cache_body_buf with the rest of the record, is cut and the
  * entry says more can be loaded (from the start again). Replaces an
  * earlier copy of the same message.
  */
@@ -195,7 +198,7 @@ int pm_cache_body_put(pm_cache *c, const pm_imap_msg *m, const pm_imap_body *b,
 
 /*
  * Read a body into m, b and buf (max bytes, NUL-terminated, len gets the
- * text length; max has to be at least PM_CACHE_BODY_BUF).
+ * text length; max has to be at least pm_cache_body_buf).
  * Marks it as just opened. If *restart comes back 1 the decoder state
  * wasn't kept: the text shown is fine, but loading the rest means
  * dropping it and fetching from b->offset 0 again. PM_ERR_NOENT if the
@@ -211,7 +214,7 @@ int pm_cache_body_get(pm_cache *c, unsigned long uid, pm_imap_msg *m,
  * Rewrite every meta, header and body record sealed or plain as
  * pm_lock_stores says (sealed with an older key counts as not), leaving
  * those already right. buf is scratch of max bytes, at least
- * PM_CACHE_CONV_BUF. A record that can't be opened, or a body too big to
+ * pm_cache_body_buf + 32. A record that can't be opened, or a body too big to
  * seal, is dropped. Calls pm_prog(PM_PROG_COUNT) as it goes. No folder is
  * current afterwards. PM_ERR_LOCKED if the key is gone midway; run it
  * again to finish.

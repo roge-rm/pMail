@@ -52,6 +52,7 @@
 #include "pm_conn.h"
 #include "pm_eng.h"
 #include "pm_imap.h"
+#include "px.h"
 
 #define ACCOUNT_DB_NAME  "pMail Accounts"
 #define ACCOUNT_DB_TYPE  'acct'
@@ -69,7 +70,7 @@
 
 /* Bytes of body fetched first and kept, and the cache budget in bytes. */
 #define account_body_cap(a)      ((UInt32)(a)->body_kb * 1024UL)
-#define account_cache_budget(a)  ((UInt32)(a)->cache_kb * 1024UL)
+#define account_cache_budget(a)  px_budget((UInt32)(a)->cache_kb * 1024UL)
 
 typedef struct {
 	UInt8 via;

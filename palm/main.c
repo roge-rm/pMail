@@ -132,6 +132,9 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 	}
 	alert = px_device_alert();
 	if (alert != 0) {
+#ifdef PM_LOWRES
+		if (alert != PX_ALERT_SHOWN)
+#endif
 		FrmAlert(alert);
 		return 0;
 	}

@@ -260,6 +260,8 @@ dec_ok(const pm_textdec *d)
 		&& d->html.elen >= 0 && d->html.elen < (int)sizeof d->html.ent;
 }
 
+unsigned long pm_cache_body_buf = PM_CACHE_BODY_BUF;
+
 int
 pm_cache_open(pm_cache *c, const char *store, unsigned long budget,
 	unsigned long body_cap)
@@ -1378,8 +1380,9 @@ pm_cache_body_put(pm_cache *c, const pm_imap_msg *m, const pm_imap_body *b,
 	}
 	/* The whole record, decoder state, seal and all, has to fit the reader's buffer. */
 	head = hb + SH;
-	cap = PM_CACHE_BODY_BUF - 1 - PM_LOCK_REC_OVERHEAD - BODY_FIXED - sizeof b->dec
-		- (unsigned long)na * ATT_BYTES - elen;
+	need = 1 + PM_LOCK_REC_OVERHEAD + BODY_FIXED + sizeof b->dec
+		+ (unsigned long)na * ATT_BYTES + elen;
+	cap = pm_cache_body_buf > need ? pm_cache_body_buf - need : 0;
 	if (cap > c->body_cap) {
 		cap = c->body_cap;
 	}
@@ -1633,7 +1636,7 @@ conv_rec(pm_cache *c, unsigned long rec, unsigned char kind, unsigned long uid,
 		memmove(buf + SH, buf, len);
 	}
 	if (pm_lock_stores.seal != NULL && kind == PM_LOCK_KIND_BODY
-		&& len + PM_LOCK_REC_OVERHEAD > PM_CACHE_BODY_BUF - 1)
+		&& len + PM_LOCK_REC_OVERHEAD > pm_cache_body_buf - 1)
 	{
 		return PM_ERR_PARAM;
 	}

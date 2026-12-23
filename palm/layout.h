@@ -85,7 +85,7 @@ void lay_dialog(FormPtr f);
 /* NAV_ for a 5-way navigator key (NAV_OTHER for its key up), NAV_NONE for any other key. */
 int lay_nav(EventPtr e);
 
-#ifdef PM_LOWRES
+#if defined(PM_LOWRES) || defined(PM_ARM)
 /*
  * The silkscreen's keyboard on a secret field (a password typed into a
  * buffer, stars in the field). lay_kbd_key: e is the keyboard key.

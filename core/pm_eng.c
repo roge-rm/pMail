@@ -49,6 +49,7 @@ typedef struct {
 } eng_side;
 
 pm_eng_view pm_eng_v;
+unsigned long pm_eng_text_max = PM_ENG_TEXT_MAX;
 
 static eng_state *ms;
 static char *text;
@@ -878,7 +879,7 @@ fetch_body(unsigned long cap, const char *w)
 	t0 = pm_plat_msec();
 	read_ms = 0;
 	err = pm_imap_body_fetch(&ms->im, &ms->body, cap, text + textlen,
-		PM_ENG_TEXT_MAX - textlen, &len);
+		pm_eng_text_max - textlen, &len);
 	if (err != PM_OK) {
 		return err;
 	}
@@ -931,7 +932,7 @@ pm_eng_open(int i)
 	msg_reset();
 	t0 = pm_plat_msec();
 	err = pm_cache_body_get(&ms->cache, pm_eng_v.cur.uid, &ms->msg, &ms->body, text,
-		PM_ENG_TEXT_MAX, &len, &restart);
+		pm_eng_text_max, &len, &restart);
 	if (err == PM_OK) {
 		textlen = len;
 		body_restart = restart != 0;
@@ -1023,7 +1024,7 @@ op_rest(pm_sess *ss, void *arg)
 	text[textlen] = 0;
 	what("Rest");
 	pm_eng_stage("Loading the rest");
-	return fetch_body(PM_ENG_TEXT_MAX - 1 - textlen, "Rest");
+	return fetch_body(pm_eng_text_max - 1 - textlen, "Rest");
 }
 
 int
@@ -1678,7 +1679,7 @@ pm_eng_convert(const char *cache, const char *labels, unsigned long budget,
 		}
 		err = pm_cache_open(c, cache, budget, cap);
 		if (err == PM_OK) {
-			err = pm_cache_convert(c, buf, PM_CACHE_CONV_BUF);
+			err = pm_cache_convert(c, buf, pm_cache_body_buf + 32);
 			pm_cache_close(c);
 		}
 		pm_eng_mem_free(c);

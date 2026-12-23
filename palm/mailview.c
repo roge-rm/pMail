@@ -54,8 +54,8 @@
 #define EXIT_MS      2000UL    /* each LOGOUT read or write when leaving */
 #define SLEEP_MS     800UL     /* the close_notify, the far end's answer and the close before a sleep */
 
-#define TEXT_MAX     PM_ENG_TEXT_MAX   /* decoded text kept for one message */
-#define LINES_MAX    2000
+#define TEXT_MAX     px_text_max    /* decoded text kept for one message */
+#define LINES_MAX    px_lines_max
 
 /*
  * Screen: the title row (the form's tab and our notes), rows of text, the
@@ -1956,7 +1956,7 @@ reply(int kind)
 		prog_end();
 	}
 	o = (pm_eng_reply_out *)pm_palm_new(sizeof *o);
-	h = pm_palm_hnew(PM_REPLY_BODY_MAX + 1);
+	h = pm_palm_hnew(px_reply_max + 1);
 	if (h == NULL || o == NULL) {
 		if (h != NULL) {
 			MemHandleFree(h);
@@ -1972,7 +1972,7 @@ reply(int kind)
 	}
 	body = (char *)MemHandleLock(h);
 	len = px_reply(kind == RE_FWD ? PM_ENG_RE_FWD : kind == RE_ALL ? PM_ENG_RE_ALL
-		: PM_ENG_RE_REPLY, o, body, PM_REPLY_BODY_MAX + 1);
+		: PM_ENG_RE_REPLY, o, body, px_reply_max + 1);
 	MemHandleUnlock(h);
 	pm_palm_hresize(h, len + 1);
 	StrPrintF(s, "%s uid %lu: %lu characters, reply fields %s", kind == RE_FWD ? "Forward"

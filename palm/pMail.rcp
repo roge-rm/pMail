@@ -406,6 +406,14 @@ BEGIN
   MESSAGE "On the AlphaSmart Dana, use the Dana's pMail"
   BUTTONS "OK"
 END
+
+ALERT ID NeedMemAlert
+ERROR
+BEGIN
+  TITLE "pMail"
+  MESSAGE "pMail needs ^1 KB of free memory and this Palm has ^2 KB. Try a soft reset."
+  BUTTONS "OK"
+END
 #endif
 
 #ifndef PM_OS5

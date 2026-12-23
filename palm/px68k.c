@@ -6,6 +6,7 @@
 #include <PalmOS.h>
 #include "px.h"
 #include "pMailRsc.h"
+#include "pm_cache.h"
 
 #define DANA_FTR_CREATOR  'WTAP'   /* AlphaSmart's feature creator (Dana SDK WideTallApp.h) */
 #define DANA_FTR_SCREEN   2        /* its wide screen feature, ScrnFtrNum in Screen.h */
@@ -25,6 +26,62 @@ os4(void)
 	return rom_version() >= sysMakeROMVersion(4, 0, 0, 0, 0);
 }
 
+#ifdef PM_LOWRES
+/*
+ * Heap the rest of pMail takes at its peak, beyond the text, line table
+ * and reply sized here: the engine with its link and cache, the account,
+ * the view's state and the forms, measured on the m100 and IIIxe.
+ */
+#define HEAP_FIXED  50000UL
+#define TEXT_MIN    4000UL    /* holds the largest body record's headers and some text */
+
+UInt32 px_text_max = PM_ENG_TEXT_MAX, px_lines_max = 2000, px_reply_max = PM_REPLY_BODY_MAX;
+static UInt32 budget_max = 0xFFFFFFFFUL;
+
+/*
+ * Sizes the buffers from the largest free chunk of the dynamic heap: the
+ * text, a line per 16 characters and a reply as big as the text (17/8 of
+ * the text in all), in steps of 1000 so the sizes stay put from one
+ * launch to the next. The cache budget is held to a quarter of the RAM.
+ */
+static UInt16
+size_buffers(void)
+{
+	UInt32 freeb, maxb, t, store;
+	Char need[12], have[12];
+
+	MemHeapFreeBytes(0, &freeb, &maxb);
+	t = maxb > HEAP_FIXED ? (maxb - HEAP_FIXED) / 17 * 8 / 1000 * 1000 : 0;
+	if (t < TEXT_MIN) {
+		StrIToA(need, (Int32)((HEAP_FIXED + TEXT_MIN / 8 * 17 + 1023) / 1024));
+		StrIToA(have, (Int32)(maxb / 1024));
+		FrmCustomAlert(NeedMemAlert, need, have, "");
+		return PX_ALERT_SHOWN;
+	}
+	if (t > PM_ENG_TEXT_MAX) {
+		t = PM_ENG_TEXT_MAX;
+	}
+	px_text_max = t;
+	px_reply_max = t < PM_REPLY_BODY_MAX ? t : PM_REPLY_BODY_MAX;
+	px_lines_max = t / 16 < 2000 ? t / 16 : 2000;
+	pm_eng_text_max = t;
+	pm_cache_body_buf = t;
+
+	store = 0;
+	MemCardInfo(0, NULL, NULL, NULL, NULL, NULL, &store, NULL);
+	if (store > 0) {
+		budget_max = store / 4;
+	}
+	return 0;
+}
+
+UInt32
+px_budget(UInt32 budget)
+{
+	return budget < budget_max ? budget : budget_max;
+}
+#endif
+
 UInt16
 px_device_alert(void)
 {
@@ -38,6 +95,7 @@ px_device_alert(void)
 	if (FtrGet(DANA_FTR_CREATOR, DANA_FTR_SCREEN, &v) == 0) {
 		return NeedPalmAlert;
 	}
+	return size_buffers();
 #else
 	if (FtrGet(DANA_FTR_CREATOR, DANA_FTR_SCREEN, &v) != 0) {
 		return NeedDanaAlert;

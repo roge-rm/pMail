@@ -1168,6 +1168,32 @@ test_cache_replace(void)
 	pm_cache_close(&c);
 }
 
+/* A small body reader (a 2 MB Palm): bodies are cut to fit it and say there's more. */
+static void
+test_cache_small_buf(void)
+{
+	pm_cache c;
+	pm_imap_msg m;
+	pm_imap_body b;
+	static char buf[4000];
+	unsigned long len;
+	int restart;
+
+	store_wipe();
+	pm_cache_body_buf = sizeof buf;
+	CHECK(pm_cache_open(&c, "t30", PM_CACHE_BUDGET, 8000) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	fill_folder(&c, 50, 3);
+	CHECK(put_body(&c, 50, 7000, 0) == PM_OK);
+	CHECK(pm_cache_body_get(&c, 50, &m, &b, buf, sizeof buf, &len, &restart) == PM_OK
+		&& len > 3000 && len < sizeof buf && b.more);
+	CHECK(put_body(&c, 49, 1000, 0) == PM_OK);
+	CHECK(pm_cache_body_get(&c, 49, &m, &b, buf, sizeof buf, &len, &restart) == PM_OK
+		&& len == 1000 && !b.more);
+	pm_cache_close(&c);
+	pm_cache_body_buf = PM_CACHE_BODY_BUF;
+}
+
 /* A folder whose directory can't be read when it's trimmed: the cache starts again. */
 static void
 test_cache_trim_corrupt(void)
@@ -2815,6 +2841,7 @@ main(void)
 	test_cache_bodies();
 	test_cache_corrupt();
 	test_cache_replace();
+	test_cache_small_buf();
 	test_cache_trim_corrupt();
 	test_cache_cap_body();
 	test_cache_budget();

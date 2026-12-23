@@ -437,7 +437,7 @@ lay_wrap(const Char *s, UInt16 w)
 	return n;
 }
 
-#ifdef PM_LOWRES
+#if defined(PM_LOWRES) || defined(PM_ARM)
 
 Boolean
 lay_kbd_key(EventPtr e)

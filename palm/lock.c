@@ -507,7 +507,7 @@ convert_caches(void)
 	}
 	seal = cache_sealing();
 	a = (pm_account *)pm_palm_new(sizeof *a);
-	buf = (UInt8 *)pm_palm_new(PM_CACHE_CONV_BUF);
+	buf = (UInt8 *)pm_palm_new(px_text_max + 32);
 	ok = a != NULL && buf != NULL;
 	MemHeapFreeBytes(0, &heap, &maxb);
 	n = ok ? account_count() : 0;

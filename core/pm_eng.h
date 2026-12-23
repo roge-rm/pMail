@@ -120,7 +120,10 @@ typedef struct {
 
 extern pm_eng_view pm_eng_v;
 
-/* Start: text gets each message's decoded text (PM_ENG_TEXT_MAX bytes). idle_ms 0 for the usual. */
+/* The text buffer's size, PM_ENG_TEXT_MAX unless set smaller before pm_eng_start. */
+extern unsigned long pm_eng_text_max;
+
+/* Start: text gets each message's decoded text (pm_eng_text_max bytes). idle_ms 0 for the usual. */
 int pm_eng_start(char *text, unsigned long idle_ms);
 
 /* Logs out (if logout) within timeout_ms (0: the usual) and frees it all. */
@@ -198,7 +201,7 @@ int pm_eng_test(const pm_eng_acct *a, char *server, unsigned long max);
 int pm_eng_cache_op(const char *name, int op, unsigned long budget, unsigned long cap,
 	unsigned long *used, unsigned long *budget_out);
 
-/* A cache and label list brought to the stores' keys (pm_eng_stores); buf PM_CACHE_CONV_BUF. */
+/* A cache and label list brought to the stores' keys (pm_eng_stores); buf pm_cache_body_buf + 32 bytes. */
 int pm_eng_convert(const char *cache, const char *labels, unsigned long budget,
 	unsigned long cap, unsigned char *buf, int folders);
 
