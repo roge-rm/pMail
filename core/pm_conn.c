@@ -360,6 +360,7 @@ open_psk(pm_conn *c, const char *host, unsigned short port)
 	pm_psk_init(&ps->psk, &io, c->rnd);
 	err = pm_psk_set_key(&ps->psk, p->id, p->key);
 	if (err != PM_OK) {
+		pm_wipe(&ps->psk, sizeof ps->psk);
 		return err;
 	}
 	pm_rand_refresh(c->rnd);
@@ -382,6 +383,7 @@ open_psk(pm_conn *c, const char *host, unsigned short port)
 
 	if (pm_prog(PM_PROG_CONNECT, 0, 0)) {
 		pm_wipe(&ps->offer, sizeof ps->offer);
+		pm_wipe(&ps->psk, sizeof ps->psk);   /* the pairing key */
 		return c->err = PM_ERR_CANCEL;
 	}
 	t0 = pm_plat_msec();
@@ -389,6 +391,7 @@ open_psk(pm_conn *c, const char *host, unsigned short port)
 		c->timeout_ms);
 	if (sock < 0) {
 		pm_wipe(&ps->offer, sizeof ps->offer);
+		pm_wipe(&ps->psk, sizeof ps->psk);
 		c->err = sock == PM_ERR_NOMEM || sock == PM_ERR_CANCEL ? (int)sock
 			: PM_ERR_H_REACH;
 		return c->err;

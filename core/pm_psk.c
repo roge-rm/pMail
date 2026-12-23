@@ -279,10 +279,10 @@ got_alert(pm_psk *t, unsigned long n)
 	 * In the handshake these mean the server didn't take our key: mbedTLS
 	 * sends decrypt_error for a wrong key and missing_extension for an
 	 * unknown identity (it then has no other way to do the handshake).
+	 * Other alerts aren't about the key, so the pairing is left alone.
 	 */
-	if (!t->open && (desc == AL_HS_FAILURE || desc == AL_ILLEGAL ||
-			desc == AL_DECRYPT || desc == AL_UNKNOWN_PSK ||
-			desc == AL_BAD_MAC || desc == AL_MISSING_EXT)) {
+	if (!t->open && (desc == AL_DECRYPT || desc == AL_UNKNOWN_PSK ||
+			desc == AL_MISSING_EXT)) {
 		return fail(t, PM_ERR_PAIR, "server refused the key");
 	}
 	return fail(t, PM_ERR_TLS, "alert from the server");

@@ -401,6 +401,13 @@ test_mime_qp_b64(void)
 	CHECK(n == strlen(qp_want) && memcmp(out, qp_want, n) == 0);
 	n = pm_mime_qp("a= \r\nb", 6, out, sizeof out);
 	CHECK(n == 2 && memcmp(out, "ab", 2) == 0);
+	n = pm_mime_qp("a=\t\nb", 5, out, sizeof out);
+	CHECK(n == 2 && memcmp(out, "ab", 2) == 0);
+	/* Not at the line's end: kept. A run of spaces becomes one. */
+	n = pm_mime_qp("x = 5", 5, out, sizeof out);
+	CHECK(n == 5 && memcmp(out, "x = 5", 5) == 0);
+	n = pm_mime_qp("x =  =41", 8, out, sizeof out);
+	CHECK(n == 5 && memcmp(out, "x = A", 5) == 0);
 	n = pm_mime_b64("SGVs\r\nbG8h", 10, out, sizeof out);
 	CHECK(n == 6 && memcmp(out, "Hello!", 6) == 0);
 	n = pm_mime_b64("SGk=", 4, out, sizeof out);
@@ -600,6 +607,93 @@ test_body_quoted_long(int chunk)
 	m.part[0].cs = PM_CS_UTF8;
 	pm_imap_body_init(&b, &m, 0);
 	CHECK(pm_imap_body_fetch(&im, &b, 4096, out, sizeof out, &len) == PM_ERR_PROTO);
+}
+
+/* A quoted string of the longest length kept whole, and one literal too long to count. */
+static void
+test_imap_limits(int chunk)
+{
+	pm_imap im;
+	pm_imap_msg m;
+	pm_imap_body b;
+	static char line[4096], want[128], out[1024];
+	unsigned long len;
+	int i, k, d;
+
+	memset(&m, 0, sizeof m);
+	m.uid = 77;
+	m.nparts = 1;
+	strcpy(m.part[0].section, "1");
+	strcpy(m.part[0].type, "text");
+	strcpy(m.part[0].subtype, "plain");
+	m.part[0].enc = PM_TE_NONE;
+	m.part[0].cs = PM_CS_UTF8;
+
+	memset(want, 'q', 127);
+	want[127] = 0;
+	fake_reset(&fk, chunk);
+	add_item(&fk, 0, "* OK ready\r\n", 12);
+	add_item(&fk, 1, "a1 UID FETCH 77 BODY.PEEK[1]<0.4096>", 36);
+	sprintf(line, "* 9 FETCH (UID 77 BODY[1]<0> \"%s\")\r\na1 OK done\r\n", want);
+	add_item(&fk, 0, line, strlen(line));
+	script_run(&fk);
+	fake_imap(&im, &fk);
+	CHECK(pm_imap_greeting(&im) == PM_OK);
+	pm_imap_body_init(&b, &m, 0);
+	CHECK(pm_imap_body_fetch(&im, &b, 4096, out, sizeof out, &len) == PM_OK);
+	CHECK(len == 127 && memcmp(out, want, 127) == 0);
+
+	fake_reset(&fk, chunk);
+	add_item(&fk, 0, "* OK ready\r\n", 12);
+	add_item(&fk, 1, "a1 UID FETCH 77 BODY.PEEK[1]<0.4096>", 36);
+	sprintf(line, "* 9 FETCH (UID 77 BODY[1]<0> {4294967300}\r\nabcd)\r\na1 OK done\r\n");
+	add_item(&fk, 0, line, strlen(line));
+	script_run(&fk);
+	fake_imap(&im, &fk);
+	CHECK(pm_imap_greeting(&im) == PM_OK);
+	pm_imap_body_init(&b, &m, 0);
+	CHECK(pm_imap_body_fetch(&im, &b, 4096, out, sizeof out, &len) == PM_ERR_PROTO);
+
+	/*
+	 * A part whose section number is too long is dropped, not fetched as
+	 * "1". Ten parts at each of six levels, all but the last of each too
+	 * deep to be kept or counted.
+	 */
+	{
+		static char deep[8192];
+		char *p = deep;
+
+		p += sprintf(p, "* 9 FETCH (UID 77 BODYSTRUCTURE ");
+		for (d = 0; d < 7; d ++) {
+			*p ++ = '(';
+			for (i = 0; d < 6 && i < 9; i ++) {
+				for (k = d; k < 8; k ++) {
+					*p ++ = '(';
+				}
+				p += sprintf(p, "NIL");
+				for (k = d; k < 8; k ++) {
+					*p ++ = ')';
+				}
+			}
+		}
+		p += sprintf(p, "\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 5 1");
+		for (d = 0; d < 6; d ++) {
+			p += sprintf(p, ") \"MIXED\"");
+		}
+		p += sprintf(p, "))\r\na1 OK done\r\n");
+		fake_reset(&fk, chunk);
+		add_item(&fk, 0, "* OK ready\r\n", 12);
+		add_item(&fk, 1, "a1 UID FETCH 77 (BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS "
+			"(MESSAGE-ID REFERENCES FROM REPLY-TO TO CC DATE SUBJECT)])",
+			strlen("a1 UID FETCH 77 (BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS "
+			"(MESSAGE-ID REFERENCES FROM REPLY-TO TO CC DATE SUBJECT)])"));
+		add_item(&fk, 0, deep, strlen(deep));
+		script_run(&fk);
+		fake_imap(&im, &fk);
+		CHECK(pm_imap_greeting(&im) == PM_OK);
+		CHECK(pm_imap_structure(&im, 77, &m) == PM_OK);
+		CHECK(m.nparts == 0 && m.dropped == 1 && m.text < 0);
+	}
 }
 
 static void
@@ -1023,6 +1117,84 @@ test_cache_corrupt(void)
 	CHECK(pm_cache_open(&c, "t4", PM_CACHE_BUDGET, 4096) == PM_OK);
 	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
 	CHECK(pm_cache_count(&c) == 0);
+	pm_cache_close(&c);
+}
+
+static void fill_folder(pm_cache *c, unsigned long uid0, int n);
+extern long pm_plat_fail_after;
+
+/* A new body that can't be written leaves the old one, and replacing one leaks nothing. */
+static void
+test_cache_replace(void)
+{
+	pm_cache c;
+	pm_imap_msg m;
+	pm_imap_body b;
+	static char buf[PM_CACHE_BODY_BUF];
+	unsigned long used, used2, budget, len;
+	int restart;
+
+	store_wipe();
+	CHECK(pm_cache_open(&c, "t10", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "Other") == PM_OK);
+	fill_folder(&c, 100, 20);
+	for (len = 100; len > 94; len --) {
+		CHECK(put_body(&c, len, 4000, 0) == PM_OK);   /* for the full store to take first */
+	}
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	fill_folder(&c, 50, 3);
+	CHECK(put_body(&c, 50, 1000, 0) == PM_OK);
+
+	pm_plat_fail_after = 0;
+	CHECK(put_body(&c, 50, 2000, 0) == PM_ERR_STORE);
+	pm_plat_fail_after = -1;
+	CHECK(pm_cache_body_get(&c, 50, &m, &b, buf, sizeof buf, &len, &restart) == PM_OK
+		&& len == 1000);
+
+	CHECK(put_body(&c, 50, 2000, 0) == PM_OK);
+	CHECK(pm_cache_body_get(&c, 50, &m, &b, buf, sizeof buf, &len, &restart) == PM_OK
+		&& len == 2000);
+	CHECK(pm_cache_body_count(&c) == 1);
+
+	/* A budget with no room for two copies: nothing else is dropped for it. */
+	CHECK(put_body(&c, 50, 2000, 0) == PM_OK);
+	pm_cache_usage(&c, &used, &budget);
+	CHECK(pm_cache_set_budget(&c, used + 16) == PM_OK);
+	CHECK(put_body(&c, 50, 2000, 0) == PM_OK);
+	pm_cache_usage(&c, &used2, &budget);
+	CHECK(used2 == used);
+	CHECK(pm_cache_count(&c) == 3 && pm_cache_body_count(&c) == 1);
+	CHECK(pm_cache_folder(&c, "Other") == PM_OK && pm_cache_count(&c) == 20);
+	pm_cache_close(&c);
+}
+
+/* A folder whose directory can't be read when it's trimmed: the cache starts again. */
+static void
+test_cache_trim_corrupt(void)
+{
+	pm_cache c;
+	static pm_cache_dir dir;
+	unsigned long used, budget, len, rec;
+
+	store_wipe();
+	CHECK(pm_cache_open(&c, "t11", PM_CACHE_BUDGET, 4096) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	fill_folder(&c, 100, 20);
+	rec = c.meta.dir[c.cur];
+	CHECK(pm_cache_folder(&c, "Work") == PM_OK);
+	fill_folder(&c, 50, 5);
+	CHECK(pm_plat_store_get(c.store, rec, &dir, sizeof dir, &len) == PM_OK);
+	dir.nh = 5000;
+	CHECK(pm_plat_store_put(c.store, rec, &dir, sizeof dir, NULL, 0) == PM_OK);
+
+	pm_cache_usage(&c, &used, &budget);
+	CHECK(pm_cache_set_budget(&c, used - 500) == PM_OK);
+	pm_cache_usage(&c, &used, &budget);
+	CHECK(used <= budget);
+	CHECK(c.meta.nfolders == 1 && c.cur == 0);
+	CHECK_STR(c.meta.name[0], "Work");
+	fill_folder(&c, 60, 5);
+	CHECK(pm_cache_count(&c) == 5);
 	pm_cache_close(&c);
 }
 
@@ -1541,6 +1713,20 @@ queue_cache(pm_cache *c)
 }
 
 /* The queue: kept in its store, shown in the cache, sent before a sync. */
+/* What the queue's store holds as the fourth command goes out. */
+static int queue_saved_n;
+
+static void
+queue_peek_line(fake *f, const char *line)
+{
+	pm_queue q;
+
+	if (strncmp(line, "a4 ", 3) == 0 && pm_queue_open(&q, "q1") == PM_OK) {
+		queue_saved_n = q.n;
+	}
+	script_line(f, line);
+}
+
 static void
 test_queue(int chunk)
 {
@@ -1584,9 +1770,12 @@ test_queue(int chunk)
 	/* Sent: 105 and 104 go through, 103 is gone, 102 and 100 are refused and stay. */
 	if (fake_load(&fk, "queue-send.txt", chunk)) {
 		fake_imap(&im, &fk);
+		fk.on_line = queue_peek_line;
+		queue_saved_n = 0;
 		CHECK(pm_imap_greeting(&im) == PM_OK);
 		CHECK(pm_imap_select(&im, "INBOX") == PM_OK);
 		CHECK(pm_queue_send(&q, &im, NULL, "INBOX", 0, &sent) == PM_OK);
+		CHECK(queue_saved_n == 6);   /* 105 went, and is off the store already */
 		CHECK(sent == 2 && q.n == 3);
 		CHECK(q.e[0].uid == 102 && q.e[0].tries == 1);
 		CHECK(q.e[1].uid == 100 && q.e[1].tries == 1);
@@ -2609,6 +2798,7 @@ main(void)
 		test_logins(chunk);
 		test_list_flags(chunk);
 		test_body_quoted_long(chunk);
+		test_imap_limits(chunk);
 		test_bodies(chunk);
 		test_body_cap(chunk);
 	}
@@ -2616,6 +2806,8 @@ main(void)
 	test_cache_headers();
 	test_cache_bodies();
 	test_cache_corrupt();
+	test_cache_replace();
+	test_cache_trim_corrupt();
 	test_cache_cap_body();
 	test_cache_budget();
 	test_cache_env();

@@ -397,7 +397,8 @@ pm_te_byte(pm_te_dec *d, unsigned char c, unsigned char *out)
 			return 0;
 		}
 		if (c == ' ' || c == '\t') {
-			/* "=" then spaces before the line end: still a soft break. */
+			/* A soft break only if the line ends after the spaces. */
+			d->hex = c == '\t';
 			d->st = 4;
 			return 0;
 		}
@@ -429,14 +430,21 @@ pm_te_byte(pm_te_dec *d, unsigned char c, unsigned char *out)
 		}
 		return pm_te_byte(d, c, out);
 	default:
-		if (c == ' ' || c == '\t' || c == '\r') {
+		if (c == ' ' || c == '\t') {
+			return 0;
+		}
+		if (c == '\r') {
+			d->st = 3;
 			return 0;
 		}
 		d->st = 0;
 		if (c == '\n') {
 			return 0;
 		}
-		return pm_te_byte(d, c, out);
+		/* Text after all: "=", one space for the run, and on. */
+		out[0] = '=';
+		out[1] = d->hex ? '\t' : ' ';
+		return 2 + pm_te_byte(d, c, out + 2);
 	}
 }
 

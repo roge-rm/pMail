@@ -311,8 +311,9 @@ pm_tls_map_error(int tls_err, unsigned long vflags, int net_err,
 	if (tls_err == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED
 		|| tls_err == MBEDTLS_ERR_SSL_BAD_CERTIFICATE)
 	{
+		/* A not-yet-valid certificate with nothing else wrong is the clock's doing. */
 		if (now < PM_BUILD_TIME
-			|| (vflags & MBEDTLS_X509_BADCERT_FUTURE) != 0)
+			|| vflags == MBEDTLS_X509_BADCERT_FUTURE)
 		{
 			return PM_ERR_CLOCK;
 		}

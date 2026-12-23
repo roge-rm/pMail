@@ -657,6 +657,47 @@ test_cache_sealed(void)
 }
 
 /* Strict: a plain record where a sealed one belongs reads as missing. */
+/* A header convert can't open is fetched again: it and the newer ones go, highuid below it. */
+static void
+test_convert_refetch(void)
+{
+	static unsigned char conv[PM_CACHE_CONV_BUF], raw[2048];
+	const char *store = "test-lock-convert";
+	pm_lock_key k1;
+	pm_cache c;
+	pm_imap_hdr h[5], g;
+	pm_rand rnd;
+	unsigned char seed[32];
+	unsigned long len, rec;
+	int i;
+
+	memset(seed, 6, sizeof seed);
+	pm_rand_mix(&rnd, seed, 32, NULL, 0);
+	memset(k1.key, 0x41, 32);
+	memset(&pm_lock_stores, 0, sizeof pm_lock_stores);
+	pm_lock_stores.seal = &k1;
+	pm_lock_stores.open[0] = &k1;
+	pm_lock_stores.rnd = &rnd;
+	CHECK(pm_cache_open(&c, store, 1000000UL, 30000UL) == PM_OK);
+	CHECK(pm_cache_clear(&c) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	for (i = 0; i < 5; i ++) {
+		mk_hdr(&h[i], 50UL - 10UL * (unsigned long)i);
+	}
+	CHECK(pm_cache_hdr_add(&c, h, 5) == PM_OK);
+	rec = c.dir.hdr[2].rec;   /* UID 30 */
+	CHECK(pm_plat_store_get(c.store, rec, raw, sizeof raw, &len) == PM_OK);
+	raw[len - 1] ^= 1;
+	CHECK(pm_plat_store_put(c.store, rec, raw, len, NULL, 0) == PM_OK);
+	CHECK(pm_cache_convert(&c, conv, sizeof conv) == PM_OK);
+	CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+	CHECK(pm_cache_count(&c) == 2 && pm_cache_highuid(&c) == 29);
+	CHECK(pm_cache_hdr(&c, 0, &g) == PM_OK && g.uid == 20);
+	pm_cache_close(&c);
+	memset(&pm_lock_stores, 0, sizeof pm_lock_stores);
+	printf("convert refetch\n");
+}
+
 static void
 test_cache_strict(void)
 {
@@ -834,6 +875,7 @@ main(void)
 	test_rec_seal();
 	test_cache_sealed();
 	test_cache_strict();
+	test_convert_refetch();
 	if (failures != 0) {
 		printf("%d failed\n", failures);
 		return 1;

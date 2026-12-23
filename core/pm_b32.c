@@ -25,10 +25,11 @@ pm_b32_key(const char *text, unsigned long len, unsigned char out[16])
 		} else if (ch >= '2' && ch <= '7') {
 			v = 26 + (ch - '2');
 		} else {
-			return PM_ERR_PARAM;
+			break;
 		}
 		if (n == 26) {
-			return PM_ERR_PARAM;
+			n ++;   /* too long */
+			break;
 		}
 		n ++;
 		acc = (acc << 5) | v;
@@ -42,7 +43,13 @@ pm_b32_key(const char *text, unsigned long len, unsigned char out[16])
 		}
 	}
 	/* 130 bits: 16 bytes and 2 left over, which must be zero. */
-	if (n != 26 || o != 16 || acc != 0) {
+	if (i < len || n != 26 || o != 16 || acc != 0) {
+		/* No part of a key left behind. Not pm_wipe: some programs link this file alone. */
+		volatile unsigned char *p = out;
+
+		for (o = 0; o < 16; o ++) {
+			p[o] = 0;
+		}
 		return PM_ERR_PARAM;
 	}
 	return PM_OK;

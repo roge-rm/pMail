@@ -399,15 +399,23 @@ pm_queue_send(pm_queue *q, pm_imap *im, pm_cache *c, const char *folder,
 			err = PM_OK;   /* a refused LIST, for an entry dropped anyway */
 		}
 		if (drop) {
+			/* Its refetch first, so a reset after the save can't lose it. */
+			if (gave && c != NULL) {
+				pm_cache_refetch(c, folder);
+			}
+			gave = 0;
 			memmove(e, e + 1, sizeof *e * (unsigned long)(q->n - i - 1));
 			q->n --;
-			changed = 1;
+			/* Saved at once, so a reset mid-run doesn't send it again. */
+			err = save(q);
+			if (err != PM_OK) {
+				changed = 1;
+				break;
+			}
+			changed = 0;
 		} else {
 			i ++;
 		}
-	}
-	if (gave && c != NULL) {
-		pm_cache_refetch(c, folder);
 	}
 	if (changed) {
 		int serr = save(q);

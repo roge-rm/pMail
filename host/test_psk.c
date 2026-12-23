@@ -27,6 +27,7 @@
 #include "pm_pair.h"
 #include "pm_conn.h"
 #include "pm_plat.h"
+#include "pm_prog.h"
 
 extern unsigned long pm_host_fake_time;
 
@@ -964,6 +965,36 @@ test_conn_paired(void)
 	pm_pair_wipe(cfg.pair.store);
 }
 
+static int
+stop_at(int what, unsigned long n, unsigned long total)
+{
+	(void)n;
+	(void)total;
+	return what == PM_PROG_CONNECT;
+}
+
+/* The pairing key doesn't stay behind a connect stopped or failed. */
+static void
+test_conn_wipe(void)
+{
+	unsigned short saved;
+	int rc;
+
+	pm_prog_fn = stop_at;
+	rc = open_paired("dana-1", key1, PM_FS_OFF, 0, "echo");
+	pm_prog_fn = NULL;
+	CHECK(rc == PM_ERR_CANCEL);
+	CHECK(all_zero(&cps.psk, sizeof cps.psk));
+	pm_conn_close(&conn);
+	saved = port;
+	port = 1;   /* nothing listens */
+	rc = open_paired("dana-1", key1, PM_FS_OFF, 0, "echo");
+	port = saved;
+	CHECK(rc == PM_ERR_H_REACH);
+	CHECK(all_zero(&cps.psk, sizeof cps.psk));
+	pm_conn_close(&conn);
+}
+
 /* A helper that takes the ClientHello and closes without a word. */
 static void
 test_conn_closed(void)
@@ -1000,6 +1031,14 @@ test_conn_closed(void)
 			(void)write(fd, "\x16\x03\x03\x00\x02", 5);
 			close(fd);
 		}
+		/* Then a handshake_failure alert, which says nothing about the key. */
+		fd = accept(ls, NULL, NULL);
+		if (fd >= 0) {
+			(void)read(fd, buf, sizeof buf);
+			(void)write(fd, "\x15\x03\x03\x00\x02\x02\x28", 7);
+			(void)read(fd, buf, sizeof buf);
+			close(fd);
+		}
 		_exit(0);
 	}
 	close(ls);
@@ -1013,6 +1052,10 @@ test_conn_closed(void)
 	CHECK(rc != PM_ERR_PAIR && rc != PM_OK);
 	pm_conn_close(&conn);
 	printf("closed after some bytes: %s\n", pm_err_text(rc));
+	rc = open_paired("dana-1", key1, PM_FS_OFF, 0, "echo");
+	CHECK(rc == PM_ERR_TLS);
+	pm_conn_close(&conn);
+	printf("handshake_failure: %s\n", pm_err_text(rc));
 	port = saved;
 	waitpid(pid, NULL, 0);
 }
@@ -1052,6 +1095,7 @@ main(int argc, char **argv)
 #ifndef PM_CE
 	test_conn_paired();
 	test_conn_closed();
+	test_conn_wipe();
 	stop_server();
 #endif
 	test_rfc8448();

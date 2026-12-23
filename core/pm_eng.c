@@ -1233,17 +1233,17 @@ pm_eng_env(void)
 		return PM_OK;
 	}
 	t0 = pm_plat_msec();
-	err = pm_sess_run(&sess, op_env, NULL, 1);
+	err = sess_run(op_env, NULL, 1);
 	if (err != PM_OK) {
 		memset(&ms->msg.env, 0, sizeof ms->msg.env);
 		say(1, "Reply fields: %s (%ld)", pm_err_text(err), (long)err);
-		if (sess.online && ms->im.err != PM_OK) {
-			pm_sess_close(&sess, 0);
-		}
 	} else {
 		say(1, "Reply fields fetched in %lu ms", pm_plat_msec() - t0);
-		/* A cut cached text without its decoder would be cached wrong; it gets them next time. */
-		if (!body_restart) {
+		/*
+		 * A cut cached text without its decoder would be cached wrong; it gets
+		 * them next time. After a failed fetch there's no body to keep.
+		 */
+		if (!body_restart && ms->body.uid == pm_eng_v.cur.uid) {
 			cache_body();
 		}
 	}
@@ -1523,6 +1523,7 @@ pm_eng_account(const pm_eng_acct *a)
 	if (ms == NULL) {
 		return PM_ERR_PARAM;
 	}
+	pm_sess_close(&sess, 0);   /* the last account's */
 	if (cache_ok) {
 		pm_cache_close(&ms->cache);
 		cache_ok = 0;

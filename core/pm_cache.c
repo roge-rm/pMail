@@ -469,14 +469,19 @@ lru_folder(const pm_cache *c, int full)
 	return best;
 }
 
+#define TRIM_CLEARED 1
+
 /*
  * Trim folder k, not the current one, until need more bytes fit (or it's
  * empty), or empty it all if need is ~0. Its directory takes c->dir for a
- * while: the current one is written first and read back after.
+ * while: the current one is written first and read back after. TRIM_CLEARED
+ * if k couldn't be read and the whole cache was started again, the current
+ * folder empty.
  */
 static int
 trim_folder(pm_cache *c, int k, unsigned long need)
 {
+	char name[PM_CACHE_NAME];
 	int cur, err, rerr;
 
 	cur = c->cur;
@@ -487,11 +492,15 @@ trim_folder(pm_cache *c, int k, unsigned long need)
 	c->cur = k;
 	err = dir_read(c, k);
 	if (err != PM_OK) {
-		/* Unreadable: leave its records until the cache is cleared. */
-		c->meta.nrec[k] = 0;
-		c->dirty_meta = 1;
-		c->dir.nh = c->dir.nb = 0;
-		err = PM_OK;
+		/* Its records can't be found to free them: the cache is only a copy, start again. */
+		if (cur >= 0) {
+			memcpy(name, c->meta.name[cur], PM_CACHE_NAME);
+		}
+		err = fresh(c);
+		if (err == PM_OK && cur >= 0) {
+			err = pm_cache_folder(c, name);
+		}
+		return err == PM_OK ? TRIM_CLEARED : err;
 	} else {
 		while ((need == ~0UL || c->meta.used + need > c->budget)
 			&& (c->dir.nb > 0 || c->dir.nh > 0) && err == PM_OK)
@@ -536,6 +545,9 @@ make_room(pm_cache *c, unsigned long need)
 		k = lru_folder(c, 1);
 		if (k >= 0) {
 			err = trim_folder(c, k, need);
+			if (err == TRIM_CLEARED) {
+				err = PM_OK;
+			}
 		} else if (c->cur < 0) {
 			return PM_ERR_NOMEM;
 		} else if (c->dir.nb > 0) {
@@ -781,6 +793,9 @@ drop_folder(pm_cache *c, int k)
 	int err;
 
 	err = trim_folder(c, k, ~0UL);
+	if (err == TRIM_CLEARED) {
+		return PM_OK;   /* the table is empty, k with it */
+	}
 	if (err == PM_OK) {
 		err = rec_free(c, c->meta.dir[k]);
 	}
@@ -1373,7 +1388,7 @@ pm_cache_body_put(pm_cache *c, const pm_imap_msg *m, const pm_imap_body *b,
 	const char *text, unsigned long len)
 {
 	unsigned char hb[SH + BODY_HEAD], *head, *p;
-	unsigned long rec, total, flags, elen, cap;
+	unsigned long rec, oldrec, old, need, total, flags, elen, cap;
 	int i, err, na;
 
 	if (c->cur < 0) {
@@ -1464,20 +1479,28 @@ pm_cache_body_put(pm_cache *c, const pm_imap_msg *m, const pm_imap_body *b,
 		total += PM_LOCK_REC_OVERHEAD;
 	}
 
+	/* An earlier copy stays until the new one is written; its bytes count as free. */
+	old = 0;
 	i = body_find(c, b->uid);
 	if (i >= 0) {
-		err = drop_body(c, i);
-		if (err != PM_OK) {
-			return err;
+		if (rec_len(c, c->dir.body[i].rec, &old) != PM_OK) {
+			old = 0;
 		}
-	}
-	if (c->dir.nb >= PM_CACHE_BODIES) {
+	} else if (c->dir.nb >= PM_CACHE_BODIES) {
 		err = drop_body(c, oldest_body(c));
 		if (err != PM_OK) {
 			return err;
 		}
 	}
-	err = make_room(c, total + PM_CACHE_OVERHEAD);
+	need = total + PM_CACHE_OVERHEAD;
+	/* Freed, it leaves a 4-byte stub. */
+	if (old > 4) {
+		need = need > old - 4 ? need - (old - 4) : 0;
+	}
+	err = make_room(c, need);
+	if (err == PM_OK && old > 0 && body_find(c, b->uid) < 0) {
+		err = make_room(c, total + PM_CACHE_OVERHEAD);   /* it went to make room */
+	}
 	if (err == PM_OK) {
 		err = rec_add(c, &rec, PM_LOCK_KIND_BODY, hb, (unsigned long)(p - head), text, len);
 	}
@@ -1486,12 +1509,26 @@ pm_cache_body_put(pm_cache *c, const pm_imap_msg *m, const pm_imap_body *b,
 		commit(c);
 		return err;
 	}
-	c->dir.body[c->dir.nb].uid = b->uid;
-	c->dir.body[c->dir.nb].rec = rec;
-	c->dir.body[c->dir.nb].seq = ++ c->dir.seq;
-	c->dir.nb ++;
+	i = body_find(c, b->uid);
+	if (i < 0) {
+		i = (int)c->dir.nb ++;
+		c->dir.body[i].uid = b->uid;
+		oldrec = 0;
+	} else {
+		oldrec = c->dir.body[i].rec;
+	}
+	c->dir.body[i].rec = rec;
+	c->dir.body[i].seq = ++ c->dir.seq;
 	c->dirty_dir = 1;
-	return commit(c);
+	err = commit(c);
+	/* Freed only once the directory on the store has the new record. */
+	if (err == PM_OK && oldrec != 0) {
+		err = rec_free(c, oldrec);
+		if (err == PM_OK) {
+			err = commit(c);
+		}
+	}
+	return err;
 }
 
 int
@@ -1660,8 +1697,15 @@ pm_cache_convert(pm_cache *c, unsigned char *buf, unsigned long max)
 			if (r == PM_ERR_CORRUPT || r == PM_ERR_PARAM) {
 				r = body_find(c, uid);
 				err = r >= 0 ? drop_body(c, r) : PM_OK;
-				if (err == PM_OK) {
-					err = drop_hdr(c, (int)i);
+				/*
+				 * The newer headers go with it, and highuid goes below it,
+				 * so the next sync fetches from here up with no gap.
+				 */
+				if (c->dir.highuid >= uid) {
+					c->dir.highuid = uid - 1;
+				}
+				for (i ++; i > 0 && err == PM_OK; i --) {
+					err = drop_hdr(c, 0);
 				}
 				continue;
 			}

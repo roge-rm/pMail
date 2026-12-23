@@ -31,6 +31,8 @@
 #define M_SEARCH  8
 
 #define MAX_DEPTH 8
+/* Longest literal taken, far past anything asked for, so the count can't wrap. */
+#define LIT_MAX   0x4000000UL
 
 #define ENV_ITEM  "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID REFERENCES FROM REPLY-TO TO CC DATE SUBJECT)]"
 
@@ -265,6 +267,9 @@ lex(pm_imap *im)
 			}
 			if (c >= '0' && c <= '9') {
 				n = n * 10 + (unsigned long)(c - '0');
+				if (n > LIT_MAX) {
+					return im->err = PM_ERR_PROTO;
+				}
 			} else if (c == '}') {
 				break;
 			} else if (c != '+') {
@@ -889,7 +894,7 @@ feed_body(pm_imap *im, int t)
 
 	if (t == T_STR) {
 		/* A quoted body longer than the token would lose its end. */
-		if (im->toklen + 1 >= sizeof im->tok) {
+		if (im->toklen >= sizeof im->tok) {
 			return im->err = PM_ERR_PROTO;
 		}
 		im->litlen = im->toklen;
@@ -925,6 +930,7 @@ feed_body(pm_imap *im, int t)
 
 /* BODYSTRUCTURE */
 
+/* "?" for a section too long to keep, and for everything inside it. */
 static void
 add_section(char *out, const char *sect, int idx)
 {
@@ -934,8 +940,9 @@ add_section(char *out, const char *sect, int idx)
 	n = strlen(sect);
 	ul_str((unsigned long)idx, num);
 	k = strlen(num);
-	if (n + k + 2 > PM_IMAP_SECT) {
-		out[0] = 0;
+	if (sect[0] == '?' || n + k + 2 > PM_IMAP_SECT) {
+		out[0] = '?';
+		out[1] = 0;
 		return;
 	}
 	memcpy(out, sect, n);
@@ -1127,7 +1134,7 @@ bs_body(pm_imap *im, pm_imap_msg *m, const char *sect, int depth)
 	}
 
 	p = NULL;
-	if (m->nparts < PM_IMAP_PARTS) {
+	if (m->nparts < PM_IMAP_PARTS && sect[0] != '?') {
 		p = &m->part[m->nparts ++];
 		memset(p, 0, sizeof *p);
 		copy_cut(p->section, sect[0] != 0 ? sect : "1", sizeof p->section);

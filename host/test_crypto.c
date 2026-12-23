@@ -463,6 +463,14 @@ test_b32(void)
 	CHECK(pm_b32_key("AAAAAAAAAAAAAAAAAAAAAAAAA=", 26, out) == PM_ERR_PARAM);
 	CHECK(pm_b32_key("AAAAAAAAAAAAAAAAAAAAAAAAA_", 26, out) == PM_ERR_PARAM);
 	CHECK(pm_b32_key("AAAAAAAAAAAAAAAAAAAAAAAAAA\n", 27, out) == PM_ERR_PARAM);
+	/* An error leaves nothing decoded behind. */
+	memset(k, 0, sizeof k);
+	memset(out, 0xaa, sizeof out);
+	CHECK(pm_b32_key("77777777777777777777_", 21, out) == PM_ERR_PARAM);
+	CHECK(memcmp(out, k, 16) == 0);
+	memset(out, 0xaa, sizeof out);
+	CHECK(pm_b32_key("77777777777777777777777775", 26, out) == PM_ERR_PARAM);
+	CHECK(memcmp(out, k, 16) == 0);
 }
 
 static void
