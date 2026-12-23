@@ -749,6 +749,8 @@ do_start_again(HWND d)
 		return;
 	}
 	wiping = 1;
+	/* An open message goes unsaved, as the drafts do. */
+	compose_drop();
 	/* Mail's cache is closed so it can go; mail opens again after. */
 	mail_hold();
 	n = acct_count();
@@ -886,6 +888,10 @@ do_set(HWND d)
 		prog_end();
 		say_note(d, "The passphrase can't be saved, storage may be full");
 		goto done;
+	}
+	if (!have) {
+		/* The lines so far may have subjects and addresses: the log starts again. */
+		applog_open();
 	}
 	applog(ui->mode == M_CHANGE ? "Passphrase changed" : "Passphrase set");
 	have = 1;

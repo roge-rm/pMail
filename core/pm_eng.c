@@ -800,6 +800,12 @@ pm_eng_hdr(int i, pm_imap_hdr *h)
 }
 
 int
+pm_eng_unread(void)
+{
+	return ms != NULL && cache_ok ? pm_cache_unread(&ms->cache) : 0;
+}
+
+int
 pm_eng_has_body(unsigned long uid)
 {
 	return ms != NULL && cache_ok && pm_cache_has_body(&ms->cache, uid);

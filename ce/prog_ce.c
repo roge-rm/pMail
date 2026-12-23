@@ -235,6 +235,7 @@ prog_end(void)
 		SetFocus(focus);
 	}
 	focus = NULL;
+	mail_idle();
 }
 
 int

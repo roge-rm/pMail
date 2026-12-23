@@ -1030,6 +1030,20 @@ pm_cache_hdr(pm_cache *c, int i, pm_imap_hdr *h)
 }
 
 int
+pm_cache_unread(const pm_cache *c)
+{
+	unsigned long i;
+	int n = 0;
+
+	for (i = 0; c->cur >= 0 && i < c->dir.nh; i ++) {
+		if (!(c->dir.hdr[i].flags & PM_IMAP_SEEN)) {
+			n ++;
+		}
+	}
+	return n;
+}
+
+int
 pm_cache_hdr_flags(pm_cache *c, unsigned long uid, unsigned char flags)
 {
 	int i;

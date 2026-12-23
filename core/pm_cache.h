@@ -137,6 +137,9 @@ int pm_cache_body_count(const pm_cache *c);
 /* Header i, 0 the newest. seq is 0. */
 int pm_cache_hdr(pm_cache *c, int i, pm_imap_hdr *h);
 
+/* Headers without PM_IMAP_SEEN, from the directory alone (no records read). */
+int pm_cache_unread(const pm_cache *c);
+
 /* Set the flags kept for a header (the list shows them). PM_ERR_NOENT if not held. */
 int pm_cache_hdr_flags(pm_cache *c, unsigned long uid, unsigned char flags);
 

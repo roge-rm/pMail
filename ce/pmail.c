@@ -115,7 +115,7 @@ static int covered;              /* compose is over the window */
 static int reply_list;           /* the reply open came from the list */
 
 static int modal;                /* message boxes and dialogs up */
-static int quit_wanted;          /* a close came while one was */
+static int quit_wanted;          /* a close came while one was, or while busy */
 
 #define modal_up() (modal > 0)
 
@@ -435,6 +435,8 @@ busy(const char *title)
 {
 	net_fail[0] = 0;
 	UpdateWindow(app_main);
+	/* The list paints from the cache now, as its cells are empty once busy. */
+	UpdateWindow(lv);
 	prog_begin(title);
 }
 
@@ -508,7 +510,7 @@ list_fill(void)
 
 	hdr_at = -1;
 	nhdr = ready ? V.nhdr : 0;
-	unread = 0;
+	unread = ready ? pm_eng_unread() : 0;
 	SendMessageW(lv, WM_SETREDRAW, FALSE, 0);
 	SendMessageW(lv, LVM_DELETEALLITEMS, 0, 0);
 	SendMessageW(lv, LVM_SETITEMCOUNT, (WPARAM)nhdr, 0);
@@ -517,11 +519,6 @@ list_fill(void)
 	it.pszText = LPSTR_TEXTCALLBACKW;
 	it.iImage = I_IMAGECALLBACK;
 	for (i = 0; i < nhdr; i++) {
-		const pm_imap_hdr *h = hdr(i);
-
-		if (h != NULL && !(h->flags & PM_IMAP_SEEN)) {
-			unread++;
-		}
 		it.iItem = i;
 		SendMessageW(lv, LVM_INSERTITEMW, 0, (LPARAM)&it);
 	}
@@ -623,8 +620,19 @@ list_notify(NMHDR *nm)
 	switch (nm->code) {
 	case LVN_GETDISPINFOW: {
 		NMLVDISPINFOW *d = (NMLVDISPINFOW *)nm;
-		const pm_imap_hdr *h = hdr(d->item.iItem);
+		const pm_imap_hdr *h;
 
+		/* Empty while busy: the cache may be part way through a change. */
+		if (prog_busy()) {
+			if (d->item.mask & LVIF_IMAGE) {
+				d->item.iImage = 1;
+			}
+			if ((d->item.mask & LVIF_TEXT) && d->item.cchTextMax > 0) {
+				d->item.pszText[0] = 0;
+			}
+			return 0;
+		}
+		h = hdr(d->item.iItem);
 		if (d->item.mask & LVIF_IMAGE) {
 			d->item.iImage = h != NULL && (h->flags & PM_IMAP_SEEN) ? 1 : 0;
 		}
@@ -641,7 +649,7 @@ list_notify(NMHDR *nm)
 			return CDRF_NOTIFYITEMDRAW;
 		}
 		if (c->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
-			h = hdr((int)c->nmcd.dwItemSpec);
+			h = prog_busy() ? NULL : hdr((int)c->nmcd.dwItemSpec);
 			if (h != NULL && !(h->flags & PM_IMAP_SEEN) && f_bold != NULL) {
 				SelectObject(c->nmcd.hdc, f_bold);
 				return CDRF_NEWFONT;
@@ -1158,8 +1166,10 @@ say_showing(void)
 {
 	char s[60 + PM_IMAP_SUBJ];
 
-	sprintf(s, "Showing uid %lu, %lu bytes%s: %s", V.cur.uid, textlen, V.more ? ", more to load" : "",
-		V.cur.subject);
+	sprintf(s, "Showing uid %lu, %lu bytes%s", V.cur.uid, textlen, V.more ? ", more to load" : "");
+	if (!lock_on()) {
+		sprintf(s + strlen(s), ": %s", V.cur.subject);
+	}
 	applog(s);
 }
 
@@ -2200,6 +2210,11 @@ unlock(void)
 	}
 	cover_set(0);
 	if (r == LOCK_AGAIN) {
+		/* Start again drops an open compose window, so the main one shows. */
+		if (!compose_active()) {
+			reply_list = 0;
+			mail_cover(0);
+		}
 		if (held) {
 			held = 0;
 			acct_n = acct_count();
@@ -2229,6 +2244,8 @@ lock_app(const char *why)
 	pm_eng_secrets(NULL);
 	lock_now();
 	cover_set(1);
+	/* After the cover, as hanging up takes a few seconds. */
+	pm_ce_net_close();
 }
 
 /*
@@ -2315,7 +2332,7 @@ start(void)
 		applog("First run");
 		if (setup_run(app_main, 0, 1) != IDOK) {
 			applog("Setup cancelled");
-			DestroyWindow(app_main);
+			PostMessageW(app_main, WM_CLOSE, 0, 0);
 			return;
 		}
 		SetFocus(app_main);
@@ -2744,6 +2761,16 @@ mail_modal(int on)
 {
 	modal += on ? 1 : -1;
 	lock_input();
+	if (modal == 0 && quit_wanted) {
+		quit_wanted = 0;
+		PostMessageW(app_main, WM_CLOSE, 0, 0);
+	}
+}
+
+void
+mail_idle(void)
+{
+	InvalidateRect(lv, NULL, FALSE);
 	if (modal == 0 && quit_wanted) {
 		quit_wanted = 0;
 		PostMessageW(app_main, WM_CLOSE, 0, 0);
@@ -3182,9 +3209,9 @@ wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 		}
 		return 0;
 	case WM_CLOSE:
-		if (modal > 0) {
+		if (modal > 0 || prog_busy()) {
 			quit_wanted = 1;
-		} else if (!prog_busy()) {
+		} else {
 			quit();
 		}
 		return 0;

@@ -451,7 +451,14 @@ pm_ce_net_close(void)
 		/* The port stays busy until the hang-up is through. */
 		start = GetTickCount();
 		while (pm_ce_link_state() != PM_CE_LINK_DOWN && GetTickCount() - start < 5000) {
-			Sleep(50);
+			MSG msg;
+
+			/* Windows still paint; keys and taps wait their turn. */
+			if (PeekMessageW(&msg, NULL, WM_PAINT, WM_PAINT, PM_REMOVE)) {
+				DispatchMessageW(&msg);
+			} else {
+				Sleep(50);
+			}
 		}
 	}
 	ras_conn = NULL;
@@ -1170,10 +1177,83 @@ valid(long h)
 	return h >= 0 && h < MAX_STORES && stores[h].used;
 }
 
+static int
+exists(const WCHAR *path)
+{
+	return GetFileAttributesW(path) != 0xffffffffUL;
+}
+
+/* Record idx's path with ".tmp" (being written) or ".new" (whole, to take its place) added. */
+static void
+side_path(long h, unsigned long idx, const WCHAR *ext, WCHAR *out)
+{
+	wsprintfW(out, L"%s\\r%lu%s", stores[h].dir, idx, ext);
+}
+
+#define LEFT_MAX 4
+
+/*
+ * The store's count (one past its highest record, gaps and all), once what
+ * a cut-short write left is dealt with: a .new takes its record's place
+ * and a .tmp goes.
+ */
+static long
+store_scan(long h)
+{
+	struct {
+		unsigned long idx;
+		int whole;
+	} left[LEFT_MAX];
+	WCHAR path[PATH_MAX_W], side[PATH_MAX_W];
+	WIN32_FIND_DATAW fd;
+	HANDLE fh;
+	const WCHAR *p;
+	unsigned long idx;
+	long count = 0;
+	int i, n = 0;
+
+	wsprintfW(path, L"%s\\r*", stores[h].dir);
+	fh = FindFirstFileW(path, &fd);
+	if (fh == INVALID_HANDLE_VALUE) {
+		return 0;
+	}
+	do {
+		p = fd.cFileName + 1;
+		if (*p < L'0' || *p > L'9') {
+			continue;
+		}
+		for (idx = 0; *p >= L'0' && *p <= L'9'; p++) {
+			idx = idx * 10 + (unsigned long)(*p - L'0');
+		}
+		if (*p == 0) {
+			if ((long)idx >= count) {
+				count = (long)idx + 1;
+			}
+		} else if ((!wcscmp(p, L".new") || !wcscmp(p, L".tmp")) && n < LEFT_MAX) {
+			left[n].idx = idx;
+			left[n++].whole = p[1] == L'n';
+		}
+	} while (FindNextFileW(fh, &fd));
+	FindClose(fh);
+	for (i = 0; i < n; i++) {
+		side_path(h, left[i].idx, left[i].whole ? L".new" : L".tmp", side);
+		if (!left[i].whole) {
+			DeleteFileW(side);
+			continue;
+		}
+		rec_path(h, left[i].idx, path);
+		DeleteFileW(path);
+		if (MoveFileW(side, path) && (long)left[i].idx >= count) {
+			count = (long)left[i].idx + 1;
+		}
+	}
+	return count;
+}
+
 long
 pm_plat_store_open(const char *name)
 {
-	WCHAR path[PATH_MAX_W], wname[64];
+	WCHAR wname[64];
 	long h;
 
 	for (h = 0; h < MAX_STORES && stores[h].used; h++) {
@@ -1191,14 +1271,7 @@ pm_plat_store_open(const char *name)
 	if (GetFileAttributesW(stores[h].dir) == 0xffffffffUL) {
 		return PM_ERR_STORE;
 	}
-	stores[h].count = 0;
-	for (;;) {
-		rec_path(h, (unsigned long)stores[h].count, path);
-		if (GetFileAttributesW(path) == 0xffffffffUL) {
-			break;
-		}
-		stores[h].count++;
-	}
+	stores[h].count = store_scan(h);
 	stores[h].used = 1;
 	return h;
 }
@@ -1244,7 +1317,7 @@ pm_plat_store_get(long h, unsigned long idx, void *buf, unsigned long max,
 	}
 	size = GetFileSize(f, NULL);
 	if (max > 0 && buf != NULL) {
-		if (!ReadFile(f, buf, max < size ? max : size, &n, NULL)) {
+		if (!ReadFile(f, buf, max < size ? max : size, &n, NULL) || n != (max < size ? max : size)) {
 			CloseHandle(f);
 			return PM_ERR_STORE;
 		}
@@ -1311,14 +1384,41 @@ write_all(HANDLE f, const void *p, unsigned long len)
 	return len == 0 || (WriteFile(f, p, len, &n, NULL) && n == len);
 }
 
+/* A new file of a then b (b NULL: blen zeros). 1 once it's all written. */
+static int
+write_file(const WCHAR *path, const void *a, unsigned long alen, const void *b,
+	unsigned long blen)
+{
+	static const unsigned char zeros[256];
+	unsigned long k;
+	HANDLE f;
+	int ok;
+
+	f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	if (f == INVALID_HANDLE_VALUE) {
+		return 0;
+	}
+	ok = write_all(f, a, alen);
+	if (b != NULL) {
+		ok = ok && write_all(f, b, blen);
+	} else {
+		for (k = 0; ok && k < blen; k += sizeof zeros) {
+			ok = write_all(f, zeros, blen - k < sizeof zeros ? blen - k : sizeof zeros);
+		}
+	}
+	return CloseHandle(f) && ok;
+}
+
+/*
+ * The record is written to rN.tmp, renamed rN.new once whole, and then
+ * takes rN's place, so a write cut short leaves the old record or the new.
+ */
 int
 pm_plat_store_put(long h, unsigned long idx, const void *a, unsigned long alen,
 	const void *b, unsigned long blen)
 {
-	static const unsigned char zeros[256];
-	WCHAR path[PATH_MAX_W];
-	unsigned long old, k;
-	HANDLE f;
+	WCHAR path[PATH_MAX_W], tmp[PATH_MAX_W], whole[PATH_MAX_W];
+	unsigned long old;
 	int ok;
 
 	if (!valid(h) || alen + blen > PM_STORE_REC_MAX || (long)idx > stores[h].count) {
@@ -1336,21 +1436,31 @@ pm_plat_store_put(long h, unsigned long idx, const void *a, unsigned long alen,
 	{
 		return PM_ERR_STORE;
 	}
-	f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-	if (f == INVALID_HANDLE_VALUE) {
-		return PM_ERR_STORE;
+	side_path(h, idx, L".tmp", tmp);
+	side_path(h, idx, L".new", whole);
+	ok = write_file(tmp, a, alen, b, blen);
+	if (ok) {
+		DeleteFileW(whole);
+		ok = MoveFileW(tmp, whole);
 	}
-	ok = write_all(f, a, alen);
-	if (b != NULL) {
-		ok = ok && write_all(f, b, blen);
-	} else {
-		for (k = 0; ok && k < blen; k += sizeof zeros) {
-			ok = write_all(f, zeros, blen - k < sizeof zeros ? blen - k : sizeof zeros);
+	if (ok) {
+		DeleteFileW(path);
+		if (!MoveFileW(whole, path)) {
+			/* With rN gone, rN.new is the only copy: the next open takes it. */
+			if (exists(path) || (long)idx == stores[h].count) {
+				DeleteFileW(whole);
+			}
+			return PM_ERR_STORE;
 		}
-	}
-	ok = CloseHandle(f) && ok;
-	if (!ok) {
-		return PM_ERR_STORE;
+	} else {
+		DeleteFileW(tmp);
+		/*
+		 * No room for two copies. One that doesn't grow is written in
+		 * place, so a full store can still be trimmed.
+		 */
+		if (alen + blen > old || !write_file(path, a, alen, b, blen)) {
+			return PM_ERR_STORE;
+		}
 	}
 	if ((long)idx == stores[h].count) {
 		stores[h].count++;
@@ -1395,7 +1505,34 @@ pm_plat_store_cut(long h, unsigned long n)
 		stores[h].count--;
 		rec_path(h, (unsigned long)stores[h].count, path);
 		DeleteFileW(path);
+		side_path(h, (unsigned long)stores[h].count, L".new", path);
+		DeleteFileW(path);
 	}
+	return PM_OK;
+}
+
+int
+pm_ce_store_remove(long h, unsigned long idx)
+{
+	WCHAR from[PATH_MAX_W], to[PATH_MAX_W];
+	long j;
+
+	if (!valid(h) || (long)idx >= stores[h].count) {
+		return PM_ERR_PARAM;
+	}
+	rec_path(h, idx, to);
+	if (!DeleteFileW(to) && exists(to)) {
+		return PM_ERR_STORE;
+	}
+	for (j = (long)idx + 1; j < stores[h].count; j++) {
+		rec_path(h, (unsigned long)j, from);
+		rec_path(h, (unsigned long)(j - 1), to);
+		/* A gap (no file to move) moves down with the rest. */
+		if (!MoveFileW(from, to) && exists(from)) {
+			return PM_ERR_STORE;
+		}
+	}
+	stores[h].count--;
 	return PM_OK;
 }
 

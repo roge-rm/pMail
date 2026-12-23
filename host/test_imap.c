@@ -1835,7 +1835,15 @@ test_queue_unseen(int chunk)
 
 	store_wipe();
 	queue_cache(&c);
-	CHECK(pm_cache_hdr_flags(&c, 105, PM_IMAP_SEEN) == PM_OK);
+	{
+		int unread = pm_cache_unread(&c);
+
+		CHECK(pm_cache_hdr_flags(&c, 105, 0) == PM_OK);
+		unread = pm_cache_unread(&c);
+		CHECK(unread > 0);
+		CHECK(pm_cache_hdr_flags(&c, 105, PM_IMAP_SEEN) == PM_OK);
+		CHECK(pm_cache_unread(&c) == unread - 1);
+	}
 	CHECK(pm_queue_open(&q, "q4") == PM_OK && q.n == 0);
 	CHECK(pm_queue_add(&q, PM_Q_SEEN, "INBOX", 7, 105) == PM_OK);
 	CHECK(pm_queue_add(&q, PM_Q_UNSEEN, "INBOX", 7, 105) == PM_OK);

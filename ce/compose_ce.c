@@ -252,9 +252,7 @@ compose_drafts(const char *address)
 static void
 draft_delete(long idx)
 {
-	unsigned long size;
-	long h, n, i;
-	char *p;
+	long h;
 
 	if (idx < 0) {
 		return;
@@ -263,20 +261,7 @@ draft_delete(long idx)
 	if (h < 0) {
 		return;
 	}
-	n = pm_plat_store_count(h);
-	if (idx < n) {
-		for (i = idx + 1; i < n; i++) {
-			p = draft_get(h, (unsigned long)i, &size);
-			if (p == NULL) {
-				break;
-			}
-			pm_plat_store_put(h, (unsigned long)(i - 1), p, size, NULL, 0);
-			LocalFree(p);
-		}
-		if (i == n) {
-			pm_plat_store_cut(h, (unsigned long)(n - 1));
-		}
-	}
+	pm_ce_store_remove(h, (unsigned long)idx);
 	pm_plat_store_close(h);
 }
 
@@ -1097,6 +1082,15 @@ compose_stop(void)
 			app_wide(w, 120, errtext, -1);
 			MessageBoxW(cw, w, L"Draft", MB_OK | MB_ICONEXCLAMATION);
 		}
+	}
+	compose_drop();
+}
+
+void
+compose_drop(void)
+{
+	if (!is_open) {
+		return;
 	}
 	is_open = 0;
 	DestroyWindow(cw);

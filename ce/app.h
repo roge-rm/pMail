@@ -265,6 +265,8 @@ void mail_help(HWND owner);
 int mail_cache_open(void);
 /* Closes mail (logged out) so the caches can be converted; it opens again after Preferences or the lock. */
 void mail_hold(void);
+/* The progress dialog has gone: the list painted again, and a close that came meanwhile. */
+void mail_idle(void);
 
 /* ---- writing mail (compose_ce.c) ---- */
 
@@ -283,6 +285,8 @@ int compose_active(void);
 void compose_focus(void);
 /* Leaving the app: unsaved text kept as a draft, and the window gone. */
 void compose_stop(void);
+/* The window gone, nothing saved. */
+void compose_drop(void);
 /* Drafts kept for the account at address. */
 int compose_drafts(const char *address);
 /* Deletes the drafts of the account at address. */

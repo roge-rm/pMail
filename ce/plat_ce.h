@@ -14,6 +14,12 @@ void pm_ce_set_dir(const char *dir, const char *seed);
 /* Deletes the record store called name, records and folder. It must not be open. */
 void pm_ce_store_delete(const char *name);
 
+/*
+ * Takes record idx out of open store h, the ones after it moving down by
+ * renames, so none is ever there twice. A failure leaves a gap.
+ */
+int pm_ce_store_remove(long h, unsigned long idx);
+
 /* The record store called name is there (opening one makes it). */
 int pm_ce_store_exists(const char *name);
 

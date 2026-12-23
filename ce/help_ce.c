@@ -111,6 +111,7 @@ keys_init(HWND d)
 }
 
 static HFONT big;
+static HICON about_icon;
 
 static void
 about_init(HWND d)
@@ -129,8 +130,8 @@ about_init(HWND d)
 	GetClientRect(d, &cr);
 	c = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_ICON, 10, 10, 32, 32, d,
 		(HMENU)IDC_APPICON, app_inst, NULL);
-	SendMessageW(c, STM_SETIMAGE, IMAGE_ICON,
-		(LPARAM)LoadImageW(app_inst, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON, 32, 32, 0));
+	about_icon = (HICON)LoadImageW(app_inst, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON, 32, 32, 0);
+	SendMessageW(c, STM_SETIMAGE, IMAGE_ICON, (LPARAM)about_icon);
 	memset(&lf, 0, sizeof lf);
 	GetObjectW(app_ui, sizeof lf, &lf);
 	lf.lfHeight = 22;
@@ -191,6 +192,10 @@ run(HWND owner, int about)
 	if (big != NULL) {
 		DeleteObject(big);
 		big = NULL;
+	}
+	if (about_icon != NULL) {
+		DestroyIcon(about_icon);
+		about_icon = NULL;
 	}
 }
 

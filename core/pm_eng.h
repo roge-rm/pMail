@@ -149,6 +149,8 @@ int pm_eng_sync(void);
 
 /* Header i of the list into h. */
 int pm_eng_hdr(int i, pm_imap_hdr *h);
+/* Unread headers in the list, without reading them. */
+int pm_eng_unread(void);
 int pm_eng_has_body(unsigned long uid);
 
 /* Message i from the cache: PM_OK, PM_ERR_NOENT if it has to be fetched (pm_eng_fetch), or an error. */

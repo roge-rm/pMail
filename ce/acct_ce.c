@@ -504,7 +504,7 @@ acct_delete(int i)
 {
 	unsigned char *p;
 	unsigned long size;
-	long h, n, j;
+	long h, n;
 	int err = PM_OK;
 
 	p = (unsigned char *)LocalAlloc(LMEM_FIXED, REC_MAX);
@@ -520,22 +520,13 @@ acct_delete(int i)
 	if (i < 0 || i >= n) {
 		err = PM_ERR_PARAM;
 	}
-	for (j = i + 1; err == PM_OK && j < n; j++) {
-		err = pm_plat_store_get(h, (unsigned long)j, p, REC_MAX, &size);
-		if (err == PM_OK && size > REC_MAX) {
-			err = PM_ERR_STORE;
-		}
-		if (err == PM_OK) {
-			err = pm_plat_store_put(h, (unsigned long)(j - 1), p, size, NULL, 0);
-		}
-	}
 	if (err == PM_OK) {
-		/* The last record's file holds the passwords: zeros over it first. */
+		/* The record's file holds the password: zeros over it first. */
 		memset(p, 0, REC_MAX);
-		if (pm_plat_store_get(h, (unsigned long)(n - 1), NULL, 0, &size) == PM_OK && size <= REC_MAX) {
-			pm_plat_store_write(h, (unsigned long)(n - 1), 0, p, size);
+		if (pm_plat_store_get(h, (unsigned long)i, NULL, 0, &size) == PM_OK && size <= REC_MAX) {
+			pm_plat_store_write(h, (unsigned long)i, 0, p, size);
 		}
-		err = pm_plat_store_cut(h, (unsigned long)(n - 1));
+		err = pm_ce_store_remove(h, (unsigned long)i);
 	}
 	pm_plat_store_close(h);
 	memset(p, 0, REC_MAX);

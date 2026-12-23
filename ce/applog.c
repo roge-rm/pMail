@@ -2,7 +2,8 @@
  * The log: \pMail\log.txt, started again at each launch and cut at
  * LOG_MAX bytes. With a pmail-log.txt beside the exe (a test's card) it
  * goes there instead. A line at a time, opened and closed each time, so
- * nothing is lost if pMail stops.
+ * nothing is lost if pMail stops. While the lock is on, addresses are
+ * left out here and subjects where they're logged.
  */
 #include <windows.h>
 #include <stdio.h>
@@ -44,15 +45,31 @@ applog(const char *s)
 	char line[300];
 	HANDLE f;
 	DWORD n, t;
-	int len;
+	int len, hide, k, at;
 
 	if (!on || written >= LOG_MAX) {
 		return;
 	}
 	t = GetTickCount();
 	len = sprintf(line, "%lu.%02lu ", (unsigned long)(t / 1000), (unsigned long)(t % 1000 / 10));
+	hide = lock_on();
 	while (*s != 0 && len < (int)sizeof line - 3) {
-		line[len++] = *s++;
+		/* A word with an @ in it becomes "...". */
+		at = 0;
+		for (k = 0; hide && s[k] != 0 && s[k] != ' '; k++) {
+			at |= s[k] == '@';
+		}
+		if (at) {
+			s += k;
+			for (k = 0; k < 3 && len < (int)sizeof line - 3; k++) {
+				line[len++] = '.';
+			}
+			continue;
+		}
+		/* The rest of the word and the space after it. */
+		do {
+			line[len++] = *s;
+		} while (*s++ != ' ' && *s != 0 && len < (int)sizeof line - 3);
 	}
 	line[len++] = '\r';
 	line[len++] = '\n';
