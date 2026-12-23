@@ -878,7 +878,7 @@ grow(FormPtr d, FieldPtr fp, const char *text)
 		r.topLeft.y = (Coord)(r.topLeft.y + extra);
 		FrmSetObjectBounds(d, idx, &r);
 	}
-	WinGetBounds(FrmGetWindowHandle(d), &r);
+	px_win_bounds(FrmGetWindowHandle(d), &r);
 	r.topLeft.y = (Coord)(r.topLeft.y - extra / 2);
 	r.extent.y = (Coord)(r.extent.y + extra);
 	WinSetBounds(FrmGetWindowHandle(d), &r);

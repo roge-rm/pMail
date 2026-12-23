@@ -388,3 +388,21 @@ BEGIN
   MESSAGE "pMail for Palm OS 5 needs an OS 5 device"
   BUTTONS "OK"
 END
+
+#ifndef PM_OS5
+ALERT ID NeedDanaAlert
+ERROR
+BEGIN
+  TITLE "pMail"
+  MESSAGE "This pMail is for the AlphaSmart Dana"
+  BUTTONS "OK"
+END
+
+ALERT ID NeedOS35Alert
+ERROR
+BEGIN
+  TITLE "pMail"
+  MESSAGE "pMail needs Palm OS 3.5 or later"
+  BUTTONS "OK"
+END
+#endif

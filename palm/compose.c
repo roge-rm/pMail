@@ -585,8 +585,7 @@ compose_keys(void)
 static long
 zone_minutes(void)
 {
-	return (long)PrefGetPreference(prefTimeZone)
-		+ (long)PrefGetPreference(prefDaylightSavingAdjustment);
+	return px_zone_minutes();
 }
 
 static void

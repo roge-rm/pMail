@@ -2,8 +2,81 @@
  * The UI's calls into the mail engine (px.h) for the 68k build: each one
  * calls pm_eng in 68k.
  */
+#define ALLOW_ACCESS_TO_INTERNALS_OF_LISTS   /* topItem below 4.0 */
 #include <PalmOS.h>
 #include "px.h"
+#include "pMailRsc.h"
+
+#define DANA_FTR_CREATOR  'WTAP'   /* AlphaSmart's feature creator (Dana SDK WideTallApp.h) */
+#define DANA_FTR_SCREEN   2        /* its wide screen feature, ScrnFtrNum in Screen.h */
+
+static UInt32
+rom_version(void)
+{
+	UInt32 rom = 0;
+
+	FtrGet(sysFtrCreator, sysFtrNumROMVersion, &rom);
+	return rom;
+}
+
+static Boolean
+os4(void)
+{
+	return rom_version() >= sysMakeROMVersion(4, 0, 0, 0, 0);
+}
+
+UInt16
+px_device_alert(void)
+{
+	UInt32 v;
+
+	if (rom_version() < sysMakeROMVersion(3, 5, 0, 0, 0)) {
+		return NeedOS35Alert;
+	}
+	if (FtrGet(DANA_FTR_CREATOR, DANA_FTR_SCREEN, &v) != 0) {
+		return NeedDanaAlert;
+	}
+	return 0;
+}
+
+/*
+ * Below 4.0 there's no prefTimeZone: prefMinutesWestOfGMT holds minutes
+ * east (despite its name, per the 4.0 SDK), unsigned, so west zones wrap
+ * past 720. Its daylight saving rule isn't applied.
+ */
+long
+px_zone_minutes(void)
+{
+	long m;
+
+	if (os4()) {
+		return (long)PrefGetPreference(prefTimeZone)
+			+ (long)PrefGetPreference(prefDaylightSavingAdjustment);
+	}
+	m = (long)(PrefGetPreference(prefMinutesWestOfGMT) % 1440UL);
+	return m > 720 ? m - 1440 : m;
+}
+
+Int16
+px_top_item(ListType *lp)
+{
+	return os4() ? LstGetTopItem(lp) : lp->topItem;
+}
+
+/* WinGetBounds is 4.0; below it, the window's bounds through the draw window. */
+void
+px_win_bounds(WinHandle w, RectangleType *r)
+{
+	WinHandle old;
+
+	if (os4()) {
+		WinGetBounds(w, r);
+		return;
+	}
+	old = WinSetDrawWindow(w);
+	WinGetWindowBounds(r);
+	WinSetDrawWindow(old);
+}
 
 Boolean px_init(void) { return true; }
 void px_quit(void) { pm_eng_quit(); }

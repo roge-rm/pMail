@@ -90,6 +90,19 @@ acct_out(const pm_eng_acct *a)
 	return w.len;
 }
 
+/* The blob check in px_init covers the device; PACE means OS 5. */
+UInt16 px_device_alert(void) { return 0; }
+
+long
+px_zone_minutes(void)
+{
+	return (long)PrefGetPreference(prefTimeZone)
+		+ (long)PrefGetPreference(prefDaylightSavingAdjustment);
+}
+
+Int16 px_top_item(ListType *lp) { return LstGetTopItem(lp); }
+void px_win_bounds(WinHandle w, RectangleType *r) { WinGetBounds(w, r); }
+
 Boolean
 px_init(void)
 {

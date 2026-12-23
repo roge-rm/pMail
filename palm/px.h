@@ -14,6 +14,14 @@
 /* At launch. False if the engine can't run here (the OS 5 build off Palm OS 5, or the blob won't load). */
 Boolean px_init(void);
 
+/* Before anything else at launch: 0 if pMail runs here, or the alert that says why not. */
+UInt16 px_device_alert(void);
+
+/* OS calls newer than Palm OS 3.5, with a stand-in below 4.0 in the 68k build. */
+long px_zone_minutes(void);   /* minutes east of UTC, daylight saving included */
+Int16 px_top_item(ListType *lp);
+void px_win_bounds(WinHandle w, RectangleType *r);
+
 /* At exit, on every path: the engine's state goes and the blob is freed. */
 void px_quit(void);
 

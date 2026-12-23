@@ -7,6 +7,7 @@
 #include "pMailRsc.h"
 #include "applog.h"
 #include "mailview.h"
+#include "px.h"
 #include "mailview_int.h"
 #include "layout.h"
 #include "pm_imap.h"
@@ -71,8 +72,8 @@ arrows(FormPtr f)
 	ControlType *c;
 
 	lp = (ListPtr)obj(f, LstLabels);
-	up = LstGetTopItem(lp) > 0;
-	down = LstGetTopItem(lp) + LstGetVisibleItems(lp) < labels_n();
+	up = px_top_item(lp) > 0;
+	down = px_top_item(lp) + LstGetVisibleItems(lp) < labels_n();
 	now = (UInt8)(0x80 | (up ? 1 : 0) | (down ? 2 : 0));
 	if (now == arrows_now) {
 		return;
@@ -192,7 +193,7 @@ labels_page(int by)
 	}
 	f = FrmGetActiveForm();
 	lp = (ListPtr)obj(f, LstLabels);
-	top = LstGetTopItem(lp);
+	top = px_top_item(lp);
 	vis = LstGetVisibleItems(lp);
 	max = labels_n() > vis ? labels_n() - vis : 0;
 	nt = top + by;

@@ -192,3 +192,5 @@
 
 /* The OS 5 build started on a device without Palm OS 5 (main.c) */
 #define NeedOS5Alert 1900
+#define NeedDanaAlert 1901
+#define NeedOS35Alert 1902

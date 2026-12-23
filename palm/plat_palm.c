@@ -8,6 +8,7 @@
 #include "pm_conn.h"
 #include "pm_prog.h"
 #include "pm_dns.h"
+#include "px.h"
 
 #define SEED_DB_NAME  "pMail Seed"
 #define SEED_DB_TYPE  'seed'
@@ -899,8 +900,7 @@ pm_plat_time(void)
 
 	local = TimGetSeconds();
 	/* The RTC runs on local time; minutes east of GMT plus DST. */
-	off = (Int32)PrefGetPreference(prefTimeZone)
-		+ (Int32)PrefGetPreference(prefDaylightSavingAdjustment);
+	off = (Int32)px_zone_minutes();
 	if (local < EPOCH_1904_TO_1970) {
 		return 0;
 	}

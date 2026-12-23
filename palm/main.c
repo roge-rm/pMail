@@ -125,8 +125,14 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 {
 	EventType e;
 	Err err;
+	UInt16 alert;
 
 	if (cmd != sysAppLaunchCmdNormalLaunch) {
+		return 0;
+	}
+	alert = px_device_alert();
+	if (alert != 0) {
+		FrmAlert(alert);
 		return 0;
 	}
 	stack_paint();
