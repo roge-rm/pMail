@@ -303,7 +303,7 @@ shown(int err)
 }
 
 /* The list's place after the cache may have dropped headers. */
-static void
+void
 list_fix(void)
 {
 	nhdr = V.nhdr;

@@ -47,6 +47,7 @@ extern UInt16 acct_n;           /* accounts there are */
 /* mailview.c */
 void head_refresh(void);
 void list_move(int to);
+void list_fix(void);             /* the list after the cache changed under it */
 void list_shown(int otop, int osel);
 void list_remove(int op);
 void open_msg(int i);

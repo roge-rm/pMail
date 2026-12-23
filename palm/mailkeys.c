@@ -550,8 +550,8 @@ enum { A_ARCHIVE, A_DELETE, A_LABEL, A_READ, A_UNREAD, A_REPLY, A_FORWARD };
 static void
 row_pop(int r, Coord px)
 {
-	static const char *const names[] = { "Archive", "Delete", "Label...", "Mark read",
-		"Mark unread", "Reply", "Forward" };
+	static const char *const names[] = { "Archive", "Delete", "Label...", "Mark as read",
+		"Mark as unread", "Reply", "Forward" };
 	const char *items[7];
 	UInt8 acts[7];
 	pm_imap_hdr h;
@@ -861,6 +861,31 @@ mail_cmd(UInt16 id)
 			list_remove(t);
 		}
 		break;
+	case MnDraft:
+		if (screen != SCR_LOG) {
+			compose_draft();
+			head_refresh();
+		}
+		break;
+	case MnPrevMsg:
+	case MnNextMsg:
+		if (screen == SCR_VIEW) {
+			view_step(id == MnNextMsg ? 1 : -1);
+		}
+		break;
+	case MnInbox:
+	case MnSent:
+	case MnAllMail:
+		if (screen != SCR_LOG) {
+			go_folder(id == MnInbox ? 0 : id == MnSent ? PM_BOX_SENT : PM_BOX_ALL);
+		}
+		break;
+	case MnRefresh:
+		if (screen != SCR_LOG) {
+			labels_refresh();
+			list_fix();
+		}
+		break;
 	case MnLabel:
 		label_msg();
 		break;
@@ -919,10 +944,11 @@ mail_cmdbar(void)
 /* The menu items mail_menu_open can hide, and which of them are hidden now. */
 static const UInt16 menu_ids[] = {
 	MnReply, MnReplyAll, MnForward, MnArchive, MnDelete, MnRead, MnUnread,
-	MnGetMail, MnLabels, MnNextAcct, MnPrevAcct, MnLoadRest, MnLabel
+	MnGetMail, MnLabels, MnNextAcct, MnPrevAcct, MnLoadRest, MnLabel,
+	MnDraft, MnPrevMsg, MnNextMsg, MnInbox, MnSent, MnAllMail, MnRefresh
 };
 #define MENU_IDS  (sizeof menu_ids / sizeof menu_ids[0])
-static UInt16 menu_hidden;
+static UInt32 menu_hidden;
 static MenuBarType *menu_for;   /* the menu bar menu_hidden is about */
 
 void
@@ -940,8 +966,8 @@ mail_menu_open(void)
 {
 	MenuBarType *m;
 	Boolean msg, row, on[MENU_IDS];
-	UInt16 i, want;
-	UInt32 freeb, maxb;
+	UInt16 i;
+	UInt32 want, freeb, maxb;
 	char s[48];
 
 	if (g_at != 0) {
@@ -964,10 +990,13 @@ mail_menu_open(void)
 	on[9] = on[10] = ready && acct_n > 1;
 	on[11] = msg && view_more();
 	on[12] = row;
+	on[13] = ready;
+	on[14] = on[15] = msg;
+	on[16] = on[17] = on[18] = on[19] = ready;
 	want = 0;
 	for (i = 0; i < MENU_IDS; i ++) {
 		if (!on[i]) {
-			want |= (UInt16)(1 << i);
+			want |= 1UL << i;
 		}
 	}
 	if (want == menu_hidden) {
@@ -977,7 +1006,7 @@ mail_menu_open(void)
 	StrPrintF(s, "Menu open, heap %lu free", (unsigned long)freeb);
 	applog(s);
 	for (i = 0; i < MENU_IDS; i ++) {
-		if ((want ^ menu_hidden) & (1 << i)) {
+		if ((want ^ menu_hidden) & (1UL << i)) {
 			if (on[i]) {
 				MenuShowItem(menu_ids[i]);
 			} else {

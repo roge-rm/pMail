@@ -13,7 +13,7 @@ USABLE
 MENUID MainMenu
 BEGIN
   TITLE "pMail"
-  BUTTON "Get Mail" ID BtnGetMail AT (1 145 45 12) NONUSABLE
+  BUTTON "Get mail" ID BtnGetMail AT (1 145 45 12) NONUSABLE
   BUTTON "New" ID BtnNew AT (51 145 40 12) NONUSABLE
   BUTTON "Labels" ID BtnLabels AT (96 145 40 12) NONUSABLE
   BUTTON "Done" ID BtnDone AT (1 145 40 12) NONUSABLE
@@ -28,8 +28,8 @@ BEGIN
   BUTTON "" ID BtnReplyPop AT (115 144 22 14) NONUSABLE NOFRAME GRAPHICAL BITMAPID BmpBtnReply SELECTEDBITMAPID BmpBtnReplyOn
   BUTTON "" ID BtnMsgArchive AT (140 144 18 14) NONUSABLE NOFRAME GRAPHICAL BITMAPID BmpBtnArchive SELECTEDBITMAPID BmpBtnArchiveOn
   BUTTON "" ID BtnMsgDelete AT (161 144 18 14) NONUSABLE NOFRAME GRAPHICAL BITMAPID BmpBtnDelete SELECTEDBITMAPID BmpBtnDeleteOn
-  LIST "Reply" "Reply all" "Forward" ID LstReplyPop AT (116 110 50 33) NONUSABLE VISIBLEITEMS 3
-  LIST "" ID LstRowPop AT (100 30 64 66) NONUSABLE VISIBLEITEMS 6
+  LIST "Reply" "Reply to all" "Forward" ID LstReplyPop AT (116 110 58 33) NONUSABLE VISIBLEITEMS 3
+  LIST "" ID LstRowPop AT (100 30 80 66) NONUSABLE VISIBLEITEMS 6
   REPEATBUTTON "\001" ID BtnScrUp AT (546 144 13 8) NONUSABLE NOFRAME FONT 5
   REPEATBUTTON "\002" ID BtnScrDown AT (546 152 13 8) NONUSABLE NOFRAME FONT 5
 END
@@ -49,36 +49,54 @@ END
 
 #endif
 
+// The Palm OS 5 screen has no room for "Message" beside the other three titles.
+#ifdef PM_OS5
+#define MSG_TITLE "Msg"
+#else
+#define MSG_TITLE "Message"
+#endif
+
 MENU ID MainMenu
 BEGIN
-  PULLDOWN "Message"
+  PULLDOWN MSG_TITLE
   BEGIN
-    MENUITEM "New" ID MnNew "C"
+    MENUITEM "New message" ID MnNew "C"
     MENUITEM "Reply" ID MnReply "R"
     MENUITEM "Reply to all" ID MnReplyAll "A"
     MENUITEM "Forward" ID MnForward "F"
     MENUITEM SEPARATOR
     MENUITEM "Archive" ID MnArchive "E"
     MENUITEM "Delete" ID MnDelete "D"
-    MENUITEM "Label..." ID MnLabel "B"
-    MENUITEM "Mark read" ID MnRead "I"
-    MENUITEM "Mark unread" ID MnUnread "U"
+    MENUITEM "Label..." ID MnLabel "L"
+    MENUITEM "Mark as read" ID MnRead "I"
+    MENUITEM "Mark as unread" ID MnUnread "U"
     MENUITEM "Load the rest" ID MnLoadRest "T"
   END
   PULLDOWN "Mail"
   BEGIN
     MENUITEM "Get mail" ID MnGetMail "N"
-    MENUITEM "Labels" ID MnLabels "L"
+    MENUITEM "Newest draft" ID MnDraft
     MENUITEM SEPARATOR
+    MENUITEM "Previous message" ID MnPrevMsg
+    MENUITEM "Next message" ID MnNextMsg
     MENUITEM "Next account" ID MnNextAcct
     MENUITEM "Previous account" ID MnPrevAcct
+  END
+  PULLDOWN "Labels"
+  BEGIN
+    MENUITEM "Inbox" ID MnInbox
+    MENUITEM "Sent" ID MnSent
+    MENUITEM "All Mail" ID MnAllMail
+    MENUITEM SEPARATOR
+    MENUITEM "All labels..." ID MnLabels "B"
+    MENUITEM "Refresh labels" ID MnRefresh
   END
   PULLDOWN "Options"
   BEGIN
     MENUITEM "Accounts..." ID MnSettings "O"
     MENUITEM "Preferences..." ID MnPrefs "P"
-    MENUITEM "Keys" ID MnKeys "K"
-    MENUITEM "About pMail" ID MnAbout
+    MENUITEM "Keys..." ID MnKeys "K"
+    MENUITEM "About pMail..." ID MnAbout
   END
 END
 

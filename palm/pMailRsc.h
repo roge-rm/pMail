@@ -43,6 +43,13 @@
 #define MnPrefs 1223
 #define MnLoadRest 1224
 #define MnLabel 1225
+#define MnDraft 1226
+#define MnPrevMsg 1227
+#define MnNextMsg 1228
+#define MnInbox 1229
+#define MnSent 1230
+#define MnAllMail 1231
+#define MnRefresh 1232
 #define LabelsForm 1320
 #define LstLabels 1321
 #define AboutForm 1300

@@ -33,7 +33,8 @@ enum {
 	ID_NEW = 301, ID_REPLY, ID_REPLYALL, ID_FORWARD, ID_ARCHIVE, ID_OPTIONS, ID_LABEL, ID_READ, ID_UNREAD, ID_DRAFT,
 	ID_GET = 401, ID_REFRESH,
 	ID_INBOX = 501, ID_SENT, ID_ALLMAIL,
-	ID_PREFS = 601, ID_KEYS, ID_ABOUT
+	ID_PREFS = 601, ID_KEYS, ID_ABOUT,
+	ID_NEXTACCT = 701, ID_PREVACCT
 };
 
 /* Child windows */
@@ -338,6 +339,8 @@ enable_menu(HMENU m)
 	for (i = 0; i < 3; i++) {
 		EnableMenuItem(m, go[i], MF_BYCOMMAND | (ready ? MF_ENABLED : MF_GRAYED));
 	}
+	EnableMenuItem(m, ID_NEXTACCT, MF_BYCOMMAND | (acct_n > 1 ? MF_ENABLED : MF_GRAYED));
+	EnableMenuItem(m, ID_PREVACCT, MF_BYCOMMAND | (acct_n > 1 ? MF_ENABLED : MF_GRAYED));
 	EnableMenuItem(m, ID_NEW, MF_BYCOMMAND | (ready ? MF_ENABLED : MF_GRAYED));
 	EnableMenuItem(m, ID_DRAFT, MF_BYCOMMAND | (ready && ndrafts > 0 ? MF_ENABLED : MF_GRAYED));
 	for (i = 0; i < 3; i++) {
@@ -2855,6 +2858,12 @@ command(int id)
 	case ID_OPTIONS:
 		accounts();
 		break;
+	case ID_NEXTACCT:
+	case ID_PREVACCT:
+		if (screen != SCR_NONE) {
+			switch_account(id == ID_NEXTACCT ? 1 : -1);
+		}
+		break;
 	case ID_PREFS:
 		preferences();
 		break;
@@ -2930,6 +2939,7 @@ popup(const WCHAR *const *items)
 
 #define MI(text, id) text, (const WCHAR *)(id)
 #define SEP L"", NULL
+#define ACCOUNTS MI(L"Next Accoun&t\tTab", ID_NEXTACCT), MI(L"Pre&vious Account\tShift+Tab", ID_PREVACCT)
 #define ACTIONS MI(L"Arc&hive\tE", ID_ARCHIVE), MI(L"&Delete\tD", ID_DELETE), MI(L"La&bel...\tL", ID_LABEL), SEP, \
 	MI(L"&Mark as Read\tShift+I", ID_READ), MI(L"Mark as &Unread\tShift+U", ID_UNREAD)
 
@@ -2951,23 +2961,19 @@ make_bar(HWND w, int id, int view)
 {
 	static const WCHAR *const list_file[] = {
 		MI(L"&Open\tEnter", ID_OPEN), SEP, MI(L"&Accounts...\tCtrl+T", ID_OPTIONS),
-		MI(L"&Preferences...", ID_PREFS), SEP, MI(L"E&xit", ID_EXIT), NULL
+		MI(L"&Preferences...", ID_PREFS), SEP, ACCOUNTS, SEP, MI(L"E&xit", ID_EXIT), NULL
 	};
 	static const WCHAR *const view_file[] = {
-		MI(L"&Load the Rest\tEnter", ID_REST), SEP, MI(L"&Previous\tK", ID_PREV),
-		MI(L"&Next\tJ", ID_NEXT), SEP, MI(L"&Close\tEsc", ID_CLOSE), NULL
+		MI(L"&Load the Rest\tEnter", ID_REST), SEP, MI(L"&Previous Message\tK", ID_PREV),
+		MI(L"&Next Message\tJ", ID_NEXT), SEP, ACCOUNTS, SEP, MI(L"&Close\tEsc", ID_CLOSE), NULL
 	};
 	static const WCHAR *const view_edit[] = {
 		MI(L"&Copy\tCtrl+C", ID_COPY), MI(L"Select &All\tCtrl+A", ID_SELALL), NULL
 	};
-	static const WCHAR *const list_mail[] = {
-		MI(L"&Check for Mail\tShift+N", ID_GET), SEP, MI(L"&New Message\tC", ID_NEW),
+	static const WCHAR *const mail[] = {
+		MI(L"&Get Mail\tShift+N", ID_GET), SEP, MI(L"&New Message\tC", ID_NEW),
 		MI(L"Newest &Draft\tG D", ID_DRAFT), MI(L"&Reply\tR", ID_REPLY), MI(L"Reply to A&ll\tA", ID_REPLYALL), MI(L"&Forward\tF", ID_FORWARD), SEP,
 		ACTIONS, NULL
-	};
-	static const WCHAR *const view_mail[] = {
-		MI(L"&New Message\tC", ID_NEW), MI(L"&Reply\tR", ID_REPLY), MI(L"Reply to A&ll\tA", ID_REPLYALL),
-		MI(L"&Forward\tF", ID_FORWARD), SEP, ACTIONS, NULL
 	};
 	static const WCHAR *const help[] = {
 		MI(L"&Keys...\t?", ID_KEYS), MI(L"&About pMail...", ID_ABOUT), NULL
@@ -2984,10 +2990,8 @@ make_bar(HWND w, int id, int view)
 	if (view) {
 		AppendMenuW(menu, MF_POPUP | MF_STRING, (UINT)popup(view_edit), L"&Edit");
 	}
-	AppendMenuW(menu, MF_POPUP | MF_STRING, (UINT)popup(view ? view_mail : list_mail), L"&Mail");
-	if (!view) {
-		AppendMenuW(menu, MF_POPUP | MF_STRING, (UINT)popup(labels), L"&Labels");
-	}
+	AppendMenuW(menu, MF_POPUP | MF_STRING, (UINT)popup(mail), L"&Mail");
+	AppendMenuW(menu, MF_POPUP | MF_STRING, (UINT)popup(labels), L"&Labels");
 	AppendMenuW(menu, MF_POPUP | MF_STRING, (UINT)popup(help), L"&Help");
 	bar = CommandBar_Create(app_inst, w, id);
 	/* With no instance the menu argument is the menu's handle. */
