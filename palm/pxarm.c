@@ -102,6 +102,7 @@ px_zone_minutes(void)
 
 Int16 px_top_item(ListType *lp) { return LstGetTopItem(lp); }
 void px_win_bounds(WinHandle w, RectangleType *r) { WinGetBounds(w, r); }
+UInt16 px_obj_index(FormPtr f, UInt16 id) { return FrmGetObjectIndex(f, id); }
 
 Boolean
 px_init(void)

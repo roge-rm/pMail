@@ -181,6 +181,11 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 			lock_log();
 			continue;
 		}
+		/* The keyboard on a password field goes to the form, which keeps the text out of the field. */
+		if (lay_kbd_secret(&e)) {
+			FrmDispatchEvent(&e);
+			continue;
+		}
 		if (SysHandleEvent(&e))
 			continue;
 		/* The input area went up or down: the form is laid out again and redrawn. */

@@ -1,5 +1,5 @@
 /*
- * Screen layout for the OS 5 build (see layout.h): the display's size and
+ * Screen layout for the OS 5 and 160 x 160 68k builds (see layout.h): the display's size and
  * density, the Pen Input Manager's input area, forms sized and laid out
  * again when it goes up or down, the 5-way navigator, and drawing in
  * screen pixels through the High-Density Display calls.
@@ -12,6 +12,14 @@
 #include "pMailRsc.h"
 #include "applog.h"
 #include "prefs.h"
+#include "px.h"
+
+/* WinGetBounds is 4.0; the 68k build runs on 3.5 too. */
+#ifdef PM_ARM
+#define win_bounds WinGetBounds
+#else
+#define win_bounds px_win_bounds
+#endif
 
 /* High-Density Display (Window.h, OS 5) */
 #define sysTrapHighDensityDispatch  0xA3EC
@@ -163,7 +171,7 @@ stretch_of(FormPtr f)
 	UInt16 i, idx;
 
 	for (i = 0; i < sizeof ids / sizeof ids[0]; i ++) {
-		idx = FrmGetObjectIndex(f, ids[i]);
+		idx = px_obj_index(f, ids[i]);
 		if (idx != frmInvalidObjectId) {
 			return idx;
 		}
@@ -182,7 +190,7 @@ fit(FormPtr f)
 	FontID font;
 
 	win = FrmGetWindowHandle(f);
-	WinGetBounds(win, &b);
+	win_bounds(win, &b);
 	dy = (Coord)(lay.h - b.extent.y);
 	if (dy == 0 && b.extent.x == lay.w) {
 		return;
@@ -285,7 +293,7 @@ lay_dialog(FormPtr f)
 	}
 	/* Dialogs sit at the bottom of the 160-high form; keep them at the bottom. */
 	win = FrmGetWindowHandle(f);
-	WinGetBounds(win, &b);
+	win_bounds(win, &b);
 	b.topLeft.y = (Coord)(b.topLeft.y + lay.h - FORM_H);
 	WinSetWindowBounds(win, &b);
 }
@@ -428,4 +436,55 @@ lay_wrap(const Char *s, UInt16 w)
 	std(o);
 	return n;
 }
+
+#ifdef PM_LOWRES
+
+Boolean
+lay_kbd_key(EventPtr e)
+{
+	WChar c = e->data.keyDown.chr;
+
+	return e->eType == keyDownEvent && (e->data.keyDown.modifiers & commandKeyMask)
+		&& (c == vchrKeyboard || c == vchrKeyboardAlpha || c == vchrKeyboardNumeric);
+}
+
+Boolean
+lay_kbd_secret(EventPtr e)
+{
+	FormPtr f;
+	UInt16 i, id;
+
+	if (!lay_kbd_key(e) || (f = FrmGetActiveForm()) == NULL || (i = FrmGetFocus(f)) == noFocus) {
+		return false;
+	}
+	id = FrmGetObjectId(f, i);
+	return id == FldPass || id == FldPass1 || id == FldPass2 || id == FldPass3;
+}
+
+void
+lay_secret_kbd(FieldPtr fp, char *secret, UInt16 max, EventPtr e)
+{
+	char *p;
+	UInt16 n, len;
+
+	FldDelete(fp, 0, FldGetTextLength(fp));
+	FldInsert(fp, secret, (UInt16)StrLen(secret));
+	SysKeyboardDialog(e->data.keyDown.chr == vchrKeyboardNumeric ? kbdNumbersAndPunc : kbdAlpha);
+	p = FldGetTextPtr(fp);
+	len = FldGetTextLength(fp);
+	n = 0;
+	if (p != NULL) {
+		for (n = 0; n < len && n < max; n ++) {
+			secret[n] = p[n];
+		}
+		MemSet(p, len, 0);   /* the clear text goes from the field */
+	}
+	secret[n] = 0;
+	FldDelete(fp, 0, len);
+	for (len = 0; len < n; len ++) {
+		FldInsert(fp, "*", 1);
+	}
+}
+
+#endif
 

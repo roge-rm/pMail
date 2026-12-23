@@ -194,3 +194,4 @@
 #define NeedOS5Alert 1900
 #define NeedDanaAlert 1901
 #define NeedOS35Alert 1902
+#define NeedPalmAlert 1903

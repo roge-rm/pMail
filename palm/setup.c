@@ -157,7 +157,7 @@ obj_bounds(FormPtr f, UInt16 id, RectangleType *r)
 static Boolean
 has(FormPtr f, UInt16 id)
 {
-	return FrmGetObjectIndex(f, id) != frmInvalidObjectId;
+	return px_obj_index(f, id) != frmInvalidObjectId;
 }
 
 static void
@@ -1638,9 +1638,14 @@ edit_key(FormPtr f, EventPtr e, Boolean servers)
 	UInt8 *v;
 	int n;
 
+	it = st->vis[st->focus];
+	if (lay_kbd_key(e) && it == I_PASS) {
+		lay_secret_kbd((FieldPtr)obj(f, FldPass), st->a.password, PM_IMAP_USER_MAX, e);
+		st->kept_pass = false;
+		return true;
+	}
 	ch = 0;
 	k = map_key(e, &ch);
-	it = st->vis[st->focus];
 	if (k == S_NONE && (it == I_NAME || it == I_SIG) && e->data.keyDown.chr >= 0xA0
 		&& e->data.keyDown.chr <= 0xFF && !(e->data.keyDown.modifiers & commandKeyMask))
 	{

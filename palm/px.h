@@ -21,6 +21,8 @@ UInt16 px_device_alert(void);
 long px_zone_minutes(void);   /* minutes east of UTC, daylight saving included */
 Int16 px_top_item(ListType *lp);
 void px_win_bounds(WinHandle w, RectangleType *r);
+/* An object's index, frmInvalidObjectId if f hasn't got it (3.5's FrmGetObjectIndex stops with a fatal alert). */
+UInt16 px_obj_index(FormPtr f, UInt16 id);
 
 /* At exit, on every path: the engine's state goes and the blob is freed. */
 void px_quit(void);

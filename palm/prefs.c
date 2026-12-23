@@ -149,7 +149,7 @@ pop_set(FormPtr f, UInt16 trg, const char *const *names, int n, int sel)
 	CtlSetLabel((ControlType *)obj(f, trg), names[sel]);
 }
 
-/* The items shown: List rows only on OS 5, the lock's only with a passphrase. */
+/* The items shown: List rows only with the runtime layout, the lock's only with a passphrase. */
 static void
 pick_items(void)
 {
@@ -157,7 +157,7 @@ pick_items(void)
 
 	n = 0;
 	for (i = 0; i < P_COUNT; i ++) {
-		if (i == P_ROWS && !LAY_OS5) {
+		if (i == P_ROWS && !LAY_RUNTIME) {
 			continue;
 		}
 		if ((i == P_REMOVE || i == P_IDLE || i == P_CACHE) && !lock_on()) {
@@ -251,7 +251,7 @@ draw_head(void)
 static void
 fill(FormPtr f)
 {
-	if (LAY_OS5) {
+	if (LAY_RUNTIME) {
 		pop_set(f, TrgPrRows, rows_names, 2, pf.p.list_one ? 0 : 1);
 	}
 	pop_set(f, TrgPrCheck, min_names, 4, min_index(pf.p.check_min));
@@ -266,7 +266,7 @@ fill(FormPtr f)
 	show(f, BtnPrRemove, lock_on());
 	show(f, TrgPrIdle, lock_on());
 	show(f, ChkPrCache, lock_on());
-	if (!LAY_OS5) {
+	if (!LAY_RUNTIME) {
 		show(f, TrgPrRows, false);
 	}
 }

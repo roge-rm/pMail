@@ -1,0 +1,29 @@
+# Code sections for the 160 x 160 68k build (make LOWRES=1,
+# tools/palmseg.py): the Dana's, plus layout. The OS 5 build
+# uses segments-os5.txt. Each is a code
+# resource and has to stay under 32 KB. Files not listed go in the
+# first one with the app: main, plat_palm, libc, core/ and libgcc.
+
+imap: pm_imap pm_mime
+
+cache: pm_cache pm_reply pm_queue pm_folders pm_sess
+
+smtp: pm_smtp
+
+compose: compose
+
+ui:   mailview applog account
+
+setup: setup progress
+
+crypto: pm_sha256 pm_chacha pm_crypto68k pm_x25519 pm_b32 pm_rand pm_psk pm_lock
+
+keys: mailkeys layout
+
+labels: labels
+
+lock: lock
+
+eng: pm_eng
+
+options: prefs

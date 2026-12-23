@@ -1,8 +1,9 @@
 /*
  * Screen layout numbers for the two builds. The Dana build (make) has
  * fixed numbers for its 560 x 160 screen and the calls below are the
- * plain Palm OS ones. The OS 5 build (make OS5=1, PM_ARM) works them out
- * in layout.c at launch and again when the input area goes up or down.
+ * plain Palm OS ones. The OS 5 build (make OS5=1, PM_ARM) and the 160 x
+ * 160 68k build (make LOWRES=1, PM_LOWRES) work them out in layout.c at
+ * launch and again when the input area goes up or down.
  *
  * The list, view and title row in mailview.c are drawn in row units:
  * standard pixels on the Dana, screen pixels on a double-density OS 5
@@ -18,9 +19,19 @@
 /* What lay_nav makes of a 5-way navigator key. */
 enum { NAV_NONE, NAV_UP, NAV_DOWN, NAV_LEFT, NAV_RIGHT, NAV_SELECT, NAV_OTHER };
 
-#ifdef PM_ARM
+#if defined(PM_ARM) || defined(PM_LOWRES)
+#define PM_LAYOUT 1
+#endif
 
+#ifdef PM_LAYOUT
+
+/* LAY_RUNTIME: the numbers below come from layout.c. LAY_OS5: under PACE (the OS 5 build only). */
+#define LAY_RUNTIME 1
+#ifdef PM_ARM
 #define LAY_OS5 1
+#else
+#define LAY_OS5 0
+#endif
 
 typedef struct {
 	Coord w, h;          /* the display in standard pixels */
@@ -74,6 +85,23 @@ void lay_dialog(FormPtr f);
 /* NAV_ for a 5-way navigator key (NAV_OTHER for its key up), NAV_NONE for any other key. */
 int lay_nav(EventPtr e);
 
+#ifdef PM_LOWRES
+/*
+ * The silkscreen's keyboard on a secret field (a password typed into a
+ * buffer, stars in the field). lay_kbd_key: e is the keyboard key.
+ * lay_kbd_secret: it is, and the field with the focus is a secret one, so
+ * main.c gives it to the form before the system opens its own keyboard.
+ * lay_secret_kbd: the keyboard dialog on secret, then stars in fp again.
+ */
+Boolean lay_kbd_key(EventPtr e);
+Boolean lay_kbd_secret(EventPtr e);
+void lay_secret_kbd(FieldPtr fp, char *secret, UInt16 max, EventPtr e);
+#else
+#define lay_kbd_key(e) false
+#define lay_kbd_secret(e) false
+#define lay_secret_kbd(fp, secret, max, e)
+#endif
+
 /* Drawing in row units. */
 void lay_chars(const Char *s, Int16 n, Coord x, Coord y);
 void lay_trunc(const Char *s, Int16 n, Coord x, Coord y, Coord w);
@@ -87,6 +115,7 @@ UInt16 lay_wrap(const Char *s, UInt16 w);
 
 #else
 
+#define LAY_RUNTIME 0
 #define LAY_OS5 0
 #define LAY_W       560
 #define LAY_H       160
@@ -110,6 +139,9 @@ UInt16 lay_wrap(const Char *s, UInt16 w);
 #define lay_changed(e) false
 #define lay_dialog(f)
 #define lay_nav(e) NAV_NONE
+#define lay_kbd_key(e) false
+#define lay_kbd_secret(e) false
+#define lay_secret_kbd(fp, secret, max, e)
 
 #define lay_chars WinDrawChars
 #define lay_trunc WinDrawTruncChars

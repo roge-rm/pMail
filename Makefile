@@ -29,7 +29,9 @@ CFLAGS = -O2 -mnoshort -Wall -Wno-unknown-pragmas -nostdinc -Ipalm/libc -I$(GCCI
 # build/os5, core/ and mbedTLS only in the ARM blob (packed as 'armh',
 # 'armc', 'armr' and 'armf' resources by tools/armblob.py, loaded by
 # palm/armlet.c) behind palm/pxarm.c; its 68k side is the UI and a few
-# small core/ helpers.
+# small core/ helpers. make LOWRES=1: 68k Palms on OS 3.5 and later at
+# 160 x 160 in build/lowres, the OS 5 forms and palm/layout.c with core/
+# in 68k as in the Dana build.
 OS5 ?=
 ifneq ($(OS5),)
 B   ?= build/os5
@@ -42,6 +44,16 @@ ARM_STAMP = $(B)/arm.stamp
 PALM_C = $(filter-out palm/px68k.c palm/cryptocheck.c,$(wildcard palm/*.c)) \
          $(addprefix core/,pm_err.c pm_b32.c pm_prog.c pm_wire.c pm_fname.c pm_util.c pm_sig.c pm_dns.c)
 PALM_A =
+else ifneq ($(LOWRES),)
+B   ?= build/lowres
+PRC  = pMail-lowres.prc
+DEF  = pMail-lowres
+SEGMAP = palm/segments-lowres.txt
+CFLAGS += -DPM_LOWRES
+RCFLAGS = -D PM_OS5 -D PM_LOWRES
+PALM_C = $(filter-out palm/pxarm.c palm/armlet.c,$(wildcard palm/*.c)) \
+         $(filter-out core/pm_tls.c core/trust_anchors.c core/pm_wire.c,$(wildcard core/*.c))
+PALM_A = $(wildcard palm/*.s)
 else
 B   ?= build
 PRC  = pMail.prc

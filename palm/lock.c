@@ -303,7 +303,7 @@ wipe_typed(void)
 	MemSet(ui->pass, sizeof ui->pass, 0);
 	f = FrmGetActiveForm();
 	for (i = 0; f != NULL && i < 3; i ++) {
-		idx = FrmGetObjectIndex(f, (UInt16)(FldPass1 + i));
+		idx = px_obj_index(f, (UInt16)(FldPass1 + i));
 		if (idx != frmInvalidObjectId) {
 			fp = (FieldPtr)FrmGetObjectPtr(f, idx);
 			FldDelete(fp, 0, FldGetTextLength(fp));
@@ -1276,6 +1276,10 @@ key_event(FormPtr f, EventPtr e)
 	UInt16 len, n;
 	int k;
 
+	if (lay_kbd_key(e)) {
+		lay_secret_kbd(field(f, ui->cur), ui->pass[ui->cur], PASS_MAX, e);
+		return;
+	}
 	ch = 0;
 	k = key_of(e, &ch);
 	switch (k) {
@@ -1390,7 +1394,7 @@ run(UInt16 id, UInt8 mode, UInt8 nfld)
 	FrmSetTitle(f, (char *)titles[mode]);
 	fill_screen(f);
 	for (i = nfld; i < 3; i ++) {
-		UInt16 idx = FrmGetObjectIndex(f, (UInt16)(FldPass1 + i));
+		UInt16 idx = px_obj_index(f, (UInt16)(FldPass1 + i));
 
 		if (idx != frmInvalidObjectId) {
 			FrmHideObject(f, idx);
@@ -1415,6 +1419,11 @@ run(UInt16 id, UInt8 mode, UInt8 nfld)
 			continue;
 		}
 		if (e.eType == frmUpdateEvent && e.data.frmUpdate.formID != id) {
+			continue;
+		}
+		/* The silkscreen keyboard types into the passphrase, not the field. */
+		if (lay_kbd_key(&e)) {
+			key_event(f, &e);
 			continue;
 		}
 		if (SysHandleEvent(&e)) {

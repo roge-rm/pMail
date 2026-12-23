@@ -318,6 +318,12 @@ BITMAP ID BmpCmdReplyAll "../build/art/icon-cmd-replyall-1.bmp" BPP 1
 BITMAP ID BmpCmdForward "../build/art/icon-cmd-forward-1.bmp" BPP 1
 BITMAP ID BmpCmdArchive "../build/art/icon-cmd-archive-1.bmp" BPP 1
 BITMAP ID BmpCmdLabel "../build/art/icon-cmd-label-1.bmp" BPP 1
+#ifdef PM_LOWRES
+// Action buttons for the 160 x 160 68k build: single density only.
+BITMAP ID BmpBtnArchive "../build/art/icon-btn-archive-1.bmp" BPP 1
+BITMAP ID BmpBtnDelete "../build/art/icon-btn-delete-1.bmp" BPP 1
+BITMAP ID BmpBtnReply "../build/art/icon-btn-reply-1.bmp" BPP 1
+#else
 #ifdef PM_OS5
 // Action buttons, with a double-density version for OS 5.
 BITMAPFAMILYEX ID BmpBtnArchive
@@ -344,6 +350,7 @@ BITMAP ID BmpBtnReply "../build/art/icon-btn-reply-1-framed.bmp" BPP 1
 BITMAP ID BmpBtnArchiveOn "../build/art/icon-btn-archive-1-framed-on.bmp" BPP 1
 BITMAP ID BmpBtnDeleteOn "../build/art/icon-btn-delete-1-framed-on.bmp" BPP 1
 BITMAP ID BmpBtnReplyOn "../build/art/icon-btn-reply-1-framed-on.bmp" BPP 1
+#endif
 #endif
 
 #ifndef PM_OS5
@@ -381,6 +388,7 @@ END
 
 #endif
 
+#ifndef PM_LOWRES
 ALERT ID NeedOS5Alert
 ERROR
 BEGIN
@@ -388,6 +396,17 @@ BEGIN
   MESSAGE "pMail for Palm OS 5 needs an OS 5 device"
   BUTTONS "OK"
 END
+#endif
+
+#ifdef PM_LOWRES
+ALERT ID NeedPalmAlert
+ERROR
+BEGIN
+  TITLE "pMail"
+  MESSAGE "On the AlphaSmart Dana, use the Dana's pMail"
+  BUTTONS "OK"
+END
+#endif
 
 #ifndef PM_OS5
 ALERT ID NeedDanaAlert
@@ -397,7 +416,13 @@ BEGIN
   MESSAGE "This pMail is for the AlphaSmart Dana"
   BUTTONS "OK"
 END
+#define PM_NEED35
+#endif
+#ifdef PM_LOWRES
+#define PM_NEED35
+#endif
 
+#ifdef PM_NEED35
 ALERT ID NeedOS35Alert
 ERROR
 BEGIN

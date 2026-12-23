@@ -320,7 +320,7 @@ confirm_delete(void)
 	FormPtr back, d;
 	UInt16 b;
 
-	if (LAY_OS5) {
+	if (LAY_RUNTIME) {
 		return FrmAlert(DelMsgAlert) == 0;
 	}
 	back = FrmGetActiveForm();

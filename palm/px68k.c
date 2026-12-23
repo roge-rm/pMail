@@ -33,9 +33,16 @@ px_device_alert(void)
 	if (rom_version() < sysMakeROMVersion(3, 5, 0, 0, 0)) {
 		return NeedOS35Alert;
 	}
+#ifdef PM_LOWRES
+	/* The 160 x 160 build: anything but the Dana. */
+	if (FtrGet(DANA_FTR_CREATOR, DANA_FTR_SCREEN, &v) == 0) {
+		return NeedPalmAlert;
+	}
+#else
 	if (FtrGet(DANA_FTR_CREATOR, DANA_FTR_SCREEN, &v) != 0) {
 		return NeedDanaAlert;
 	}
+#endif
 	return 0;
 }
 
@@ -76,6 +83,23 @@ px_win_bounds(WinHandle w, RectangleType *r)
 	old = WinSetDrawWindow(w);
 	WinGetWindowBounds(r);
 	WinSetDrawWindow(old);
+}
+
+UInt16
+px_obj_index(FormPtr f, UInt16 id)
+{
+	UInt16 i, n;
+
+	if (os4()) {
+		return FrmGetObjectIndex(f, id);
+	}
+	n = FrmGetNumberOfObjects(f);
+	for (i = 0; i < n; i ++) {
+		if (FrmGetObjectId(f, i) == id) {
+			return i;
+		}
+	}
+	return frmInvalidObjectId;
 }
 
 Boolean px_init(void) { return true; }
