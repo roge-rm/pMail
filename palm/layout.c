@@ -13,6 +13,9 @@
 #include "applog.h"
 #include "prefs.h"
 #include "px.h"
+#ifdef PM_LOWRES
+#include "sonyhr.h"
+#endif
 
 /* WinGetBounds is 4.0; the 68k build runs on 3.5 too. */
 #ifdef PM_ARM
@@ -76,15 +79,96 @@ Err FrmSetDIAPolicyAttr(FormPtr formP, UInt16 diaPolicy) PINS_TRAP(pinFrmSetDIAP
 
 lay_t lay;
 
+#ifdef PM_LOWRES
+/*
+ * Sony's HR library on 68k Cliés: the screen at 320 x 320, forms still in
+ * standard pixels (Sony doubles them), row units drawn through the HR calls
+ * with Sony's hi-res fonts (stdFont + 8 and so on) and measured in them.
+ */
+static UInt16 sony_ref;
+static Boolean sony_on, sony_loaded, sony_open, sony_mode;
+static UInt32 sony_w, sony_h, sony_depth;
+static Boolean sony_colour;
+
+void
+lay_stop(void)
+{
+	Err err = errNone;
+
+	if (sony_mode) {
+		HRWinScreenMode(sony_ref, winScreenModeSet, &sony_w, &sony_h, &sony_depth, &sony_colour);
+	}
+	if (sony_open) {
+		err = HRClose(sony_ref);
+	}
+	if (sony_loaded && err == errNone) {
+		SysLibRemove(sony_ref);
+	}
+	sony_on = sony_loaded = sony_open = sony_mode = false;
+}
+
+static void
+sony_init(void)
+{
+	UInt16 version;
+	UInt32 w = 320, h = 320;
+	char s[48];
+
+	if (lay.hd) {
+		return;
+	}
+	if (SysLibFind(sonyHRLibName, &sony_ref) != errNone) {
+		if (SysLibLoad(sonyHRLibType, sonyHRLibCreator, &sony_ref) != errNone) {
+			return;
+		}
+		sony_loaded = true;
+	}
+	if (HROpen(sony_ref) != errNone) {
+		lay_stop();
+		return;
+	}
+	sony_open = true;
+	if (HRGetAPIVersion(sony_ref, &version) != errNone || version == 0
+		|| HRWinScreenMode(sony_ref, winScreenModeGet, &sony_w, &sony_h, &sony_depth, &sony_colour) != errNone) {
+		lay_stop();
+		return;
+	}
+	if (HRWinScreenMode(sony_ref, winScreenModeSet, &w, &h, NULL, NULL) != errNone) {
+		lay_stop();
+		return;
+	}
+	sony_mode = true;
+	sony_on = true;
+	StrPrintF(s, "Sony HR %lx: 320 x 320", (unsigned long)version);
+	applog(s);
+}
+#endif
+
 static UInt16
 nat(void)
 {
+#ifdef PM_LOWRES
+	if (sony_on) {
+		FontID f = FntGetFont();
+
+		if (f < hrFontOffset) {
+			HRFntSetFont(sony_ref, (FontID)(f + hrFontOffset));
+		}
+		return f;
+	}
+#endif
 	return lay.hd ? WinSetCoordinateSystem(kCoordinatesNative) : 0;
 }
 
 static void
 std(UInt16 old)
 {
+#ifdef PM_LOWRES
+	if (sony_on) {
+		FntSetFont((FontID)old);
+		return;
+	}
+#endif
 	if (lay.hd) {
 		WinSetCoordinateSystem(old);
 	}
@@ -103,6 +187,22 @@ measure(void)
 	lay.s = 1;
 	font = FntSetFont(stdFont);
 	lay.row_h = FntLineHeight();
+#ifdef PM_LOWRES
+	if (sony_on) {
+		HRWinGetDisplayExtent(sony_ref, &nw, &nh);
+		if (lay.w > 0 && nw >= 2 * lay.w) {
+			lay.s = (Coord)(nw / lay.w);
+		}
+		old = nat();
+		lay.row_h = FntLineHeight();
+		std(old);
+		FntSetFont(boldFont);
+		old = nat();
+		date = FntCharsWidth("30 Dec", 6);
+		num = FntCharsWidth("30/12/26", 8);
+		std(old);
+	} else
+#endif
 	if (lay.hd) {
 		old = WinSetCoordinateSystem(kCoordinatesNative);
 		WinGetDisplayExtent(&nw, &nh);
@@ -148,6 +248,9 @@ lay_init(void)
 	lay.hd = FtrGet(sysFtrCreator, sysFtrNumWinVersion, &v) == errNone && v >= 4;
 	lay.pins = FtrGet(pinCreator, pinFtrAPIVersion, &v) == errNone;
 	lay.two = prefs.list_one == 0;
+#ifdef PM_LOWRES
+	sony_init();
+#endif
 	measure();
 }
 
@@ -350,6 +453,13 @@ lay_chars(const Char *s, Int16 n, Coord x, Coord y)
 {
 	UInt16 o = nat();
 
+#ifdef PM_LOWRES
+	if (sony_on) {
+		HRWinDrawChars(sony_ref, s, n, x, y);
+		std(o);
+		return;
+	}
+#endif
 	WinDrawChars(s, n, x, y);
 	std(o);
 }
@@ -359,6 +469,27 @@ lay_trunc(const Char *s, Int16 n, Coord x, Coord y, Coord w)
 {
 	UInt16 o = nat();
 
+#ifdef PM_LOWRES
+	if (sony_on) {
+		/* No HR WinDrawTruncChars: as much as fits, then an ellipsis. */
+		Char e = (Char)chrEllipsis;
+		Int16 k;
+
+		if (w <= 0) {
+			std(o);
+			return;
+		}
+		if (FntCharsWidth(s, n) <= w) {
+			HRWinDrawChars(sony_ref, s, n, x, y);
+		} else {
+			k = (Int16)FntWidthToOffset(s, (UInt16)n, (Int16)(w - FntCharWidth(e)), NULL, NULL);
+			HRWinDrawChars(sony_ref, s, k, x, y);
+			HRWinDrawChars(sony_ref, &e, 1, (Coord)(x + FntCharsWidth(s, k)), y);
+		}
+		std(o);
+		return;
+	}
+#endif
 	WinDrawTruncChars(s, n, x, y, w);
 	std(o);
 }
@@ -368,6 +499,15 @@ lay_char(WChar c, Coord x, Coord y)
 {
 	UInt16 o = nat();
 
+#ifdef PM_LOWRES
+	if (sony_on) {
+		Char ch = (Char)c;
+
+		HRWinDrawChars(sony_ref, &ch, 1, x, y);
+		std(o);
+		return;
+	}
+#endif
 	WinDrawChar(c, x, y);
 	std(o);
 }
@@ -377,6 +517,13 @@ lay_erase(RectangleType *r)
 {
 	UInt16 o = nat();
 
+#ifdef PM_LOWRES
+	if (sony_on) {
+		HRWinEraseRectangle(sony_ref, r, 0);
+		std(o);
+		return;
+	}
+#endif
 	WinEraseRectangle(r, 0);
 	std(o);
 }
@@ -386,6 +533,13 @@ lay_invert(RectangleType *r)
 {
 	UInt16 o = nat();
 
+#ifdef PM_LOWRES
+	if (sony_on) {
+		HRWinInvertRectangle(sony_ref, r, 0);
+		std(o);
+		return;
+	}
+#endif
 	WinInvertRectangle(r, 0);
 	std(o);
 }
@@ -401,6 +555,11 @@ lay_sep(Coord x1, Coord x2, Coord y)
 	WinPushDrawState();
 	WinSetForeColor(WinRGBToIndex(&grey));
 	o = nat();
+#ifdef PM_LOWRES
+	if (sony_on) {
+		HRWinDrawLine(sony_ref, x1, y, x2, y);
+	} else
+#endif
 	WinDrawLine(x1, y, x2, y);
 	std(o);
 	WinPopDrawState();
@@ -411,6 +570,13 @@ lay_scroll(RectangleType *r, WinDirectionType dir, Coord by, RectangleType *v)
 {
 	UInt16 o = nat();
 
+#ifdef PM_LOWRES
+	if (sony_on) {
+		HRWinScrollRectangle(sony_ref, r, dir, by, v);
+		std(o);
+		return;
+	}
+#endif
 	WinScrollRectangle(r, dir, by, v);
 	std(o);
 }

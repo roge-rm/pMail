@@ -153,6 +153,7 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 	if (!px_init()) {
 		px_quit();
 		FrmAlert(NeedOS5Alert);
+		lay_stop();
 		return 0;
 	}
 
@@ -217,5 +218,6 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 	lock_stop();
 	px_quit();   /* the blob's chunk has no owner, so it goes on every way out */
 	pm_palm_net_close();
+	lay_stop();
 	return 0;
 }

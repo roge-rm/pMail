@@ -102,6 +102,13 @@ void lay_secret_kbd(FieldPtr fp, char *secret, UInt16 max, EventPtr e);
 #define lay_secret_kbd(fp, secret, max, e)
 #endif
 
+#ifdef PM_LOWRES
+/* At exit: Sony's screen mode back as it was and its HR library closed. */
+void lay_stop(void);
+#else
+#define lay_stop()
+#endif
+
 /* Drawing in row units. */
 void lay_chars(const Char *s, Int16 n, Coord x, Coord y);
 void lay_trunc(const Char *s, Int16 n, Coord x, Coord y, Coord w);
@@ -132,6 +139,7 @@ UInt16 lay_wrap(const Char *s, UInt16 w);
 #define LAY_HEAD_SPLIT 300
 
 #define lay_init()
+#define lay_stop()
 #define lay_two_set(t)
 #define lay_sep(x1, x2, y)
 #define lay_line_h() FntLineHeight()
