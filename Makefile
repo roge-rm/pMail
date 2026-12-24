@@ -419,9 +419,38 @@ $(CAB)/plat_ce.obj: ce/plat_ce.c $(wildcard ce/*.h core/*.h)
 	@mkdir -p $(@D)
 	$(CA_CC) /W3 /D_CRTIMP= /I"$(CA_INC)" /Icore /Ice\\libc /DPM_CE /DPM_CE_ARM /Fo$(call win,$@) $(call win,$<)
 
-$(CAB)/pMail.exe: $(CAB)/hello_arm.obj $(CAB)/plat_ce.obj $(CAB)/libc.obj $(CAB)/core.lib $(CAB)/mbedtls.lib
+# The app: CA_UI_OBJ is the UI (the 360LX's on H/PC 2000), CA_BASE_OBJ what every
+# ARM build shares. A Pocket PC UI swaps only CA_UI_OBJ.
+CA_UI_OBJ   = $(patsubst %,$(CAB)/%.obj,pmail compose_ce setup_ce prog_ce acct_ce prefs_ce help_ce lock_ce)
+CA_BASE_OBJ = $(patsubst %,$(CAB)/%.obj,applog plat_ce libc pmail_res) $(CAB)/core.lib $(CAB)/mbedtls.lib
+CA_SYSLIBS  = "$(CA_LIB)\COREDLL.LIB" "$(CA_LIB)\CORELIBC.LIB" "$(CA_LIB)\COMMCTRL.LIB"
+
+$(CAB)/help_ce.obj: palm/pMail.rcp
+$(CA_UI_OBJ) $(CAB)/applog.obj: $(CAB)/%.obj: ce/%.c $(wildcard ce/*.h ce/libc/*.h core/*.h)
+	@mkdir -p $(@D)
+	$(CA_CC) /W3 /D_CRTIMP= /I"$(CA_INC)" /Icore /Ice\\libc /I$(call win,$(MBEDTLS)/include) \
+	  /DMBEDTLS_CONFIG_FILE=\"pm_mbedtls_config.h\" /DPM_CE /DPM_CE_ARM /DPM_BUILD_TIME=$(BUILD_TIME)UL \
+	  /DPM_VERSION=\"$(CE_VERSION)\" /Fo$(call win,$@) $(call win,$<)
+
+$(CAB)/pmail.res: ce/bitmaps.txt tools/ce-res.py
+	@mkdir -p $(@D)
+	python3 tools/ce-res.py $< $@
+
+$(CAB)/pmail_res.obj: $(CAB)/pmail.res
+	$(CE_WINE) "$(CA_BIN)\CVTRES.EXE" /nologo /machine:ARM /windowsce /out:$(call win,$@) $(call win,$<)
+
+$(CAB)/pMail.exe: $(CA_UI_OBJ) $(CA_BASE_OBJ)
 	$(CA_LINK) /stack:0x20000 /map:$(call win,$(CAB)/pMail.map) /out:$(call win,$@) \
+	  $(call win,$^) $(CA_SYSLIBS)
+
+# The 14a/14b self-test and network check, for the Frond runs: make WM=1 hello or HPC=1 hello.
+$(CAB)/hello.exe: $(CAB)/hello_arm.obj $(CAB)/plat_ce.obj $(CAB)/libc.obj $(CAB)/core.lib $(CAB)/mbedtls.lib
+	$(CA_LINK) /stack:0x20000 /map:$(call win,$(CAB)/hello.map) /out:$(call win,$@) \
 	  $(call win,$^) "$(CA_LIB)\COREDLL.LIB" "$(CA_LIB)\CORELIBC.LIB"
+
+ifneq ($(WM)$(HPC),)
+hello: $(CAB)/hello.exe
+endif
 
 ifneq ($(WM)$(HPC),)
 cab: $(CAB)/pMail.cab
@@ -537,4 +566,4 @@ $(HB)/test_core: $(HB)/host/test_core.o $(HB)/host/plat_posix.o $(HB)/core/pm_wi
 clean:
 	rm -rf $(B)
 
-.PHONY: all run clean host host-test host-c89 cab
+.PHONY: all run clean host host-test host-c89 cab hello

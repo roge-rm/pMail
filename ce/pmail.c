@@ -58,12 +58,22 @@ enum { VH_FROM, VH_TOCC, VH_SUBJ, VH_ATT };
 #define DIAL_MS      120000UL
 #define TEXT_MAX     PM_ENG_TEXT_MAX
 #define WIDE_MAX     (2 * TEXT_MAX + 160)   /* every \n as \r\n, and the footer */
-#define PANE_W       112
 #define HEAD_PAD     3           /* above and below a message's header */
 #define W_ICON       22
+#ifdef PM_CE_ARM
+/* The pane and the From, Date and Size columns are the 360LX's widths at 640 pixels,
+ * scaled to the client width (app_cx, set when the controls are made). */
+static int app_cx = 640;
+#define PANE_W       (app_cx * 112 / 640)
+#define W_FROM       (app_cx * 140 / 640)
+#define W_DATE       (app_cx * 64 / 640)
+#define W_SIZE       (app_cx * 52 / 640)
+#else
+#define PANE_W       112
 #define W_FROM       140
 #define W_DATE       64
 #define W_SIZE       52
+#endif
 #define WM_APP_START (WM_USER + 1)
 #define HIDDEN_MAX   40
 
@@ -3046,6 +3056,9 @@ make_controls(HWND w)
 	bar_h = CommandBar_Height(bar_list);
 	sbar = CreateStatusWindowW(WS_CHILD | WS_VISIBLE, L"", w, IDC_STATUS);
 	GetClientRect(w, &r);
+#ifdef PM_CE_ARM
+	app_cx = r.right;
+#endif
 	parts[0] = r.right * 3 / 5;
 	parts[1] = -1;
 	SendMessageW(sbar, SB_SETPARTS, 2, (LPARAM)parts);
