@@ -125,8 +125,8 @@ static void
 about_init(HWND d)
 {
 	static const WCHAR text[] =
-		L"A mail client for Palm OS and Windows CE, made first for the AlphaSmart Dana.\r\n"
-		L"Free software under the GNU General Public License version 3.\r\n"
+		L"A mail client for Palm OS, Windows CE and Windows Mobile.\r\n\r\n"
+		L"Free software under the GNU General Public License version 3.\r\n\r\n"
 		L"Source: github.com/roge-rm/pMail";
 	WCHAR v[40];
 	LOGFONTW lf;

@@ -49,7 +49,7 @@ BEGIN
   LABEL "pMail" AUTOID AT (6 16) FONT 2
   LABEL "                         " ID LblAboutVersion AT (6 32)
   LABEL "A mail client for Palm OS," AUTOID AT (6 48)
-  LABEL "made first for the AlphaSmart Dana." AUTOID AT (6 59)
+  LABEL "Windows CE and Windows Mobile." AUTOID AT (6 59)
   LABEL "Free software under the GNU" AUTOID AT (6 73)
   LABEL "General Public License version 3." AUTOID AT (6 84)
   LABEL "github.com/roge-rm/pMail" AUTOID AT (6 98)
