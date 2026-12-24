@@ -11,6 +11,11 @@
 #include <windows.h>
 #include "pm_eng.h"
 
+/* The Pocket PC build (make WM=1): one pane at a time, soft-key menu bars, full-screen dialogs. */
+#if defined(PM_CE_ARM) && defined(WIN32_PLATFORM_PSPC)
+#define PM_CE_WM 1
+#endif
+
 /* The work area: the screen above the taskbar. */
 extern RECT app_area;
 extern HINSTANCE app_inst;
@@ -298,5 +303,28 @@ void compose_drafts_delete(const char *address);
 int app_wide(WCHAR *out, int max, const char *s, int len);
 /* Wide to Latin-1, others as '?'. */
 void app_narrow(char *out, int max, const WCHAR *w);
+
+#ifdef PM_CE_WM
+/* ---- Pocket PC (wm_ce.c) ---- */
+
+/* The screen's pixels per inch (96 or 192) and a 96-dpi length scaled to it. */
+extern int wm_dpi;
+#define WM_S(n) ((n) * wm_dpi / 96)
+void wm_init(void);
+/* A soft-key menu bar on w from menu (its top items the two keys). The bar, or NULL. */
+HWND wm_bar(HWND w, HMENU menu);
+/* The main window sized to the work area above its menu bar, less the SIP when it's up. */
+void wm_fit(HWND w, HWND bar);
+/* Passes WM_ACTIVATE and WM_SETTINGCHANGE to the shell. */
+void wm_shell_msg(HWND w, UINT msg, WPARAM wp, LPARAM lp);
+/* A dialog full screen with OK in its title (SHInitDialog), with a menu bar of menu, or an empty one for NULL. */
+void wm_dialog(HWND d, HMENU menu);
+/* Dialog scrolling: wm_scroll_set after the controls are made, h their full height;
+ * wm_scroll_msg for WM_VSCROLL, nonzero when it was handled. */
+void wm_scroll_set(HWND d, int h);
+int wm_scroll_msg(HWND d, UINT msg, WPARAM wp);
+/* Scrolls d so its control c shows. */
+void wm_scroll_to(HWND d, HWND c);
+#endif
 
 #endif

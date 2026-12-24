@@ -129,6 +129,21 @@ combo(HWND d, int id, int x, int r, int w, const char *const *names, int n, int 
 	SendMessageW(c, CB_SETCURSEL, (WPARAM)sel, 0);
 }
 
+#ifdef PM_CE_WM
+static void
+combo_fill(HWND d, int id, const char *const *names, int n, int sel)
+{
+	WCHAR t[40];
+	int i;
+
+	for (i = 0; i < n; i++) {
+		app_wide(t, 40, names[i], -1);
+		SendMessageW(item(d, id), CB_ADDSTRING, 0, (LPARAM)t);
+	}
+	SendMessageW(item(d, id), CB_SETCURSEL, (WPARAM)sel, 0);
+}
+#endif
+
 static int
 is_gmail(const char *host)
 {
@@ -274,6 +289,64 @@ init(HWND d)
 	int r;
 
 	SetWindowTextW(d, st->first_run ? L"Welcome to pMail" : L"Account");
+#ifdef PM_CE_WM
+	wm_dialog(d, NULL);
+	GetClientRect(d, &cr);
+	{
+		/* One column under each other, labels on the left, scrolled when it's taller than the screen. */
+		int lw = WM_S(84), fx = WM_S(88), fw = cr.right - fx - WM_S(4), rh = WM_S(20), y = WM_S(4);
+		HWND c;
+
+#define WM_LABEL(id, t) make(d, L"STATIC", t, SS_LEFT, id, WM_S(4), y + WM_S(3), lw - WM_S(4), WM_S(16))
+#define WM_EDIT(id, max, more) c = make(d, L"EDIT", "", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL | (more), id, \
+	fx, y, fw, rh); SendMessageW(c, EM_LIMITTEXT, (WPARAM)(max), 0); y += rh + WM_S(3)
+		WM_LABEL(ID_L_SVC, "Mail service");
+		c = make(d, L"COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, ID_SVC, fx, y, fw, rh + WM_S(96));
+		y += rh + WM_S(3);
+		WM_LABEL(ID_L_ADDR, "Address");
+		WM_EDIT(ID_ADDR, PM_IMAP_USER_MAX, 0);
+		WM_LABEL(ID_L_NAME, "Name");
+		WM_EDIT(ID_NAME, PM_NAME_MAX, 0);
+		make(d, L"BUTTON", "Signature...", WS_TABSTOP | BS_PUSHBUTTON, ID_SIG, fx, y, fw, rh);
+		y += rh + WM_S(3);
+		WM_LABEL(ID_L_PASS, "App password");
+		WM_EDIT(ID_PASS, PM_IMAP_USER_MAX, ES_PASSWORD);
+		WM_LABEL(ID_L_IMAP, "IMAP host");
+		WM_EDIT(ID_IMAP, PM_TLS_HOST_MAX - 1, 0);
+		WM_EDIT(ID_IPORT, 5, ES_NUMBER);
+		WM_LABEL(ID_L_SMTP, "SMTP host");
+		WM_EDIT(ID_SMTP, PM_TLS_HOST_MAX - 1, 0);
+		WM_EDIT(ID_SPORT, 5, ES_NUMBER);
+		WM_LABEL(ID_L_VIA, "TLS");
+		make(d, L"COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, ID_VIA, fx, y, fw, rh + WM_S(96));
+		y += rh + WM_S(3);
+		WM_LABEL(ID_L_HELP, "Pollen host");
+		WM_EDIT(ID_HELP, PM_TLS_HOST_MAX - 1, 0);
+		WM_EDIT(ID_HPORT, 5, ES_NUMBER);
+		WM_LABEL(ID_L_PID, "Pairing identity");
+		WM_EDIT(ID_PID, PM_PAIR_ID_MAX, ES_LOWERCASE);
+		WM_LABEL(ID_L_PKEY, "Pairing key");
+		WM_EDIT(ID_PKEY, 40, 0);
+		WM_LABEL(ID_L_FS, "Forward secrecy");
+		make(d, L"COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, ID_FS, fx, y, fw, rh + WM_S(96));
+		y += rh + WM_S(3);
+		WM_LABEL(ID_L_DIAL, "Dial");
+		make(d, L"COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, ID_DIAL, fx, y, fw, rh + WM_S(96));
+		y += rh + WM_S(3);
+		make(d, L"STATIC", "", SS_LEFT | SS_NOPREFIX, ID_INTRO, WM_S(4), y, cr.right - WM_S(8), WM_S(32));
+		y += WM_S(32);
+		make(d, L"STATIC", "", SS_LEFT | SS_NOPREFIX, ID_NOTE, WM_S(4), y, cr.right - WM_S(8), WM_S(32));
+		y += WM_S(34);
+#undef WM_LABEL
+#undef WM_EDIT
+		combo_fill(d, ID_SVC, svc_names, 2, is_gmail(a->imap_host) ? 0 : 1);
+		combo_fill(d, ID_VIA, via_names, 2, a->via == PM_VIA_DIRECT ? 1 : 0);
+		combo_fill(d, ID_FS, fs_names, 4, a->fs);
+		dial_fill(d, a->dial);
+		wm_scroll_set(d, y);
+		(void)r;
+	}
+#else
 	MoveWindow(d, app_area.left, app_area.top, app_area.right - app_area.left,
 		app_area.bottom - app_area.top, FALSE);
 	GetClientRect(d, &cr);
@@ -319,6 +392,7 @@ init(HWND d)
 	/* The two text lines go under the group boxes, not over them. */
 	make(d, L"STATIC", "", SS_LEFT | SS_NOPREFIX, ID_INTRO, 8, GROUP_H + 3, cr.right - 16, 16);
 	make(d, L"STATIC", "", SS_LEFT | SS_NOPREFIX, ID_NOTE, 8, GROUP_H + 19, cr.right - 16, 16);
+#endif
 
 	set_text(d, ID_ADDR, a->address);
 	set_text(d, ID_NAME, a->name);
@@ -691,7 +765,17 @@ setup_proc(HWND d, UINT msg, WPARAM wp, LPARAM lp)
 	case WM_INITDIALOG:
 		init(d);
 		return FALSE;
+#ifdef PM_CE_WM
+	case WM_VSCROLL:
+		return wm_scroll_msg(d, msg, wp);
+#endif
 	case WM_COMMAND:
+#ifdef PM_CE_WM
+		/* The field with the focus scrolled into view. */
+		if (HIWORD(wp) == EN_SETFOCUS || HIWORD(wp) == CBN_SETFOCUS || HIWORD(wp) == BN_SETFOCUS) {
+			wm_scroll_to(d, (HWND)lp);
+		}
+#endif
 		switch (LOWORD(wp)) {
 		case IDOK:
 			save(d);
@@ -755,7 +839,9 @@ setup_run(HWND owner, int i, int first_run)
 	strcpy(st->sig, st->orig.sig);
 	memset(tmpl, 0, sizeof tmpl);
 	t->style = WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME;
+#ifndef PM_CE_WM
 	t->dwExtendedStyle = WS_EX_CAPTIONOKBTN;
+#endif
 	t->cx = 300;
 	t->cy = 100;
 	sprintf(s, "Setup: %s account %d", st->editing ? "editing" : "new", i + 1);

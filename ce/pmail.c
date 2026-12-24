@@ -60,7 +60,15 @@ enum { VH_FROM, VH_TOCC, VH_SUBJ, VH_ATT };
 #define WIDE_MAX     (2 * TEXT_MAX + 160)   /* every \n as \r\n, and the footer */
 #define HEAD_PAD     3           /* above and below a message's header */
 #define W_ICON       22
-#ifdef PM_CE_ARM
+#ifdef PM_CE_WM
+/* One pane at a time on Pocket PC: the labels take the width, the columns share it,
+ * and Size shows only from 400 pixels across (landscape VGA). app_cx is the client width. */
+static int app_cx = 240;
+#define PANE_W       app_cx
+#define W_FROM       (app_cx * 28 / 100)
+#define W_DATE       (app_cx * 25 / 100)
+#define W_SIZE       (app_cx >= 400 ? app_cx * 52 / 640 : 0)
+#elif defined(PM_CE_ARM)
 /* The pane and the From, Date and Size columns are the 360LX's widths at 640 pixels,
  * scaled to the client width (app_cx, set when the controls are made). */
 static int app_cx = 640;
@@ -683,6 +691,25 @@ list_notify(NMHDR *nm)
 			act(-1);
 		}
 		return 0;
+#ifdef PM_CE_WM
+	case NM_CLICK: {
+		/* A tap on a row opens it, as Pocket PC lists do. */
+		LVHITTESTINFO hit;
+		DWORD at = GetMessagePos();
+
+		memset(&hit, 0, sizeof hit);
+		hit.pt.x = WM_S(W_ICON) + 4;
+		hit.pt.y = (short)HIWORD(at);
+		ScreenToClient(lv, &hit.pt);
+		hit.pt.x = WM_S(W_ICON) + 4;
+		if (!prog_busy() && (int)SendMessageW(lv, LVM_HITTEST, 0, (LPARAM)&hit) >= 0 && hit.iItem >= 0
+			&& hit.iItem < nhdr)
+		{
+			act(-1);
+		}
+		return 0;
+	}
+#endif
 	case NM_SETFOCUS:
 		if (screen == SCR_LABELS) {
 			screen = SCR_LIST;
@@ -703,6 +730,82 @@ vhead_h(void)
 	return vh_n * text_h + 2 * HEAD_PAD + 2;
 }
 
+#ifdef PM_CE_WM
+static HMENU wm_menu(int kind);
+static int bar_kind = -1;        /* the screen the menu bar is for */
+
+/* The column widths for the client width. */
+static void
+columns(void)
+{
+	RECT r;
+
+	GetClientRect(app_main, &r);
+	app_cx = r.right;
+	SendMessageW(lv, LVM_SETCOLUMNWIDTH, COL_ICON, WM_S(W_ICON));
+	SendMessageW(lv, LVM_SETCOLUMNWIDTH, COL_FROM, W_FROM);
+	SendMessageW(lv, LVM_SETCOLUMNWIDTH, COL_DATE, W_DATE);
+	SendMessageW(lv, LVM_SETCOLUMNWIDTH, COL_SIZE, W_SIZE);
+	SendMessageW(lv, LVM_SETCOLUMNWIDTH, COL_SUBJ, r.right - WM_S(W_ICON) - W_FROM - W_DATE - W_SIZE
+		- GetSystemMetrics(SM_CXVSCROLL) - 4);
+}
+
+/* The soft keys for the screen showing: a new bar when it changed, and the window fitted above it. */
+static void
+wm_screen_bar(void)
+{
+	int kind = screen == SCR_NONE ? SCR_LIST : screen;
+	HWND b;
+
+	if (kind == bar_kind) {
+		return;
+	}
+	bar_kind = kind;
+	b = wm_bar(app_main, wm_menu(kind));
+	if (b != NULL) {
+		if (bar_list != NULL) {
+			DestroyWindow(bar_list);
+		}
+		bar_list = b;
+		bar_view = b;
+	}
+	wm_fit(app_main, bar_list);
+}
+
+/* One pane at a time: the labels (with the account over them), the list or the message. */
+static void
+layout(void)
+{
+	RECT r, s;
+	int bottom, w, sh;
+
+	if (cover != NULL) {
+		laid_late = 1;
+		return;
+	}
+	wm_screen_bar();
+	GetClientRect(app_main, &r);
+	SendMessageW(sbar, WM_SIZE, 0, 0);
+	GetWindowRect(sbar, &s);
+	bottom = r.bottom - (s.bottom - s.top);
+	w = r.right;
+	if (w != app_cx) {
+		columns();
+	}
+	sh = screen == SCR_LABELS;
+	MoveWindow(head, 0, 0, w, head_h + 2, FALSE);
+	MoveWindow(pane, 0, head_h + 1, w, bottom - head_h - 1, FALSE);
+	MoveWindow(lv, 0, 0, w, bottom, FALSE);
+	MoveWindow(vhead, 0, 0, w, vhead_h(), FALSE);
+	MoveWindow(body, 0, vhead_h(), w, bottom - vhead_h(), FALSE);
+	ShowWindow(head, sh ? SW_SHOW : SW_HIDE);
+	ShowWindow(pane, sh ? SW_SHOW : SW_HIDE);
+	ShowWindow(lv, screen == SCR_LIST || screen == SCR_NONE ? SW_SHOW : SW_HIDE);
+	ShowWindow(vhead, screen == SCR_VIEW ? SW_SHOW : SW_HIDE);
+	ShowWindow(body, screen == SCR_VIEW ? SW_SHOW : SW_HIDE);
+	InvalidateRect(app_main, NULL, TRUE);
+}
+#else
 static void
 layout(void)
 {
@@ -735,6 +838,7 @@ layout(void)
 	CommandBar_Show(bar_view, view);
 	InvalidateRect(app_main, NULL, TRUE);
 }
+#endif
 
 /* ---- the labels down the left ---- */
 
@@ -783,9 +887,14 @@ back_to_list(void)
 	int was = screen;
 
 	screen = SCR_LIST;
+#ifdef PM_CE_WM
+	(void)was;
+	layout();
+#else
 	if (was == SCR_VIEW || was == SCR_NONE) {
 		layout();
 	}
+#endif
 	pane_fill();
 	list_select(sel);
 	SetFocus(lv);
@@ -804,6 +913,9 @@ labels_show(void)
 		layout();
 	}
 	screen = SCR_LABELS;
+#ifdef PM_CE_WM
+	layout();
+#endif
 	status[0] = 0;
 	pane_fill();
 	SetFocus(pane);
@@ -1719,7 +1831,11 @@ list_hold(LPARAM lp)
 	}
 	/* Hit the first column, as rows only count as hit there. */
 	memset(&hit, 0, sizeof hit);
+#ifdef PM_CE_WM
+	hit.pt.x = WM_S(W_ICON) + 4;
+#else
 	hit.pt.x = W_ICON + 4;
+#endif
 	hit.pt.y = y;
 	if ((int)SendMessageW(lv, LVM_HITTEST, 0, (LPARAM)&hit) < 0 || hit.iItem < 0 || hit.iItem >= nhdr) {
 		return 0;
@@ -2838,6 +2954,11 @@ command(int id)
 		PostMessageW(app_main, WM_CLOSE, 0, 0);
 		break;
 	case ID_CLOSE:
+#ifdef PM_CE_WM
+		if (screen == SCR_LABELS && ready) {
+			back_to_list();
+		}
+#endif
 		if (screen == SCR_VIEW) {
 			back_to_list();
 		}
@@ -2940,7 +3061,19 @@ popup(const WCHAR *const *items)
 		if (items[0][0] == 0) {
 			AppendMenuW(m, MF_SEPARATOR, 0, NULL);
 		} else {
+#ifdef PM_CE_WM
+			/* No key names on Pocket PC: the text up to the tab. */
+			WCHAR t[48];
+			int i;
+
+			for (i = 0; i < 47 && items[0][i] != 0 && items[0][i] != L'\t'; i++) {
+				t[i] = items[0][i];
+			}
+			t[i] = 0;
+			AppendMenuW(m, MF_STRING, (UINT)items[1], t);
+#else
 			AppendMenuW(m, MF_STRING, (UINT)items[1], items[0]);
+#endif
 		}
 	}
 	return m;
@@ -2992,8 +3125,10 @@ make_bar(HWND w, int id, int view)
 		MI(L"All &Labels...\tG L", ID_LABELS), MI(L"&Refresh Labels", ID_REFRESH), NULL
 	};
 	HMENU menu = CreateMenu();
+#ifndef PM_CE_WM
 	HWND bar;
 	int tools;
+#endif
 
 	AppendMenuW(menu, MF_POPUP | MF_STRING, (UINT)popup(view ? view_file : list_file), L"&File");
 	if (view) {
@@ -3002,6 +3137,28 @@ make_bar(HWND w, int id, int view)
 	AppendMenuW(menu, MF_POPUP | MF_STRING, (UINT)popup(mail), L"&Mail");
 	AppendMenuW(menu, MF_POPUP | MF_STRING, (UINT)popup(labels), L"&Labels");
 	AppendMenuW(menu, MF_POPUP | MF_STRING, (UINT)popup(help), L"&Help");
+#ifdef PM_CE_WM
+	(void)w;
+	(void)id;
+	return (HWND)menu;
+}
+
+/* The soft keys: Get Mail on the list, Back on a message or the labels, and Menu with the
+ * 360LX's menus in it. */
+static HMENU
+wm_menu(int kind)
+{
+	HMENU bar = CreateMenu();
+
+	if (kind == SCR_LIST) {
+		AppendMenuW(bar, MF_STRING, ID_GET, L"Get Mail");
+	} else {
+		AppendMenuW(bar, MF_STRING, ID_CLOSE, L"Back");
+	}
+	AppendMenuW(bar, MF_POPUP | MF_STRING, (UINT)make_bar(NULL, 0, kind == SCR_VIEW), L"Menu");
+	return bar;
+}
+#else
 	bar = CommandBar_Create(app_inst, w, id);
 	/* With no instance the menu argument is the menu's handle. */
 	CommandBar_InsertMenubarEx(bar, NULL, (LPTSTR)menu, 0);
@@ -3028,6 +3185,7 @@ make_bar(HWND w, int id, int view)
 	CommandBar_AddAdornments(bar, CMDBAR_HELP, 0);
 	return bar;
 }
+#endif
 
 static HWND
 make(const WCHAR *cls, DWORD style, DWORD ex, int id)
@@ -3051,9 +3209,13 @@ make_controls(HWND w)
 	RECT r;
 
 	app_main = w;
+#ifdef PM_CE_WM
+	wm_screen_bar();
+#else
 	bar_list = make_bar(w, IDC_BAR_LIST, 0);
 	bar_view = make_bar(w, IDC_BAR_VIEW, 1);
 	bar_h = CommandBar_Height(bar_list);
+#endif
 	sbar = CreateStatusWindowW(WS_CHILD | WS_VISIBLE, L"", w, IDC_STATUS);
 	GetClientRect(w, &r);
 #ifdef PM_CE_ARM
@@ -3076,12 +3238,20 @@ make_controls(HWND w)
 		DeleteObject(b);
 		SendMessageW(lv, LVM_SETIMAGELIST, LVSIL_SMALL, (LPARAM)icons);
 	}
+#ifdef PM_CE_WM
+	widths[COL_ICON] = WM_S(W_ICON);
+#else
 	widths[COL_ICON] = W_ICON;
+#endif
 	widths[COL_FROM] = W_FROM;
 	widths[COL_DATE] = W_DATE;
 	widths[COL_SIZE] = W_SIZE;
+#ifdef PM_CE_WM
+	widths[COL_SUBJ] = r.right - WM_S(W_ICON) - W_FROM - W_DATE - W_SIZE - GetSystemMetrics(SM_CXVSCROLL) - 4;
+#else
 	widths[COL_SUBJ] = r.right - PANE_W - W_ICON - W_FROM - W_DATE - W_SIZE - GetSystemMetrics(SM_CXVSCROLL)
 		- 4;
+#endif
 	memset(&col, 0, sizeof col);
 	col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT | LVCF_SUBITEM;
 	for (i = 0; i < 5; i++) {
@@ -3158,6 +3328,18 @@ wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 	case WM_APP_START:
 		start();
 		return 0;
+#ifdef PM_CE_WM
+	case WM_SIZE:
+		/* Turned, or the SIP up or down. */
+		if (lv != NULL && !compose_active()) {
+			layout();
+		}
+		return 0;
+	case WM_ACTIVATE:
+	case WM_SETTINGCHANGE:
+		wm_shell_msg(w, msg, wp, lp);
+		break;
+#endif
 	case WM_SETFOCUS:
 		/* Locked, the keys stay with the main window. */
 		if (cover != NULL || lock_due()) {
@@ -3251,6 +3433,15 @@ WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
 	pm_ce_inst = inst;
 	pm_ce_log = plat_log;
 	InitCommonControls();
+#ifdef PM_CE_WM
+	wm_init();
+	/* One copy: a second start brings the first forward. */
+	w = FindWindowW(L"pMail", NULL);
+	if (w != NULL) {
+		SetForegroundWindow((HWND)((DWORD)w | 1));
+		return 0;
+	}
+#endif
 	if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &app_area, 0)) {
 		app_area.left = 0;
 		app_area.top = 0;

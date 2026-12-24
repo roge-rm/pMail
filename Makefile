@@ -424,6 +424,11 @@ $(CAB)/plat_ce.obj: ce/plat_ce.c $(wildcard ce/*.h core/*.h)
 CA_UI_OBJ   = $(patsubst %,$(CAB)/%.obj,pmail compose_ce setup_ce prog_ce acct_ce prefs_ce help_ce lock_ce)
 CA_BASE_OBJ = $(patsubst %,$(CAB)/%.obj,applog plat_ce libc pmail_res) $(CAB)/core.lib $(CAB)/mbedtls.lib
 CA_SYSLIBS  = "$(CA_LIB)\COREDLL.LIB" "$(CA_LIB)\CORELIBC.LIB" "$(CA_LIB)\COMMCTRL.LIB"
+# Pocket PC: the same UI with PM_CE_WM (one pane at a time), plus the shell's menu bars and dialogs.
+ifneq ($(WM),)
+CA_UI_OBJ  += $(CAB)/wm_ce.obj
+CA_SYSLIBS += "$(CA_LIB)\AYGSHELL.LIB"
+endif
 
 $(CAB)/help_ce.obj: palm/pMail.rcp
 $(CA_UI_OBJ) $(CAB)/applog.obj: $(CAB)/%.obj: ce/%.c $(wildcard ce/*.h ce/libc/*.h core/*.h)
