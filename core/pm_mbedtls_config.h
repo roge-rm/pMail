@@ -65,8 +65,8 @@
 #if defined(PM_ARM_BLOB) || defined(PM_CE)
 #define MBEDTLS_NO_UDBL_DIVISION
 #endif
-/* CE: bignum's inner multiply in SH3 assembly (ce/mla.asm), using dmulu.l. */
-#if defined(PM_CE)
+/* CE on SH3: bignum's inner multiply in SH3 assembly (ce/mla.asm), using dmulu.l. */
+#if defined(PM_CE) && !defined(PM_CE_ARM)
 unsigned long pm_sh_mla(unsigned long *d, const unsigned long *s, unsigned long n,
 	unsigned long b, unsigned long c);
 #define MULADDC_X1_INIT {
@@ -75,6 +75,8 @@ unsigned long pm_sh_mla(unsigned long *d, const unsigned long *s, unsigned long 
 #define MULADDC_X8_INIT {
 #define MULADDC_X8_CORE c = pm_sh_mla(d, s, 8, b, c); d += 8; s += 8;
 #define MULADDC_X8_STOP }
+#endif
+#if defined(PM_CE)
 /*
  * SHCL /O2 gets mbedTLS's 64-bit byte swap wrong (the masks on the high
  * half are lost), which broke the ticket times in saved TLS sessions.

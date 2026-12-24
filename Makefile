@@ -66,7 +66,11 @@ PALM_A = $(wildcard palm/*.s)
 endif
 PB = $(B)/palm
 
-ifneq ($(CE),)
+ifneq ($(WM),)
+all: build/wm/pMail.exe
+else ifneq ($(HPC),)
+all: build/hpc/pMail.exe
+else ifneq ($(CE),)
 all: build/ce/pMail.exe build/ce/pmtests.exe
 else
 all: $(B)/$(PRC)
@@ -322,7 +326,9 @@ $(CEB)/pmtests.exe: $(CE_TEST_OBJ) $(CE_RT_OBJ) $(CEB)/core.lib $(CEB)/mbedtls.l
 # beside it, here in build/ce/cab.
 CE_CABWIZ = C:\evc3\cd2\HPC30SDK\APPINST\BIN\CABWIZ.EXE
 
+ifeq ($(WM)$(HPC),)
 cab: $(CEB)/pMail.cab
+endif
 
 $(CEB)/pMail.cab: $(CEB)/pMail.exe ce/pMail.inf
 	rm -rf $(CEB)/cab
@@ -335,6 +341,96 @@ $(CEB)/pMail.cab: $(CEB)/pMail.exe ce/pMail.inf
 
 $(CEB):
 	mkdir -p $@
+
+# ARM builds: make WM=1 for Pocket PC 2003 to WM 6.5 (build/wm), make HPC=1 for
+# H/PC 2000 (the Jornada 720, build/hpc); make WM=1 cab or HPC=1 cab for the CAB.
+# The WCE300 ARM compiler and the Pocket PC SDK from eMbedded Visual Tools 3.0,
+# set up by tools/ce-toolchain.sh in the same Wine prefix. H/PC 2000 uses the
+# H/PC 2000 SDK's headers with the Pocket PC SDK's ARM libraries, as the H/PC
+# SDK has none for ARM. Imports are by name, from the SDK's COREDLL.LIB, so
+# no ordinal check. core/ and mbedTLS go through cpp and c99to89.py as for
+# the 360LX, with PM_CE_ARM for what differs (no SH3 assembly).
+ifneq ($(WM),)
+CAB       = build/wm
+CA_INC    = C:\evc3\POCKTSDK\PROGRAM FILES\INCLUDE
+CA_VER    = 300
+CA_SUBSYS = 4.20
+CA_DEFS_X = /DWIN32_PLATFORM_PSPC=300
+CA_INF    = ce/pMail-wm.inf
+else
+CAB       = build/hpc
+CA_INC    = C:\evc3\cd2\HPC30SDK\INCLUDE
+CA_VER    = 300
+CA_SUBSYS = 3.00
+CA_DEFS_X =
+CA_INF    = ce/pMail-hpc.inf
+endif
+CA_BIN    = C:\evc3\WCE\WCE300\BIN
+CA_LIB    = C:\evc3\POCKTSDK\PROGRAM FILES\LIB\ARM
+CA_CABWIZ = C:\evc3\POCKTSDK\PROGRAM FILES\SUPPORT\ACTIVESYNCSDK\WINDOWS CE APPLICATION INSTALLATION\CABWIZ\CABWIZ.EXE
+CA_DEFS   = /DARM /D_ARM_ /DUNDER_CE=$(CA_VER) /D_WIN32_WCE=$(CA_VER) $(CA_DEFS_X) /DUNICODE /D_UNICODE /QRarch4
+CA_CC     = $(CE_WINE) "$(CA_BIN)\CLARM.EXE" /nologo /c /O2 $(CA_DEFS)
+CA_CPP    = cpp -undef -nostdinc -w -U__has_builtin -U__has_attribute \
+            -Ice/libc -Icore -I$(MBEDTLS)/include -I$(MBEDTLS)/library \
+            -DMBEDTLS_CONFIG_FILE='"pm_mbedtls_config.h"' -DARM -D_ARM_ \
+            -DUNDER_CE=$(CA_VER) -D_WIN32_WCE=$(CA_VER) -DPM_CE -DPM_CE_ARM -DPM_CE_CPP \
+            -DPM_BUILD_TIME=$(BUILD_TIME)UL -DPM_TLS_BUFSIZE=65536UL
+CA_LINK   = $(CE_WINE) "$(CA_BIN)\LINK.EXE" /nologo /subsystem:windowsce,$(CA_SUBSYS) /machine:ARM \
+            /entry:WinMain /nodefaultlib
+CA_CORE_OBJ = $(patsubst core/%.c,$(CAB)/core/%.obj,$(CORE_SRC))
+CA_MB_OBJ   = $(patsubst $(MBEDTLS)/library/%.c,$(CAB)/mb/%.obj,$(MB_SRC))
+
+$(CAB)/core/%.c: core/%.c tools/c99to89.py
+	@mkdir -p $(@D)
+	$(CA_CPP) -MMD -MF $@.d -MT $@ $< > $@.i
+	python3 tools/c99to89.py $@.i $@
+
+$(CAB)/mb/%.c: $(MBEDTLS)/library/%.c core/pm_mbedtls_config.h tools/c99to89.py
+	@mkdir -p $(@D)
+	$(CA_CPP) -MMD -MF $@.d -MT $@ $< > $@.i
+	python3 tools/c99to89.py $@.i $@
+
+$(CAB)/core/%.obj: $(CAB)/core/%.c
+	$(CA_CC) /W3 /Fo$(call win,$@) $(call win,$<)
+
+$(CAB)/mb/%.obj: $(CAB)/mb/%.c
+	$(CA_CC) /W1 /Fo$(call win,$@) $(call win,$<)
+
+$(CAB)/core.lib: $(CA_CORE_OBJ)
+	rm -f $@
+	$(CE_WINE) "$(CA_BIN)\LIB.EXE" /nologo /machine:ARM /out:$(call win,$@) $(call win,$^)
+
+$(CAB)/mbedtls.lib: $(CA_MB_OBJ)
+	rm -f $@
+	$(CE_WINE) "$(CA_BIN)\LIB.EXE" /nologo /machine:ARM /out:$(call win,$@) $(call win,$^)
+
+$(CAB)/libc.obj: ce/libc.c $(wildcard ce/libc/*.h)
+	@mkdir -p $(@D)
+	$(CA_CC) /W3 /Ice\\libc /Fo$(call win,$@) $(call win,$<)
+
+$(CAB)/hello_arm.obj: ce/hello_arm.c $(wildcard core/*.h)
+	@mkdir -p $(@D)
+	$(CA_CC) /W3 /D_CRTIMP= /I"$(CA_INC)" /Icore /Ice\\libc /I$(call win,$(MBEDTLS)/include) \
+	  /DMBEDTLS_CONFIG_FILE=\"pm_mbedtls_config.h\" /DPM_CE /DPM_CE_ARM /Fo$(call win,$@) $(call win,$<)
+
+$(CAB)/pMail.exe: $(CAB)/hello_arm.obj $(CAB)/libc.obj $(CAB)/core.lib $(CAB)/mbedtls.lib
+	$(CA_LINK) /stack:0x20000 /map:$(call win,$(CAB)/pMail.map) /out:$(call win,$@) \
+	  $(call win,$^) "$(CA_LIB)\COREDLL.LIB" "$(CA_LIB)\CORELIBC.LIB"
+
+ifneq ($(WM)$(HPC),)
+cab: $(CAB)/pMail.cab
+endif
+
+$(CAB)/pMail.cab: $(CAB)/pMail.exe $(CA_INF)
+	rm -rf $(CAB)/cab
+	mkdir -p $(CAB)/cab
+	cp $(CA_INF) $(CAB)/cab/pMail.inf
+	cp $(CAB)/pMail.exe $(CAB)/cab/
+	cd $(CAB)/cab && $(CE_WINE) "$(CA_CABWIZ)" pMail.inf /err err.txt >/dev/null || { cat err.txt; exit 1; }
+	mv $(CAB)/cab/pMail.CAB $@
+
+.SECONDARY: $(CA_CORE_OBJ:.obj=.c) $(CA_MB_OBJ:.obj=.c)
+-include $(wildcard $(CAB)/core/*.d $(CAB)/mb/*.d)
 
 # Host build of core/ and mbedTLS, for tests on Linux. PM_TLS_MEMSTATS
 # turns on mbedTLS's allocator statistics for tlsprobe's pool reading.

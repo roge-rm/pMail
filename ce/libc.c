@@ -12,6 +12,10 @@
 
 /* SHCL treats these as intrinsics unless told they are real functions. */
 #pragma function(memcpy, strcpy, abs)
+#ifdef ARM
+/* and CLARM these too */
+#pragma function(memset, memcmp, strcat, strcmp, strlen)
+#endif
 
 /* From coredll; declared here so this file needs no windows.h. */
 void *LocalAlloc(unsigned int flags, unsigned int bytes);

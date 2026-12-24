@@ -1,0 +1,38 @@
+; pMail's CAB for Pocket PC 2003 to Windows Mobile 6.5 on ARM, made by CabWiz: make WM=1 cab.
+; Installs pMail.exe to \Program Files\pMail with a shortcut in the Start menu's Programs.
+[Version]
+Signature="$Windows NT$"
+Provider="rmrf"
+CESignature="$Windows CE$"
+
+[CEStrings]
+AppName="pMail"
+InstallDir=%CE1%\%AppName%
+
+[CEDevice]
+; ARM (CabWiz's StrongARM number covers the later ARM cores too).
+ProcessorType=2577
+VersionMin=4.20
+; eVC 3's CabWiz needs a maximum when there's a minimum.
+VersionMax=99.99
+
+[DefaultInstall]
+CopyFiles=Files.App
+CEShortcuts=Links
+
+[SourceDisksNames]
+1=,"pMail",,.
+
+[SourceDisksFiles]
+pMail.exe=1
+
+[DestinationDirs]
+Files.App=0,%InstallDir%
+Links=0,%CE11%
+DefaultDestDir=0,%InstallDir%
+
+[Files.App]
+pMail.exe,,,0
+
+[Links]
+pMail,0,pMail.exe
