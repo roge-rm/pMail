@@ -10,6 +10,11 @@
  * adds the host's test switches (pm_host_fake_time and the rest) and what
  * only the tests call: pm_ce_set_dir, pm_ce_lines, pm_ce_ras_make and
  * pm_ce_prog.
+ *
+ * The ARM builds (PM_CE_ARM: make WM=1, make HPC=1) use it too. On Pocket PC
+ * (PM_CE_WM) the stores are under \My Documents\pMail and the link is the
+ * Connection Manager when cellcore.dll has it, else RAS as here. Calls a
+ * Pocket PC 2003 may not have are found with GetProcAddress.
  */
 #include <windows.h>
 #include <winsock.h>
@@ -22,16 +27,178 @@
 #include "pm_dns.h"
 #include "plat_ce.h"
 
+#if defined(PM_CE_ARM) && defined(WIN32_PLATFORM_PSPC)
+#define PM_CE_WM 1
+#endif
+
+#ifdef PM_CE_ARM
+DWORD GetIdleTime(void);
+
+static HMODULE coredll;
+
+/* A coredll export by name, NULL if this CE doesn't have it. */
+static FARPROC
+core_proc(const WCHAR *name)
+{
+	if (coredll == NULL) {
+		coredll = LoadLibraryW(L"coredll.dll");
+		if (coredll == NULL) {
+			return NULL;
+		}
+	}
+	return GetProcAddressW(coredll, name);
+}
+
+/* The kernel random number where coredll exports it, else the tick and the performance counter. */
+static DWORD
+Random(void)
+{
+	static DWORD (*fn)(void);
+	static int tried;
+	LARGE_INTEGER pc;
+
+	if (!tried) {
+		tried = 1;
+		fn = (DWORD (*)(void))core_proc(L"Random");
+	}
+	if (fn != NULL) {
+		return fn();
+	}
+	pc.LowPart = 0;
+	QueryPerformanceCounter(&pc);
+	return GetTickCount() ^ (pc.LowPart << 11) ^ (pc.LowPart >> 5);
+}
+
+/*
+ * Winsock found at run time (winsock.dll, else ws2.dll), so the exe loads
+ * whatever this CE's Winsock exports by name.
+ */
+static struct {
+	SOCKET (PASCAL *socket)(int, int, int);
+	int (PASCAL *closesocket)(SOCKET);
+	int (PASCAL *connect)(SOCKET, const struct sockaddr *, int);
+	int (PASCAL *send)(SOCKET, const char *, int, int);
+	int (PASCAL *recv)(SOCKET, char *, int, int);
+	int (PASCAL *sendto)(SOCKET, const char *, int, int, const struct sockaddr *, int);
+	int (PASCAL *recvfrom)(SOCKET, char *, int, int, struct sockaddr *, int *);
+	int (PASCAL *select)(int, fd_set *, fd_set *, fd_set *, const struct timeval *);
+	int (PASCAL *ioctlsocket)(SOCKET, long, u_long *);
+	int (PASCAL *getsockopt)(SOCKET, int, int, char *, int *);
+	struct hostent *(PASCAL *gethostbyname)(const char *);
+	int (PASCAL *fdisset)(SOCKET, fd_set *);
+	int (PASCAL *startup)(WORD, LPWSADATA);
+} ws;
+
+static const WCHAR *const ws_names[] = {
+	L"socket", L"closesocket", L"connect", L"send", L"recv", L"sendto", L"recvfrom",
+	L"select", L"ioctlsocket", L"getsockopt", L"gethostbyname", L"__WSAFDIsSet", L"WSAStartup"
+};
+
+/* 1 when every call was found and WSAStartup ran. */
+static int
+ws_load(void)
+{
+	static int state;      /* 0 not tried, 1 loaded, 2 failed */
+	FARPROC *slot;
+	HMODULE m;
+	WSADATA wd;
+	int i;
+
+	if (state == 0) {
+		state = 2;
+		m = LoadLibraryW(L"winsock.dll");
+		if (m == NULL) {
+			m = LoadLibraryW(L"ws2.dll");
+		}
+		if (m != NULL) {
+			slot = (FARPROC *)&ws;
+			for (i = 0; i < (int)(sizeof ws_names / sizeof ws_names[0]); i++) {
+				slot[i] = GetProcAddressW(m, ws_names[i]);
+				if (slot[i] == NULL) {
+					break;
+				}
+			}
+			if (i == (int)(sizeof ws_names / sizeof ws_names[0]) && ws.startup(MAKEWORD(1, 1), &wd) == 0) {
+				state = 1;
+			}
+		}
+	}
+	return state == 1;
+}
+
+static u_short
+ws_htons(u_short v)
+{
+	return (u_short)((v >> 8) | (v << 8));
+}
+
+#define socket ws.socket
+#define closesocket ws.closesocket
+#define connect ws.connect
+#define send ws.send
+#define recv ws.recv
+#define sendto ws.sendto
+#define recvfrom ws.recvfrom
+#define select ws.select
+#define ioctlsocket ws.ioctlsocket
+#define getsockopt ws.getsockopt
+#define gethostbyname ws.gethostbyname
+#define __WSAFDIsSet ws.fdisset
+#undef htons
+#define htons ws_htons
+
+/*
+ * RAS by name from coredll too, as its ordinals aren't the same on every
+ * CE. A call this CE lacks fails with ERROR_CALL_NOT_IMPLEMENTED.
+ */
+#define RAS_FN(ret, name, args, call, wname) \
+	static ret ras_##name args \
+	{ \
+		static ret (*fn) args; \
+		static int tried; \
+		if (!tried) { \
+			tried = 1; \
+			fn = (ret (*) args)core_proc(wname); \
+		} \
+		return fn != NULL ? fn call : ERROR_CALL_NOT_IMPLEMENTED; \
+	}
+RAS_FN(DWORD, RasDial, (LPRASDIALEXTENSIONS e, LPTSTR pb, LPRASDIALPARAMS p, DWORD t, LPVOID n,
+	LPHRASCONN c), (e, pb, p, t, n, c), L"RasDial")
+RAS_FN(DWORD, RasHangUp, (HRASCONN c), (c), L"RasHangUp")
+RAS_FN(DWORD, RasEnumConnections, (LPRASCONN c, LPDWORD cb, LPDWORD n), (c, cb, n), L"RasEnumConnections")
+RAS_FN(DWORD, RasEnumEntries, (LPWSTR r, LPWSTR pb, LPRASENTRYNAME e, LPDWORD cb, LPDWORD n),
+	(r, pb, e, cb, n), L"RasEnumEntries")
+RAS_FN(DWORD, RasGetConnectStatus, (HRASCONN c, LPRASCONNSTATUS st), (c, st), L"RasGetConnectStatus")
+RAS_FN(DWORD, RasGetEntryDialParams, (LPWSTR pb, LPRASDIALPARAMS p, LPBOOL saved), (pb, p, saved),
+	L"RasGetEntryDialParams")
+RAS_FN(DWORD, RasGetEntryProperties, (LPWSTR pb, LPWSTR e, LPBYTE b, LPDWORD cb, LPBYTE d, LPDWORD cd),
+	(pb, e, b, cb, d, cd), L"RasGetEntryProperties")
+#define RasDial ras_RasDial
+#define RasHangUp ras_RasHangUp
+#define RasEnumConnections ras_RasEnumConnections
+#define RasEnumEntries ras_RasEnumEntries
+#define RasGetConnectStatus ras_RasGetConnectStatus
+#define RasGetEntryDialParams ras_RasGetEntryDialParams
+#define RasGetEntryProperties ras_RasGetEntryProperties
+#define V_EXTRA 24
+#else
 /* In coredll on CE 2.0 but not in these SDK headers: the kernel random number and idle ms. */
 DWORD Random(void);
 DWORD GetIdleTime(void);
+#define V_EXTRA 16
+#endif
 
 #define PATH_MAX_W  MAX_PATH
 #define MAX_STORES  8
 #define POOL_LEN    32
 
+#ifdef PM_CE_WM
+static WCHAR root[PATH_MAX_W] = L"\\My Documents\\pMail";
+static WCHAR seed_file[PATH_MAX_W] = L"\\My Documents\\pMail\\seed.bin";
+#else
 static WCHAR root[PATH_MAX_W] = L"\\pMail";
 static WCHAR seed_file[PATH_MAX_W] = L"\\pMail\\seed.bin";
+#endif
 
 static DWORD pool[POOL_LEN];
 static int pool_pos;
@@ -346,6 +513,147 @@ ras_state_name(DWORD s)
 	}
 }
 
+#ifdef PM_CE_WM
+/*
+ * The Connection Manager (cellcore.dll, Pocket PC 2002 on), found at run
+ * time. Its header isn't in the eVC 3 SDK, so what's used is declared here.
+ * pMail asks for the Internet network and waits for it, polling the status
+ * as the RAS dial does.
+ */
+typedef struct {
+	DWORD cbSize;
+	DWORD dwParams;
+	DWORD dwFlags;
+	DWORD dwPriority;
+	BOOL bExclusive;
+	BOOL bDisabled;
+	GUID guidDestNet;
+	HWND hWnd;
+	UINT uMsg;
+	LPARAM lParam;
+	ULONG ulMaxCost;
+	ULONG ulMinRcvBw;
+	ULONG ulMaxConnLatency;
+} CM_INFO;
+
+#define CM_PARAM_GUIDDESTNET    0x1
+#define CM_PRIORITY_USER        0x08000
+#define CM_STATUS_CONNECTED     0x10
+
+/* IID_DestNetInternet */
+static const GUID cm_internet = { 0x436ef144, 0xb4fb, 0x4863,
+	{ 0xa0, 0x41, 0x8f, 0x90, 0x5a, 0x62, 0xc5, 0x72 } };
+
+static HRESULT (*cm_establish)(CM_INFO *info, HANDLE *conn);
+static HRESULT (*cm_status_fn)(HANDLE conn, DWORD *status);
+static HRESULT (*cm_release)(HANDLE conn, LONG cache);
+static HANDLE cm_conn;
+static int cm_tried;
+
+static int
+cm_load(void)
+{
+	HMODULE m;
+
+	if (!cm_tried) {
+		cm_tried = 1;
+		m = LoadLibraryW(L"cellcore.dll");
+		if (m != NULL) {
+			cm_establish = (HRESULT (*)(CM_INFO *, HANDLE *))
+				GetProcAddressW(m, L"ConnMgrEstablishConnection");
+			cm_status_fn = (HRESULT (*)(HANDLE, DWORD *))GetProcAddressW(m, L"ConnMgrConnectionStatus");
+			cm_release = (HRESULT (*)(HANDLE, LONG))GetProcAddressW(m, L"ConnMgrReleaseConnection");
+			if (cm_establish == NULL || cm_status_fn == NULL || cm_release == NULL) {
+				cm_establish = NULL;
+			}
+		}
+	}
+	return cm_establish != NULL;
+}
+
+static DWORD
+cm_status(void)
+{
+	DWORD st;
+
+	st = 0;
+	if (cm_conn == NULL || cm_status_fn(cm_conn, &st) != S_OK) {
+		return 0;
+	}
+	return st;
+}
+
+/* Waiting states are 0x40-0x42 and 0x80 up; 0x20-0x3f and 0x43-0x7f are failures. */
+static int
+cm_failed(DWORD st)
+{
+	return (st >= 0x20 && st < 0x40) || (st >= 0x43 && st < 0x80);
+}
+
+static void
+cm_close(void)
+{
+	if (cm_conn != NULL) {
+		cm_release(cm_conn, 0);
+		cm_conn = NULL;
+	}
+}
+
+/*
+ * Asks for the Internet and waits within timeout_ms (0: no limit). A
+ * failure is logged and left to the connect, as a network card may still
+ * get through.
+ */
+static int
+cm_open(unsigned long timeout_ms)
+{
+	CM_INFO ci;
+	DWORD start, st;
+	char msg[48];
+
+	if (cm_conn != NULL && cm_status() == CM_STATUS_CONNECTED) {
+		return PM_OK;
+	}
+	cm_close();
+	memset(&ci, 0, sizeof ci);
+	ci.cbSize = sizeof ci;
+	ci.dwParams = CM_PARAM_GUIDDESTNET;
+	ci.dwPriority = CM_PRIORITY_USER;
+	ci.guidDestNet = cm_internet;
+	say("Connecting to the Internet");
+	if (cm_establish(&ci, &cm_conn) != S_OK) {
+		cm_conn = NULL;
+		say("Connection Manager: no connection");
+		return PM_OK;
+	}
+	start = GetTickCount();
+	for (;;) {
+		if (pm_prog(PM_PROG_ALIVE, 0, 0)) {
+			cm_close();
+			return PM_ERR_CANCEL;
+		}
+		st = cm_status();
+		if (st == CM_STATUS_CONNECTED) {
+			sprintf(msg, "Connected in %lu ms", (unsigned long)(GetTickCount() - start));
+			say(msg);
+			return PM_OK;
+		}
+		if (cm_failed(st)) {
+			sprintf(msg, "Connection Manager: status %lx", (unsigned long)st);
+			say(msg);
+			cm_close();
+			return PM_OK;
+		}
+		if (timeout_ms != 0 && GetTickCount() - start >= timeout_ms) {
+			say("Connection Manager: no connection in time");
+			cm_close();
+			return PM_ERR_TIMEOUT;
+		}
+		Sleep(SLICE_MS);
+	}
+}
+#endif
+
 /* CE closes the IR port about 1 s after a hang-up, and a dial inside that fails. */
 #define REDIAL_MS 3000UL
 static DWORD last_hangup;
@@ -370,6 +678,11 @@ pm_ce_net_open(const char *entry, unsigned long timeout_ms)
 		}
 		return PM_OK;
 	}
+#ifdef PM_CE_WM
+	if (cm_load()) {
+		return cm_open(timeout_ms);
+	}
+#endif
 	if (entry == NULL || entry[0] == 0) {
 		/* Nothing to dial: maybe a network card, which RAS doesn't see. */
 		return PM_OK;
@@ -449,6 +762,9 @@ pm_ce_net_close(void)
 {
 	DWORD start;
 
+#ifdef PM_CE_WM
+	cm_close();
+#endif
 	if (ras_conn != NULL && ras_ours) {
 		RasHangUp(ras_conn);
 		last_hangup = GetTickCount();
@@ -476,6 +792,11 @@ pm_plat_link_up(void)
 #ifdef PM_CE_TEST
 	if (pm_host_link_down) {
 		return 0;
+	}
+#endif
+#ifdef PM_CE_WM
+	if (cm_conn != NULL) {
+		return !cm_failed(cm_status());
 	}
 #endif
 	/* Only a RAS link pMail knows of can be seen to go down. */
@@ -863,6 +1184,12 @@ pm_plat_connect(const char *host, unsigned short port, unsigned long timeout_ms)
 	if (strlen(host) >= HOST_MAX) {
 		return PM_ERR_PARAM;
 	}
+#ifdef PM_CE_ARM
+	if (!ws_load()) {
+		say("No Winsock");
+		return PM_ERR_CONNECT;
+	}
+#endif
 	sprintf(msg, "Looking up %s", host);
 	say(msg);
 	pm_ce_stir(1);
@@ -1047,7 +1374,7 @@ put32(unsigned char *p, DWORD v)
 unsigned long
 pm_plat_entropy(unsigned char *buf, unsigned long len)
 {
-	DWORD v[POOL_LEN + 16];
+	DWORD v[POOL_LEN + V_EXTRA];
 	unsigned long i, n, m, r;
 	LARGE_INTEGER pc;
 	MEMORYSTATUS ms;
@@ -1071,8 +1398,23 @@ pm_plat_entropy(unsigned char *buf, unsigned long len)
 	v[k++] = ms.dwAvailPhys ^ (ms.dwAvailVirtual << 7);
 	v[k++] = (DWORD)&ms;
 	v[k++] = GetIdleTime();
+#ifdef PM_CE_ARM
+	/* CeGenRandom, WM5 on: 8 words from the kernel's generator. */
+	{
+		static BOOL (*gen)(DWORD len, BYTE *buf);
+		static int tried;
+
+		if (!tried) {
+			tried = 1;
+			gen = (BOOL (*)(DWORD, BYTE *))core_proc(L"CeGenRandom");
+		}
+		if (gen != NULL && gen(8 * sizeof v[0], (BYTE *)&v[k])) {
+			k += 8;
+		}
+	}
+#endif
 	/* How far a loop gets before the tick moves: timer and bus jitter. */
-	for (i = 0; i < 4 && k < POOL_LEN + 16; i++) {
+	for (i = 0; i < 4 && k < POOL_LEN + V_EXTRA; i++) {
 		t = GetTickCount();
 		spins = 0;
 		while (GetTickCount() == t && spins < 100000) {

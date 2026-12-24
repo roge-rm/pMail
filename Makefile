@@ -408,12 +408,18 @@ $(CAB)/libc.obj: ce/libc.c $(wildcard ce/libc/*.h)
 	@mkdir -p $(@D)
 	$(CA_CC) /W3 /Ice\\libc /Fo$(call win,$@) $(call win,$<)
 
-$(CAB)/hello_arm.obj: ce/hello_arm.c $(wildcard core/*.h)
+$(CAB)/hello_arm.obj: ce/hello_arm.c $(wildcard core/*.h ce/*.h)
 	@mkdir -p $(@D)
 	$(CA_CC) /W3 /D_CRTIMP= /I"$(CA_INC)" /Icore /Ice\\libc /I$(call win,$(MBEDTLS)/include) \
-	  /DMBEDTLS_CONFIG_FILE=\"pm_mbedtls_config.h\" /DPM_CE /DPM_CE_ARM /Fo$(call win,$@) $(call win,$<)
+	  /DMBEDTLS_CONFIG_FILE=\"pm_mbedtls_config.h\" /DPM_CE /DPM_CE_ARM /DPM_TLS_BUFSIZE=65536UL /DPM_BUILD_TIME=$(BUILD_TIME)UL \
+	  /Fo$(call win,$@) $(call win,$<)
 
-$(CAB)/pMail.exe: $(CAB)/hello_arm.obj $(CAB)/libc.obj $(CAB)/core.lib $(CAB)/mbedtls.lib
+# ce/plat_ce.c as on the 360LX, with PM_CE_ARM (and PM_CE_WM from the Pocket PC headers).
+$(CAB)/plat_ce.obj: ce/plat_ce.c $(wildcard ce/*.h core/*.h)
+	@mkdir -p $(@D)
+	$(CA_CC) /W3 /D_CRTIMP= /I"$(CA_INC)" /Icore /Ice\\libc /DPM_CE /DPM_CE_ARM /Fo$(call win,$@) $(call win,$<)
+
+$(CAB)/pMail.exe: $(CAB)/hello_arm.obj $(CAB)/plat_ce.obj $(CAB)/libc.obj $(CAB)/core.lib $(CAB)/mbedtls.lib
 	$(CA_LINK) /stack:0x20000 /map:$(call win,$(CAB)/pMail.map) /out:$(call win,$@) \
 	  $(call win,$^) "$(CA_LIB)\COREDLL.LIB" "$(CA_LIB)\CORELIBC.LIB"
 
