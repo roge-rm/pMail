@@ -742,6 +742,28 @@ ed_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 	return CallWindowProcW(old_ed[k], w, msg, wp, lp);
 }
 
+#ifdef PM_CE_WM
+/* Send on the left soft key, the rest under Menu on the right. */
+static HWND
+make_bar(HWND w)
+{
+	HMENU bar = CreateMenu(), more = CreatePopupMenu();
+
+	AppendMenuW(more, MF_STRING, C_SAVE, L"Save Draft");
+	AppendMenuW(more, MF_STRING, C_CLOSE, L"Cancel");
+	AppendMenuW(more, MF_SEPARATOR, 0, NULL);
+	AppendMenuW(more, MF_STRING, C_UNDO, L"Undo");
+	AppendMenuW(more, MF_SEPARATOR, 0, NULL);
+	AppendMenuW(more, MF_STRING, C_CUT, L"Cut");
+	AppendMenuW(more, MF_STRING, C_COPY, L"Copy");
+	AppendMenuW(more, MF_STRING, C_PASTE, L"Paste");
+	AppendMenuW(more, MF_SEPARATOR, 0, NULL);
+	AppendMenuW(more, MF_STRING, C_SELALL, L"Select All");
+	AppendMenuW(bar, MF_STRING, C_SEND, L"Send");
+	AppendMenuW(bar, MF_POPUP | MF_STRING, (UINT)more, L"Menu");
+	return wm_bar(w, bar);
+}
+#else
 static HWND
 make_bar(HWND w)
 {
@@ -780,6 +802,7 @@ make_bar(HWND w)
 	CommandBar_AddAdornments(bar, CMDBAR_HELP, 0);
 	return bar;
 }
+#endif
 
 static HWND
 child(const WCHAR *cls, const WCHAR *text, DWORD style, int id)
@@ -793,6 +816,65 @@ child(const WCHAR *cls, const WCHAR *text, DWORD style, int id)
 	return c;
 }
 
+#ifdef PM_CE_WM
+static HWND lab[F_SUBJ + 1];
+
+/* The three rows of a label and an edit, the body under them to the status bar, for the
+ * client size (smaller while the SIP is up). */
+static void
+compose_layout(void)
+{
+	TEXTMETRICW tm;
+	RECT r, s;
+	HDC dc;
+	int row, k, top = 0, bottom, lw = WM_S(LABEL_W) * 7 / 8;
+
+	GetClientRect(cw, &r);
+	SendMessageW(cstatus, WM_SIZE, 0, 0);
+	GetWindowRect(cstatus, &s);
+	dc = GetDC(cw);
+	SelectObject(dc, app_ui);
+	GetTextMetricsW(dc, &tm);
+	ReleaseDC(cw, dc);
+	row = tm.tmHeight + tm.tmExternalLeading + WM_S(7);
+	bottom = r.bottom - (s.bottom - s.top);
+	for (k = 0; k < F_SUBJ + 1; k++) {
+		MoveWindow(lab[k], WM_S(3), top + k * row + WM_S(3), lw - WM_S(3), row - WM_S(4), TRUE);
+		MoveWindow(ed[k], lw, top + k * row, r.right - lw - 1, row - 1, TRUE);
+	}
+	top += 3 * row + 1;
+	MoveWindow(ed[F_BODY], 0, top, r.right, bottom > top ? bottom - top : 0, TRUE);
+	if (ed[F_BODY] == GetFocus()) {
+		SendMessageW(ed[F_BODY], EM_SCROLLCARET, 0, 0);
+	}
+}
+
+static void
+make_controls(void)
+{
+	int parts[2], k;
+	RECT r;
+
+	cbar = make_bar(cw);
+	wm_fit(cw, cbar);
+	cstatus = CreateStatusWindowW(WS_CHILD | WS_VISIBLE, L"", cw, IDC_CSTATUS);
+	GetClientRect(cw, &r);
+	parts[0] = r.right * 3 / 5;
+	parts[1] = -1;
+	SendMessageW(cstatus, SB_SETPARTS, 2, (LPARAM)parts);
+	for (k = 0; k < F_SUBJ + 1; k++) {
+		lab[k] = child(L"STATIC", labels[k], SS_LEFT | SS_NOPREFIX, 0);
+		ed[k] = child(L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, IDC_FIELD + k);
+	}
+	ed[F_BODY] = child(L"EDIT", L"", WS_BORDER | WS_VSCROLL | WS_TABSTOP | ES_MULTILINE | ES_AUTOVSCROLL
+		| ES_WANTRETURN, IDC_FIELD + F_BODY);
+	SendMessageW(ed[F_BODY], EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(4, 2));
+	for (k = 0; k < F_COUNT; k++) {
+		old_ed[k] = (WNDPROC)SetWindowLongW(ed[k], GWL_WNDPROC, (LONG)ed_proc);
+	}
+	compose_layout();
+}
+#else
 /* The bar, three rows of a label and an edit, the body and the status bar. */
 static void
 make_controls(void)
@@ -832,10 +914,27 @@ make_controls(void)
 		old_ed[k] = (WNDPROC)SetWindowLongW(ed[k], GWL_WNDPROC, (LONG)ed_proc);
 	}
 }
+#endif
 
 static LRESULT CALLBACK
 compose_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
+#ifdef PM_CE_WM
+	if (msg == WM_ACTIVATE || msg == WM_SETTINGCHANGE) {
+		/* The shell resizes the window for the SIP, and WM_SIZE lays it out again. */
+		wm_shell_msg(w, msg, wp, lp);
+		if (msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE && !lock_due()) {
+			compose_focus();
+		}
+		return 0;
+	}
+	if (msg == WM_SIZE) {
+		if (cstatus != NULL && ed[F_BODY] != NULL) {
+			compose_layout();
+		}
+		return 0;
+	}
+#endif
 	switch (msg) {
 	case WM_COMMAND:
 		if (LOWORD(wp) >= C_SEND && LOWORD(wp) <= C_SELALL && !lock_due()) {
@@ -892,9 +991,18 @@ start(char *const t[F_COUNT])
 		}
 		registered = 1;
 	}
+#ifdef PM_CE_WM
+	/* Its own window over the main one, for its own soft keys. */
+	(void)r;
+	cstatus = NULL;
+	memset(ed, 0, sizeof ed);
+	cw = CreateWindowExW(0, L"pMailCompose", L"pMail", WS_POPUP | WS_CLIPCHILDREN, 0, 0, 10, 10,
+		app_main, NULL, app_inst, NULL);
+#else
 	GetClientRect(app_main, &r);
 	cw = CreateWindowExW(0, L"pMailCompose", L"", WS_CHILD | WS_CLIPCHILDREN, 0, 0, r.right, r.bottom,
 		app_main, NULL, app_inst, NULL);
+#endif
 	if (cw == NULL) {
 		return 0;
 	}

@@ -98,6 +98,11 @@ static HFONT f_bold, f_large;
 static int head_h = 18;   /* the list's column headers, in pixels */
 static HWND bar_list, bar_view, head, pane, lv, vhead, body, sbar;
 static HIMAGELIST icons;
+#ifdef PM_CE_WM
+static HIMAGELIST icons_tall;    /* no images, only there to make the rows two lines tall */
+static int two_line = -1;        /* narrow: sender and date over the subject */
+static void draw_fit(HDC dc, const char *s, int x, int y, int w);
+#endif
 static WNDPROC old_lv, old_pane, old_body;
 static int bar_h, text_h, body_h;
 
@@ -634,6 +639,47 @@ cell(int i, int col, WCHAR *out, int max)
 	}
 }
 
+#ifdef PM_CE_WM
+/* A two-line row: the icon, the sender (bold when unread) and the date, then the subject. */
+static void
+list_draw2(HDC dc, int i, const pm_imap_hdr *h)
+{
+	RECT r;
+	char d[PM_IMAP_DATE];
+	WCHAR wd[PM_IMAP_DATE];
+	SIZE sz;
+	int n, x, y, on, dw = 0, ih = WM_S(16);
+
+	r.left = LVIR_BOUNDS;
+	if (!SendMessageW(lv, LVM_GETITEMRECT, (WPARAM)i, (LPARAM)&r)) {
+		return;
+	}
+	on = (SendMessageW(lv, LVM_GETITEMSTATE, (WPARAM)i, LVIS_SELECTED) & LVIS_SELECTED) != 0;
+	FillRect(dc, &r, GetSysColorBrush(on ? COLOR_HIGHLIGHT : COLOR_WINDOW));
+	SetBkMode(dc, TRANSPARENT);
+	SetTextColor(dc, GetSysColor(on ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
+	x = r.left + WM_S(W_ICON);
+	y = r.top + 2;
+	if (icons != NULL) {
+		ImageList_Draw(icons, h != NULL && (h->flags & PM_IMAP_SEEN) ? 1 : 0, dc, r.left + WM_S(3),
+			r.top + (r.bottom - r.top - ih) / 2, ILD_TRANSPARENT);
+	}
+	if (h != NULL) {
+		SelectObject(dc, app_ui);
+		n = app_wide(wd, PM_IMAP_DATE, date_fit(h->date, d), -1);
+		GetTextExtentExPointW(dc, wd, n, 0, NULL, NULL, &sz);
+		dw = sz.cx;
+		ExtTextOutW(dc, r.right - WM_S(4) - dw, y, 0, NULL, wd, n, NULL);
+		SelectObject(dc, !(h->flags & PM_IMAP_SEEN) && f_bold != NULL ? f_bold : app_ui);
+		draw_fit(dc, h->from, x, y, r.right - x - dw - WM_S(10));
+		draw_fit(dc, h->subject[0] != 0 ? h->subject : "(no subject)", x, y + text_h, r.right - x - WM_S(4));
+		SelectObject(dc, app_ui);
+	}
+	r.top = r.bottom - 1;
+	FillRect(dc, &r, GetSysColorBrush(COLOR_BTNFACE));
+}
+#endif
+
 static LRESULT
 list_notify(NMHDR *nm)
 {
@@ -670,6 +716,12 @@ list_notify(NMHDR *nm)
 		}
 		if (c->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
 			h = prog_busy() ? NULL : hdr((int)c->nmcd.dwItemSpec);
+#ifdef PM_CE_WM
+			if (two_line) {
+				list_draw2(c->nmcd.hdc, (int)c->nmcd.dwItemSpec, h);
+				return CDRF_SKIPDEFAULT;
+			}
+#endif
 			if (h != NULL && !(h->flags & PM_IMAP_SEEN) && f_bold != NULL) {
 				SelectObject(c->nmcd.hdc, f_bold);
 				return CDRF_NEWFONT;
@@ -740,8 +792,28 @@ columns(void)
 {
 	RECT r;
 
+	DWORD st;
+	int two;
+
 	GetClientRect(app_main, &r);
 	app_cx = r.right;
+	two = app_cx < 400;
+	if (two != two_line) {
+		/* Two lines with no column headers when narrow, the columns when wide. */
+		two_line = two;
+		st = (DWORD)GetWindowLongW(lv, GWL_STYLE);
+		SetWindowLongW(lv, GWL_STYLE, two ? st | LVS_NOCOLUMNHEADER : st & ~LVS_NOCOLUMNHEADER);
+		SendMessageW(lv, LVM_SETIMAGELIST, LVSIL_SMALL, (LPARAM)(two && icons_tall != NULL ? icons_tall : icons));
+		SetWindowPos(lv, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+	}
+	if (two) {
+		SendMessageW(lv, LVM_SETCOLUMNWIDTH, COL_ICON, 0);
+		SendMessageW(lv, LVM_SETCOLUMNWIDTH, COL_FROM, 0);
+		SendMessageW(lv, LVM_SETCOLUMNWIDTH, COL_DATE, 0);
+		SendMessageW(lv, LVM_SETCOLUMNWIDTH, COL_SIZE, 0);
+		SendMessageW(lv, LVM_SETCOLUMNWIDTH, COL_SUBJ, r.right - GetSystemMetrics(SM_CXVSCROLL) - 4);
+		return;
+	}
 	SendMessageW(lv, LVM_SETCOLUMNWIDTH, COL_ICON, WM_S(W_ICON));
 	SendMessageW(lv, LVM_SETCOLUMNWIDTH, COL_FROM, W_FROM);
 	SendMessageW(lv, LVM_SETCOLUMNWIDTH, COL_DATE, W_DATE);
@@ -789,7 +861,7 @@ layout(void)
 	GetWindowRect(sbar, &s);
 	bottom = r.bottom - (s.bottom - s.top);
 	w = r.right;
-	if (w != app_cx) {
+	if (w != app_cx || two_line < 0) {
 		columns();
 	}
 	sh = screen == SCR_LABELS;
@@ -803,6 +875,10 @@ layout(void)
 	ShowWindow(lv, screen == SCR_LIST || screen == SCR_NONE ? SW_SHOW : SW_HIDE);
 	ShowWindow(vhead, screen == SCR_VIEW ? SW_SHOW : SW_HIDE);
 	ShowWindow(body, screen == SCR_VIEW ? SW_SHOW : SW_HIDE);
+	/* The window may have moved under them with the bar, leaving old bits. */
+	InvalidateRect(vhead, NULL, TRUE);
+	InvalidateRect(body, NULL, TRUE);
+	InvalidateRect(lv, NULL, TRUE);
 	InvalidateRect(app_main, NULL, TRUE);
 }
 #else
@@ -1661,6 +1737,10 @@ pick_init(HWND d)
 		SendMessageW(l, LB_ADDSTRING, 0, (LPARAM)w);
 	}
 	SendMessageW(l, LB_SETCURSEL, 0, 0);
+#ifdef PM_CE_WM
+	wm_dialog(d, NULL);
+	wm_flow(d);
+#endif
 	SetFocus(l);
 }
 
@@ -1698,7 +1778,9 @@ pick_run(void)
 
 	memset(tmpl, 0, sizeof tmpl);
 	t->style = WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME;
+#ifndef PM_CE_WM
 	t->dwExtendedStyle = WS_EX_CAPTIONOKBTN;
+#endif
 	t->cx = 150;
 	t->cy = 100;
 	pick_sel = -1;
@@ -1918,6 +2000,9 @@ mail_cover(int on)
 	} else if (!on && covered) {
 		covered = 0;
 		ShowWindow(sbar, SW_SHOW);
+#ifdef PM_CE_WM
+		ShowWindow(bar_list, SW_SHOW);
+#endif
 		layout();
 	}
 }
@@ -3230,10 +3315,18 @@ make_controls(HWND w)
 	lv = make(WC_LISTVIEWW, WS_VISIBLE | WS_BORDER | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS, 0,
 		IDC_LIST);
 	SendMessageW(lv, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_FULLROWSELECT);
+#ifdef PM_CE_WM
+	icons = ImageList_Create(WM_S(16), WM_S(16), ILC_COLOR | ILC_MASK, 2, 0);
+	icons_tall = ImageList_Create(1, 2 * text_h + 5, ILC_COLOR, 1, 0);
+#else
 	icons = ImageList_Create(16, 16, ILC_COLOR | ILC_MASK, 2, 0);
+#endif
 	if (icons != NULL) {
 		HBITMAP b = LoadBitmapW(app_inst, MAKEINTRESOURCEW(IDB_LIST));
 
+#ifdef PM_CE_WM
+		b = wm_scaled(b);
+#endif
 		ImageList_AddMasked(icons, b, RGB(255, 0, 255));
 		DeleteObject(b);
 		SendMessageW(lv, LVM_SETIMAGELIST, LVSIL_SMALL, (LPARAM)icons);

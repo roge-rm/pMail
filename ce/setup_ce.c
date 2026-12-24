@@ -185,10 +185,17 @@ note(HWND d)
 	} else if (combo_sel(d, ID_VIA) == 1) {
 		s = "";
 	} else if (id[0] == 0) {
+#ifdef PM_CE_ARM
+		s = gmail ? "The link to Pollen isn't encrypted and your app password passes through Pollen."
+			: "The link to Pollen isn't encrypted and your password passes through Pollen.";
+	} else if (combo_sel(d, ID_FS) == PM_FS_OFF) {
+		s = "A stolen pairing key could decrypt traffic to Pollen recorded before.";
+#else
 		s = gmail ? "The IR link isn't encrypted and your app password passes through Pollen."
 			: "The IR link isn't encrypted and your password passes through Pollen.";
 	} else if (combo_sel(d, ID_FS) == PM_FS_OFF) {
 		s = "A stolen pairing key could decrypt IR traffic recorded before.";
+#endif
 	} else {
 		s = "Each full handshake takes a few seconds.";
 	}
@@ -696,6 +703,10 @@ sig_init(HWND d)
 	w[n] = 0;
 	SetWindowTextW(e, w);
 	sig_limit(e);
+#ifdef PM_CE_WM
+	wm_dialog(d, NULL);
+	wm_flow(d);
+#endif
 	SetFocus(e);
 }
 
@@ -751,7 +762,9 @@ dialog(HWND owner, DLGPROC proc)
 
 	memset(tmpl, 0, sizeof tmpl);
 	t->style = WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME;
+#ifndef PM_CE_WM
 	t->dwExtendedStyle = WS_EX_CAPTIONOKBTN;
+#endif
 	t->cx = 150;
 	t->cy = 100;
 	return DialogBoxIndirectParamW(app_inst, t, owner, proc, 0);
@@ -901,6 +914,30 @@ list_init(HWND d)
 	static const WCHAR *const names[] = { L"&New...", L"&Edit...", L"&Delete" };
 
 	SetWindowTextW(d, L"Accounts");
+#ifdef PM_CE_WM
+	/* Full screen: the list, then the three buttons in a row under it. */
+	wm_dialog(d, NULL);
+	GetClientRect(d, &cr);
+	{
+		int m = WM_S(4), bh = WM_S(22), bw = (cr.right - 4 * m) / 3;
+
+		c = CreateWindowExW(0, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | WS_TABSTOP
+			| LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, m, m, cr.right - 2 * m, cr.bottom - bh - 3 * m, d,
+			(HMENU)IDC_ALIST, app_inst, NULL);
+		SendMessageW(c, WM_SETFONT, (WPARAM)app_ui, 0);
+		for (i = 0; i < 3; i++) {
+			c = CreateWindowExW(0, L"BUTTON", names[i], WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+				m + i * (bw + m), cr.bottom - bh - m, bw, bh, d, (HMENU)(IDC_NEW + i), app_inst, NULL);
+			SendMessageW(c, WM_SETFONT, (WPARAM)app_ui, 0);
+		}
+		(void)wd;
+		(void)ht;
+		(void)bx;
+		list_fill(d);
+		SetFocus(GetDlgItem(d, IDC_ALIST));
+		return;
+	}
+#endif
 	MoveWindow(d, app_area.left + (app_area.right - app_area.left - wd) / 2,
 		app_area.top + (app_area.bottom - app_area.top - ht) / 2, wd, ht, FALSE);
 	GetClientRect(d, &cr);

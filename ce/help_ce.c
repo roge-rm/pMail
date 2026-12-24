@@ -73,7 +73,11 @@ keys_init(HWND d)
 	int i, row = 0;
 
 	SetWindowTextW(d, L"Keys");
+#ifdef PM_CE_WM
+	wm_dialog(d, NULL);
+#else
 	centre(d, 440, 200);
+#endif
 	GetClientRect(d, &cr);
 	l = CreateWindowExW(0, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | LVS_REPORT
 		| LVS_SINGLESEL | LVS_NOSORTHEADER, 4, 4, cr.right - 8, cr.bottom - 8, d, (HMENU)IDC_KEYS,
@@ -83,10 +87,14 @@ keys_init(HWND d)
 	memset(&col, 0, sizeof col);
 	col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT | LVCF_SUBITEM;
 	col.fmt = LVCFMT_LEFT;
+#ifdef PM_CE_WM
+	col.cx = cr.right * 2 / 5;
+#else
 	col.cx = 130;
+#endif
 	col.pszText = L"Key";
 	SendMessageW(l, LVM_INSERTCOLUMNW, 0, (LPARAM)&col);
-	col.cx = cr.right - 4 - 130 - GetSystemMetrics(SM_CXVSCROLL) - 4;
+	col.cx = cr.right - 4 - col.cx - GetSystemMetrics(SM_CXVSCROLL) - 4;
 	col.pszText = L"Does";
 	col.iSubItem = 1;
 	SendMessageW(l, LVM_INSERTCOLUMNW, 1, (LPARAM)&col);
@@ -126,6 +134,32 @@ about_init(HWND d)
 	RECT cr;
 
 	SetWindowTextW(d, L"About pMail");
+#ifdef PM_CE_WM
+	/* Full screen, the same rows scaled to the screen's DPI, the text wrapped to the width. */
+	wm_dialog(d, NULL);
+	GetClientRect(d, &cr);
+	c = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_ICON, WM_S(10), WM_S(10), WM_S(32),
+		WM_S(32), d, (HMENU)IDC_APPICON, app_inst, NULL);
+	about_icon = (HICON)LoadImageW(app_inst, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON, WM_S(32), WM_S(32), 0);
+	SendMessageW(c, STM_SETIMAGE, IMAGE_ICON, (LPARAM)about_icon);
+	memset(&lf, 0, sizeof lf);
+	GetObjectW(app_ui, sizeof lf, &lf);
+	lf.lfHeight = WM_S(22);
+	lf.lfWidth = 0;
+	lf.lfWeight = FW_BOLD;
+	big = CreateFontIndirectW(&lf);
+	c = CreateWindowExW(0, L"STATIC", L"pMail", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, WM_S(52),
+		WM_S(8), cr.right - WM_S(56), WM_S(26), d, (HMENU)IDC_NAME, app_inst, NULL);
+	SendMessageW(c, WM_SETFONT, (WPARAM)(big != NULL ? big : app_ui), 0);
+	app_wide(v, 40, "Version " PM_VERSION, -1);
+	c = CreateWindowExW(0, L"STATIC", v, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, WM_S(52), WM_S(32),
+		cr.right - WM_S(56), WM_S(16), d, (HMENU)(IDC_TEXT + 1), app_inst, NULL);
+	SendMessageW(c, WM_SETFONT, (WPARAM)app_ui, 0);
+	c = CreateWindowExW(0, L"STATIC", text, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, WM_S(10),
+		WM_S(56), cr.right - WM_S(20), cr.bottom - WM_S(60), d, (HMENU)IDC_TEXT, app_inst, NULL);
+	SendMessageW(c, WM_SETFONT, (WPARAM)app_ui, 0);
+	return;
+#endif
 	centre(d, 470, 150);
 	GetClientRect(d, &cr);
 	c = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_ICON, 10, 10, 32, 32, d,
@@ -184,7 +218,9 @@ run(HWND owner, int about)
 
 	memset(tmpl, 0, sizeof tmpl);
 	t->style = WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME;
+#ifndef PM_CE_WM
 	t->dwExtendedStyle = WS_EX_CAPTIONOKBTN;
+#endif
 	t->cx = 150;
 	t->cy = 100;
 	applog(about ? "Showing About" : "Showing keys");

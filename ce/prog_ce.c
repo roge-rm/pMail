@@ -123,6 +123,17 @@ show(void)
 	}
 	app_wide(wt, 80, title != NULL ? title : "pMail", -1);
 	SetWindowTextW(dlg, wt);
+#ifdef PM_CE_WM
+	/* Full screen with no OK: the stage over the seconds, Cancel under them. */
+	(void)x;
+	(void)y;
+	wm_dialog_ex(dlg, NULL, 0);
+	GetClientRect(dlg, &r);
+	child(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, ID_STAGE, WM_S(8), WM_S(12), r.right - WM_S(16), WM_S(32));
+	child(L"STATIC", L"", SS_LEFT, ID_SECS, WM_S(8), WM_S(46), r.right - WM_S(16), WM_S(16));
+	child(L"BUTTON", L"Cancel", WS_TABSTOP | BS_PUSHBUTTON, IDCANCEL, (r.right - WM_S(BTN_W)) / 2, WM_S(72),
+		WM_S(BTN_W), WM_S(BTN_H));
+#else
 	x = app_area.left + (app_area.right - app_area.left - DLG_W) / 2;
 	y = app_area.top + (app_area.bottom - app_area.top - DLG_H) / 2;
 	MoveWindow(dlg, x, y, DLG_W, DLG_H, FALSE);
@@ -131,6 +142,7 @@ show(void)
 	child(L"STATIC", L"", SS_RIGHT, ID_SECS, r.right - 60, 10, 50, 16);
 	child(L"BUTTON", L"Cancel", WS_TABSTOP | BS_PUSHBUTTON, IDCANCEL, r.right - BTN_W - 10,
 		r.bottom - BTN_H - 8, BTN_W, BTN_H);
+#endif
 	update();
 	ShowWindow(dlg, SW_SHOWNORMAL);
 	UpdateWindow(dlg);

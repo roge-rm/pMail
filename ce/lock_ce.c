@@ -662,6 +662,10 @@ init(HWND d)
 	h = ch + (wr.bottom - wr.top) - cr.bottom;
 	MoveWindow(d, app_area.left + (app_area.right - app_area.left - w) / 2,
 		app_area.top + (app_area.bottom - app_area.top - h) / 2, w, h, FALSE);
+#ifdef PM_CE_WM
+	wm_dialog(d, NULL);
+	wm_flow(d);
+#endif
 	focus(d, 0);
 }
 
@@ -988,7 +992,16 @@ lock_proc(HWND d, UINT msg, WPARAM wp, LPARAM lp)
 	case WM_INITDIALOG:
 		init(d);
 		return FALSE;
+#ifdef PM_CE_WM
+	case WM_VSCROLL:
+		return wm_scroll_msg(d, msg, wp);
+#endif
 	case WM_COMMAND:
+#ifdef PM_CE_WM
+		if (HIWORD(wp) == EN_SETFOCUS) {
+			wm_scroll_to(d, (HWND)lp);
+		}
+#endif
 		switch (LOWORD(wp)) {
 		case IDOK:
 			switch (ui->mode) {
@@ -1038,7 +1051,9 @@ run(HWND owner, int mode, int nfld)
 	memset(tmpl, 0, sizeof tmpl);
 	/* The unlock dialog has no X: Quit is a button. */
 	t->style = WS_POPUP | WS_VISIBLE | WS_CAPTION | DS_MODALFRAME | (mode == M_LOCK ? 0 : WS_SYSMENU);
+#ifndef PM_CE_WM
 	t->dwExtendedStyle = WS_EX_CAPTIONOKBTN;
+#endif
 	t->cx = 150;
 	t->cy = 100;
 	r = DialogBoxIndirectParamW(app_inst, t, owner, lock_proc, 0);

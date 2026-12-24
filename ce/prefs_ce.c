@@ -238,6 +238,10 @@ init(HWND d)
 	/* The group boxes last, under the controls, clipped so they don't paint over them. */
 	make(d, L"BUTTON", L"Mail", BS_GROUPBOX | WS_CLIPSIBLINGS, ID_G_MAIL, 4, 0, GROUP_W, ROW_Y(n) + 4);
 	make(d, L"BUTTON", L"Lock", BS_GROUPBOX | WS_CLIPSIBLINGS, ID_G_LOCK, LOCK_X, 0, LOCK_W, ROW_Y(n) + 4);
+#ifdef PM_CE_WM
+	wm_dialog(d, NULL);
+	wm_flow(d);
+#endif
 	SetFocus(GetDlgItem(d, ID_CHECK));
 }
 
@@ -315,6 +319,10 @@ prefs_proc(HWND d, UINT msg, WPARAM wp, LPARAM lp)
 	case WM_INITDIALOG:
 		init(d);
 		return FALSE;
+#ifdef PM_CE_WM
+	case WM_VSCROLL:
+		return wm_scroll_msg(d, msg, wp);
+#endif
 	case WM_COMMAND:
 		if (LOWORD(wp) == IDOK) {
 			if (save(d)) {
@@ -344,7 +352,9 @@ prefs_run(HWND owner)
 
 	memset(tmpl, 0, sizeof tmpl);
 	t->style = WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME;
+#ifndef PM_CE_WM
 	t->dwExtendedStyle = WS_EX_CAPTIONOKBTN;
+#endif
 	t->cx = 150;
 	t->cy = 100;
 	applog("Showing Preferences");

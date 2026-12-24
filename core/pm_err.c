@@ -35,7 +35,11 @@ pm_err_text(int err)
 	case PM_ERR_H_TLS:    return "Pollen's secure connection to the server failed, try again";
 	case PM_ERR_H_NOWIFI: return "Pollen isn't on Wi-Fi, check its Wi-Fi settings";
 	case PM_ERR_H_REPLY:  return "Pollen's answer wasn't understood, update one of them";
+#ifdef PM_CE_ARM
+	case PM_ERR_H_REACH:  return "Can't reach Pollen, check the connection to it";
+#else
 	case PM_ERR_H_REACH:  return "Can't reach Pollen, check the IR connection to it";
+#endif
 	case PM_ERR_H_NOREPLY: return "Pollen didn't answer, check it's on and try again";
 	case PM_ERR_H_RESET:  return "Pollen dropped the connection, try again";
 	case PM_ERR_LOGIN:    return "Login rejected, check the address and app password";

@@ -319,12 +319,19 @@ void wm_fit(HWND w, HWND bar);
 void wm_shell_msg(HWND w, UINT msg, WPARAM wp, LPARAM lp);
 /* A dialog full screen with OK in its title (SHInitDialog), with a menu bar of menu, or an empty one for NULL. */
 void wm_dialog(HWND d, HMENU menu);
+/* The same with ok 0 for no OK in the title. */
+void wm_dialog_ex(HWND d, HMENU menu, int ok);
+/* d's controls, as made for the 360LX, in one column for its width (groups one after another),
+ * scrolled when taller than d; d's WM_VSCROLL goes to wm_scroll_msg. */
+void wm_flow(HWND d);
 /* Dialog scrolling: wm_scroll_set after the controls are made, h their full height;
  * wm_scroll_msg for WM_VSCROLL, nonzero when it was handled. */
 void wm_scroll_set(HWND d, int h);
 int wm_scroll_msg(HWND d, UINT msg, WPARAM wp);
 /* Scrolls d so its control c shows. */
 void wm_scroll_to(HWND d, HWND c);
+/* b scaled whole times to the screen's DPI (b itself at 96 dpi); b is deleted when a copy is made. */
+HBITMAP wm_scaled(HBITMAP b);
 #endif
 
 #endif
