@@ -29,6 +29,9 @@ prefs_load(void)
 	if (prefs.action > 2) {
 		prefs.action = 0;
 	}
+	if (prefs.keep_log > 1) {
+		prefs.keep_log = 0;
+	}
 	if (prefs.font > PREFS_FONT_LARGE) {
 		prefs.font = PREFS_FONT_NORMAL;
 	}
@@ -63,7 +66,7 @@ prefs_bold(void)
 
 /* The form */
 
-enum { P_ROWS, P_CHECK, P_LAUNCH, P_READ, P_CONFIRM, P_ACTION, P_FONT, P_PASS, P_REMOVE, P_IDLE,
+enum { P_ROWS, P_CHECK, P_LAUNCH, P_READ, P_CONFIRM, P_ACTION, P_FONT, P_LOG, P_PASS, P_REMOVE, P_IDLE,
 	P_CACHE, P_OK, P_CANCEL, P_COUNT };
 enum { T_POP, T_CHK, T_BTN };
 
@@ -81,6 +84,7 @@ static const pitem items[P_COUNT] = {
 	{ ChkPrConfirm, NULL, T_CHK },
 	{ ChkPrAction, NULL, T_CHK },
 	{ TrgPrFont, "Message font", T_POP },
+	{ ChkPrLog, NULL, T_CHK },
 	{ BtnPrPass, "Passphrase", T_BTN },
 	{ BtnPrRemove, NULL, T_BTN },
 	{ TrgPrIdle, "Lock after", T_POP },
@@ -260,6 +264,7 @@ fill(FormPtr f)
 	CtlSetValue((ControlType *)obj(f, ChkPrConfirm), pf.p.confirm != 0);
 	CtlSetValue((ControlType *)obj(f, ChkPrAction), pf.action_on);
 	pop_set(f, TrgPrFont, font_names, 2, pf.p.font);
+	CtlSetValue((ControlType *)obj(f, ChkPrLog), pf.p.keep_log != 0);
 	CtlSetLabel((ControlType *)obj(f, BtnPrPass), lock_on() ? "Change" : "Set");
 	pop_set(f, TrgPrIdle, min_names, 4, pf.idle);
 	CtlSetValue((ControlType *)obj(f, ChkPrCache), pf.cache);
@@ -329,6 +334,8 @@ prefs_open(void)
 static void
 ok(FormPtr f)
 {
+	UInt8 on;
+
 	if (lock_on() && pf.cache != lock_cache_on()) {
 		/* Not all converted, storage full say: it carries on when Accounts or Preferences opens again. */
 		if (!lock_cache_set(pf.cache)) {
@@ -341,12 +348,17 @@ ok(FormPtr f)
 	if (lock_on() && mins[pf.idle] != lock_idle()) {
 		lock_idle_set(mins[pf.idle]);
 	}
+	on = prefs.keep_log;
 	prefs = pf.p;
 	if (pf.action_on != prefs_action_buttons()) {
 		prefs.action = (UInt8)(pf.action_on ? 1 : 2);
 	}
 	prefs_save();
 	lay_two_set(prefs.list_one == 0);
+	/* Turned on, a new log starts; turned off, the log is deleted. */
+	if (prefs.keep_log != on) {
+		applog_open();
+	}
 	applog("Preferences saved");
 	setup_done();
 }
@@ -395,6 +407,9 @@ step(FormPtr f, int it, int by)
 		break;
 	case P_CACHE:
 		pf.cache = (Boolean)!pf.cache;
+		break;
+	case P_LOG:
+		pf.p.keep_log = (UInt8)!pf.p.keep_log;
 		break;
 	default:
 		return;

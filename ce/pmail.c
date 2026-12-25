@@ -2522,6 +2522,8 @@ start(void)
 		return;
 	}
 	started = 1;
+	/* Keep a log decides whether the log is kept. */
+	prefs_load();
 	applog_open();
 	sprintf(s, "pMail for Windows CE, built %lu", (unsigned long)PM_BUILD_TIME);
 	applog(s);
@@ -2534,7 +2536,6 @@ start(void)
 	if (!pm_eng_rand()) {
 		applog("No random generator");
 	}
-	prefs_load();
 	set_body_font();
 	lock_init();
 	if (lock_on() && !unlock()) {

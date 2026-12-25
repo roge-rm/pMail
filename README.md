@@ -86,6 +86,8 @@ Each account has your name, a signature, how much of each message to fetch (2 to
 
 Preferences has getting mail at launch, checking every 5, 15 or 30 minutes, marking read on open, asking before a delete, Action buttons, the message font, one or two lines per message (Palm OS 5) and the passphrase.
 
+pMail keeps no log unless you turn on Keep a log in Preferences, for sending to me when something goes wrong.
+
 The Dana has no lock, so set a passphrase. It locks pMail and keeps passwords, pairing keys and cached mail encrypted. Use 4 or more words, as the Dana is too slow to make a short one hard to guess.
 
 ## Screenshots

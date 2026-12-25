@@ -167,6 +167,8 @@
 
 /* Action buttons check box on PrefsForm (prefs.c) */
 #define ChkPrAction 1517
+/* Keep a log check box on PrefsForm (prefs.c) */
+#define ChkPrLog 1518
 
 /* Confirm before delete: an alert on OS 5, a form with keys on the Dana (mailkeys.c) */
 #define DelMsgAlert 1920

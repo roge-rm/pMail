@@ -14,7 +14,7 @@
 #include <PalmOS.h>
 
 #define PREFS_ID       0
-#define PREFS_VERSION  3
+#define PREFS_VERSION  4
 
 #define PREFS_FONT_NORMAL  0
 #define PREFS_FONT_LARGE   1
@@ -29,6 +29,7 @@ typedef struct {
 	UInt8 check_min;     /* Check for mail: minutes, 0 off */
 	UInt8 pad2;
 	UInt8 action;        /* Action buttons: 0 by device, 1 on, 2 off */
+	UInt8 keep_log;      /* Keep a log: 1 on */
 } pm_prefs;
 
 extern pm_prefs prefs;

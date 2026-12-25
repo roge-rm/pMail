@@ -117,6 +117,10 @@ void acct_store_names(const char *address, char *cache, char *labels);
 /* ---- the log (applog.c) ---- */
 
 /* \pMail\log.txt, or pmail-log.txt beside the exe when that file is there (for tests). */
+/*
+ * Starts the log again. With Keep a log off it deletes the log and writes
+ * nothing, unless a pmail-log.txt is beside the exe (a test's card).
+ */
 void applog_open(void);
 void applog(const char *s);
 void applog_close(void);
@@ -158,7 +162,7 @@ void setup_list(HWND owner, int i);
  * defaults past its end. List rows and Action buttons are kept but unused
  * here. Record 1 is the address of the account last shown.
  */
-#define PREFS_VERSION     3
+#define PREFS_VERSION     4
 #define PREFS_FONT_NORMAL 0
 #define PREFS_FONT_LARGE  1
 
@@ -172,6 +176,7 @@ typedef struct {
 	unsigned char check_min;  /* Check for mail: minutes, 0 off */
 	unsigned char pad2;
 	unsigned char action;     /* Action buttons (Palm only) */
+	unsigned char keep_log;   /* Keep a log: 1 on */
 } ce_prefs;
 
 extern ce_prefs prefs;

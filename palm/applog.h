@@ -11,8 +11,14 @@
 #define LOG_TOP     16
 #define LOG_LINE_H  11
 
-/* Starts a new empty log, deleting the last one. */
+/*
+ * Starts a new empty log, deleting the last one. With Keep a log off, or
+ * while locked, it only deletes it and nothing is written.
+ */
 void applog_open(void);
+
+/* A "pMail Debug" database is there (a test run): logs as if Keep a log were on. */
+extern Boolean applog_test;
 void applog_close(void);
 
 /* Adds a line to the log only. */

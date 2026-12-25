@@ -1,9 +1,13 @@
 /*
  * The log: \pMail\log.txt, started again at each launch and cut at
- * LOG_MAX bytes. With a pmail-log.txt beside the exe (a test's card), or on
- * Pocket PC in \Storage Card\2577, it goes there instead. A line at a time, opened and closed each time, so
- * nothing is lost if pMail stops. While the lock is on, addresses are
- * left out here and subjects where they're logged.
+ * LOG_MAX bytes, kept only with Keep a log on. A pmail-log.txt beside the
+ * exe (a test's card) counts as on and the log goes there. On Pocket PC,
+ * with a \Storage Card\2577 folder (the test card, whose autorun.exe the
+ * shell runs from a copy in \Windows) it goes there instead. With it off
+ * the log is deleted. A line at a time, opened and closed each time, so
+ * nothing is lost if pMail stops. Nothing is written while locked, and
+ * while the lock is on addresses are left out here and subjects where
+ * they're logged.
  */
 #include <windows.h>
 #include <stdio.h>
@@ -12,6 +16,8 @@
 #include "app.h"
 
 #define LOG_MAX  65536UL
+#define WM_CARD_DIR  L"\\Storage Card\\2577"
+#define WM_CARD_LOG  L"\\Storage Card\\2577\\pmail-log.txt"
 
 static WCHAR path[MAX_PATH];
 static unsigned long written;
@@ -23,26 +29,33 @@ applog_open(void)
 	HANDLE f;
 	int i;
 
+	on = 0;
+	written = 0;
 	GetModuleFileNameW(app_inst, path, MAX_PATH);
 	for (i = wcslen(path); i > 0 && path[i] != L'\\'; i--) {
 	}
 	wcscpy(path + i, L"\\pmail-log.txt");
+	if (GetFileAttributesW(path) == 0xffffffffUL) {
+		if (!prefs.keep_log) {
+			DeleteFileW(L"\\pMail\\log.txt");
 #ifdef PM_CE_WM
-	/* The shell runs a card's autorun.exe from a copy in \Windows: the test card's 2577 folder. */
-	if (GetFileAttributesW(path) == 0xffffffffUL) {
-		wcscpy(path, L"\\Storage Card\\2577\\pmail-log.txt");
-	}
+			DeleteFileW(WM_CARD_LOG);
 #endif
-	if (GetFileAttributesW(path) == 0xffffffffUL) {
+			return;
+		}
 		CreateDirectoryW(L"\\pMail", NULL);
 		wcscpy(path, L"\\pMail\\log.txt");
+#ifdef PM_CE_WM
+		if (GetFileAttributesW(WM_CARD_DIR) != 0xffffffffUL) {
+			wcscpy(path, WM_CARD_LOG);
+		}
+#endif
 	}
 	f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
 	if (f != INVALID_HANDLE_VALUE) {
 		CloseHandle(f);
 		on = 1;
 	}
-	written = 0;
 }
 
 void
@@ -53,7 +66,7 @@ applog(const char *s)
 	DWORD n, t;
 	int len, hide, k, at;
 
-	if (!on || written >= LOG_MAX) {
+	if (!on || written >= LOG_MAX || lock_blocked()) {
 		return;
 	}
 	t = GetTickCount();

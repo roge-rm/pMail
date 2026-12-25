@@ -3,6 +3,8 @@
 #include "applog.h"
 #include "progress.h"
 #include "layout.h"
+#include "lock.h"
+#include "prefs.h"
 #include "pm_plat.h"
 
 #define appCreator   'RMRF'
@@ -16,6 +18,7 @@
 #define STACK_FILL  0x55
 
 Boolean say_on_screen = true;
+Boolean applog_test;
 
 static UInt16 line_no;
 static DmOpenRef log_db;
@@ -32,6 +35,9 @@ applog_open(void)
 	id = DmFindDatabase(0, LOG_DB_NAME);
 	if (id != 0) {
 		DmDeleteDatabase(0, id);
+	}
+	if ((!prefs.keep_log && !applog_test) || lock_blocked()) {
+		return;
 	}
 	if (DmCreateDatabase(0, LOG_DB_NAME, appCreator, LOG_DB_TYPE, false)
 		!= errNone)
@@ -61,7 +67,7 @@ applog(const char *s)
 	char tag[16];
 	void *p;
 
-	if (log_db == NULL) {
+	if (log_db == NULL || lock_blocked()) {
 		return;
 	}
 	len = (UInt16)StrLen(s);

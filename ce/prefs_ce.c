@@ -2,7 +2,7 @@
  * Preferences: the Palm's app preferences record (palm/prefs.h) in the
  * "pMail Prefs" store, and File > Preferences, a titled dialog with OK in
  * its caption: Check for mail, Get mail at launch, Mark as read when
- * opened, Confirm before delete and Message font, and a Lock group with
+ * opened, Confirm before delete, Message font and Keep a log, and a Lock group with
  * the passphrase's Set, Change and Remove (applied at once, as on the
  * Palm), Lock after and Encrypt the cache (with a passphrase, kept in the
  * lock record). The dialog keeps the other choices until OK.
@@ -20,7 +20,7 @@
 
 enum {
 	ID_G_MAIL = 100, ID_G_LOCK,
-	ID_CHECK = 200, ID_LAUNCH, ID_READ, ID_CONFIRM, ID_FONT, ID_PASS, ID_REMOVE, ID_IDLE, ID_CACHE,
+	ID_CHECK = 200, ID_LAUNCH, ID_READ, ID_CONFIRM, ID_FONT, ID_PASS, ID_REMOVE, ID_IDLE, ID_CACHE, ID_LOG,
 	ID_L_CHECK = 300, ID_L_FONT, ID_L_PASS, ID_L_IDLE
 };
 
@@ -61,6 +61,9 @@ prefs_load(void)
 	pm_plat_store_close(h);
 	if (prefs.action > 2) {
 		prefs.action = 0;
+	}
+	if (prefs.keep_log > 1) {
+		prefs.keep_log = 0;
 	}
 	if (prefs.font > PREFS_FONT_LARGE) {
 		prefs.font = PREFS_FONT_NORMAL;
@@ -213,7 +216,7 @@ lock_read(HWND d)
 static void
 init(HWND d)
 {
-	int r = 0, n = 5;
+	int r = 0, n = 6;
 
 	SetWindowTextW(d, L"Preferences");
 	MoveWindow(d, app_area.left + (app_area.right - app_area.left - DLG_W) / 2,
@@ -225,6 +228,7 @@ init(HWND d)
 	check(d, ID_CONFIRM, LX, r++, L"Confirm before delete", prefs.confirm);
 	make(d, L"STATIC", L"Message font", SS_LEFT, ID_L_FONT, LX, ROW_Y(r) + 3, CX - LX - 4, 16);
 	combo(d, ID_FONT, CX, r++, font_names, 2, prefs.font);
+	check(d, ID_LOG, LX, r++, L"Keep a log", prefs.keep_log);
 	/* The lock: the buttons apply at once, Lock after and Encrypt the cache on OK. */
 	r = 0;
 	make(d, L"STATIC", L"Passphrase", SS_LEFT, ID_L_PASS, LLX, ROW_Y(r) + 3, LCX - LLX - 4, 16);
@@ -291,7 +295,7 @@ static int
 save(HWND d)
 {
 	char s[80];
-	int i;
+	int i, was;
 
 	if (!lock_save(d)) {
 		return 0;
@@ -304,9 +308,16 @@ save(HWND d)
 	prefs.confirm = (unsigned char)checked(d, ID_CONFIRM);
 	i = (int)SendMessageW(GetDlgItem(d, ID_FONT), CB_GETCURSEL, 0, 0);
 	prefs.font = (unsigned char)(i == PREFS_FONT_LARGE ? PREFS_FONT_LARGE : PREFS_FONT_NORMAL);
+	was = prefs.keep_log;
+	prefs.keep_log = (unsigned char)checked(d, ID_LOG);
 	prefs_save();
-	sprintf(s, "Preferences: check %u min, launch %d, mark %d, confirm %d, font %d",
-		(unsigned)prefs.check_min, !prefs.no_launch, !prefs.no_mark, prefs.confirm, prefs.font);
+	/* Turned on, a new log starts; turned off, the log is deleted. */
+	if (prefs.keep_log != was) {
+		applog_open();
+	}
+	sprintf(s, "Preferences: check %u min, launch %d, mark %d, confirm %d, font %d, log %d",
+		(unsigned)prefs.check_min, !prefs.no_launch, !prefs.no_mark, prefs.confirm, prefs.font,
+		prefs.keep_log);
 	applog(s);
 	return 1;
 }
