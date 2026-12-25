@@ -13,7 +13,7 @@ Version 0.10.0 is a beta. It's been tested in the Frond emulator against fake ma
 ## Quick start
 
 1. Download the file for your device from the [PDA downloads page](https://hunke.ws/pda/) or [GitHub Releases](https://github.com/roge-rm/pMail/releases/latest).
-2. [Get online](#get-online) with Pollen, or over Wi-Fi on Palm OS 5.
+2. [Get online](#get-online) with Pollen, WiFi, etc.
 3. [Install pMail](#install-pmail) and add your account when it asks. For Gmail, make an app password first (see [Supported devices](#supported-devices)).
 
 ## Supported devices
