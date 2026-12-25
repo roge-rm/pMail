@@ -73,6 +73,12 @@ long pm_plat_store_count(long h);
 int pm_plat_store_get(long h, unsigned long idx, void *buf, unsigned long max,
 	unsigned long *len);
 
+#ifdef PM_CACHE_PART
+/* Read n bytes of record idx from byte off. */
+int pm_plat_store_read(long h, unsigned long idx, unsigned long off,
+	void *buf, unsigned long n);
+#endif
+
 /*
  * Write record idx as a followed by b (either may be empty; b NULL with
  * blen > 0 leaves blen zero bytes to fill with pm_plat_store_write).

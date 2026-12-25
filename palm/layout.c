@@ -90,8 +90,8 @@ static Boolean sony_on, sony_loaded, sony_open, sony_mode;
 static UInt32 sony_w, sony_h, sony_depth;
 static Boolean sony_colour;
 
-void
-lay_stop(void)
+static void
+sony_stop(void)
 {
 	Err err = errNone;
 
@@ -105,6 +105,13 @@ lay_stop(void)
 		SysLibRemove(sony_ref);
 	}
 	sony_on = sony_loaded = sony_open = sony_mode = false;
+}
+
+void
+lay_stop(void)
+{
+	sony_stop();
+	px_screen_restore();
 }
 
 static void
@@ -124,17 +131,17 @@ sony_init(void)
 		sony_loaded = true;
 	}
 	if (HROpen(sony_ref) != errNone) {
-		lay_stop();
+		sony_stop();
 		return;
 	}
 	sony_open = true;
 	if (HRGetAPIVersion(sony_ref, &version) != errNone || version == 0
 		|| HRWinScreenMode(sony_ref, winScreenModeGet, &sony_w, &sony_h, &sony_depth, &sony_colour) != errNone) {
-		lay_stop();
+		sony_stop();
 		return;
 	}
 	if (HRWinScreenMode(sony_ref, winScreenModeSet, &w, &h, NULL, NULL) != errNone) {
-		lay_stop();
+		sony_stop();
 		return;
 	}
 	sony_mode = true;
@@ -627,26 +634,52 @@ lay_kbd_secret(EventPtr e)
 	return id == FldPass || id == FldPass1 || id == FldPass2 || id == FldPass3;
 }
 
+/*
+ * The secret goes in a text handle sized for max characters up front, so the
+ * field never resizes it during the dialog and leaves no clear copy in freed
+ * heap; the handle is wiped before it's freed.
+ */
 void
 lay_secret_kbd(FieldPtr fp, char *secret, UInt16 max, EventPtr e)
 {
+	MemHandle h, old;
 	char *p;
-	UInt16 n, len;
+	UInt16 n, len, keep;
 
-	FldDelete(fp, 0, FldGetTextLength(fp));
-	FldInsert(fp, secret, (UInt16)StrLen(secret));
+	h = MemHandleNew(max + 1);
+	if (h == NULL) {
+		return;
+	}
+	p = MemHandleLock(h);
+	MemSet(p, max + 1, 0);
+	StrNCopy(p, secret, max);
+	MemHandleUnlock(h);
+	old = FldGetTextHandle(fp);
+	FldSetTextHandle(fp, NULL);
+	if (old != NULL) {
+		MemHandleFree(old);   /* stars only */
+	}
+	keep = FldGetMaxChars(fp);
+	FldSetMaxChars(fp, max);
+	FldSetTextHandle(fp, h);
 	SysKeyboardDialog(e->data.keyDown.chr == vchrKeyboardNumeric ? kbdNumbersAndPunc : kbdAlpha);
-	p = FldGetTextPtr(fp);
 	len = FldGetTextLength(fp);
+	h = FldGetTextHandle(fp);
+	FldSetTextHandle(fp, NULL);
+	FldSetMaxChars(fp, keep);
 	n = 0;
-	if (p != NULL) {
+	if (h != NULL) {
+		p = MemHandleLock(h);
 		for (n = 0; n < len && n < max; n ++) {
 			secret[n] = p[n];
 		}
-		MemSet(p, len, 0);   /* the clear text goes from the field */
+		MemSet(p, (Int32)MemHandleSize(h), 0);   /* the clear text goes from the field */
+		MemHandleUnlock(h);
+		MemHandleFree(h);
 	}
 	secret[n] = 0;
-	FldDelete(fp, 0, len);
+	FldEraseField(fp);
+	FldDrawField(fp);
 	for (len = 0; len < n; len ++) {
 		FldInsert(fp, "*", 1);
 	}

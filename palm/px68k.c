@@ -45,14 +45,29 @@ static UInt32 budget_max = 0xFFFFFFFFUL;
  * forms take the system's UI colours, as on OS 5. Grey and mono screens
  * keep the depth they have.
  */
+static UInt32 screen_depth;
+static Boolean screen_set;
+
 static void
 screen_colour(void)
 {
 	Boolean colour = false;
 
 	if (WinScreenMode(winScreenModeGetSupportsColor, NULL, NULL, NULL,
-	    &colour) == 0 && colour) {
+	    &colour) == 0 && colour
+	    && WinScreenMode(winScreenModeGet, NULL, NULL, &screen_depth, NULL) == 0) {
 		WinScreenMode(winScreenModeSetToDefaults, NULL, NULL, NULL, NULL);
+		screen_set = true;
+	}
+}
+
+/* At exit: the depth screen_colour changed goes back as it was. */
+void
+px_screen_restore(void)
+{
+	if (screen_set) {
+		WinScreenMode(winScreenModeSet, NULL, NULL, &screen_depth, NULL);
+		screen_set = false;
 	}
 }
 
@@ -114,7 +129,11 @@ px_device_alert(void)
 		return NeedPalmAlert;
 	}
 	screen_colour();
-	return size_buffers();
+	v = size_buffers();
+	if (v != 0) {
+		px_screen_restore();
+	}
+	return (UInt16)v;
 #else
 	if (FtrGet(DANA_FTR_CREATOR, DANA_FTR_SCREEN, &v) != 0) {
 		return NeedDanaAlert;

@@ -49,7 +49,7 @@ B   ?= build/lowres
 PRC  = pMail-lowres.prc
 DEF  = pMail-lowres
 SEGMAP = palm/segments-lowres.txt
-CFLAGS += -DPM_LOWRES
+CFLAGS += -DPM_LOWRES -DPM_CACHE_PART
 RCFLAGS = -D PM_OS5 -D PM_LOWRES
 PALM_C = $(filter-out palm/pxarm.c palm/armlet.c,$(wildcard palm/*.c)) \
          $(filter-out core/pm_tls.c core/trust_anchors.c core/pm_wire.c,$(wildcard core/*.c))
@@ -483,7 +483,7 @@ HB         = $(B)/host
 HOST_CC    = gcc
 MB_DEFS    = -DMBEDTLS_CONFIG_FILE='"pm_mbedtls_config.h"' -DPM_TLS_MEMSTATS
 HOST_INC   = -Icore -I$(MBEDTLS)/include
-HOST_CFLAGS = -O2 -Wall -Wextra $(HOST_INC) $(MB_DEFS) -DPM_BUILD_TIME=$(BUILD_TIME)UL
+HOST_CFLAGS = -O2 -Wall -Wextra -DPM_CACHE_PART $(HOST_INC) $(MB_DEFS) -DPM_BUILD_TIME=$(BUILD_TIME)UL
 MB_CFLAGS  = -O2 -Wall -Icore -I$(MBEDTLS)/include -I$(MBEDTLS)/library $(MB_DEFS)
 
 # pm_eng needs the Palm side; host-c89 still checks it. pm_wire is only in test_core.
@@ -506,7 +506,7 @@ host-test: $(HB)/test_core $(HB)/test_crypto $(HB)/test_lock $(HB)/test_psk $(HB
 # core/ has to build with gcc 2.95 on the Palm, so check it as C89.
 # mbedTLS itself is C99 and isn't checked.
 host-c89:
-	$(HOST_CC) -std=c89 -pedantic -Wall -Wextra -Dinline=__inline__ \
+	$(HOST_CC) -std=c89 -pedantic -Wall -Wextra -Dinline=__inline__ -DPM_CACHE_PART \
 		-Icore -isystem $(MBEDTLS)/include $(MB_DEFS) -fsyntax-only $(CORE_SRC)
 
 $(HB)/core/%.o: core/%.c $(CORE_H)

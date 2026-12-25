@@ -35,6 +35,7 @@ UInt16 px_obj_index(FormPtr f, UInt16 id);
 extern UInt32 px_text_max, px_lines_max, px_reply_max;
 UInt32 px_budget(UInt32 budget);
 #define PX_ALERT_SHOWN 0xFFFF   /* px_device_alert showed its own alert */
+void px_screen_restore(void);   /* at exit, the screen depth as it was before launch */
 #else
 #define px_text_max   PM_ENG_TEXT_MAX
 #define px_lines_max  2000

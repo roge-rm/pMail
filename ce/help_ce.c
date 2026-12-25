@@ -63,6 +63,22 @@ centre(HWND d, int w, int h)
 		app_area.top + (app_area.bottom - app_area.top - h) / 2, w, h, FALSE);
 }
 
+#ifdef PM_CE_WM
+static WNDPROC old_keys;
+
+/* The keys text: an edit without ES_READONLY (which WM draws tinted), so nothing may change it. */
+static LRESULT CALLBACK
+keys_sub(HWND w, UINT msg, WPARAM wp, LPARAM lp)
+{
+	if (msg == WM_CHAR || msg == WM_PASTE || msg == WM_CUT || msg == WM_CLEAR || msg == WM_UNDO
+		|| (msg == WM_KEYDOWN && wp == VK_DELETE))
+	{
+		return 0;
+	}
+	return CallWindowProcW(old_keys, w, msg, wp, lp);
+}
+#endif
+
 static void
 keys_init(HWND d)
 {
@@ -98,9 +114,10 @@ keys_init(HWND d)
 		}
 		text[n] = 0;
 		l = CreateWindowExW(0, L"EDIT", text, WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | ES_MULTILINE
-			| ES_READONLY | ES_AUTOVSCROLL, WM_S(4), WM_S(4), cr.right - WM_S(8), cr.bottom - WM_S(8), d,
+			| ES_AUTOVSCROLL, WM_S(4), WM_S(4), cr.right - WM_S(8), cr.bottom - WM_S(8), d,
 			(HMENU)IDC_KEYS, app_inst, NULL);
 		SendMessageW(l, WM_SETFONT, (WPARAM)app_ui, 0);
+		old_keys = (WNDPROC)SetWindowLongW(l, GWL_WNDPROC, (LONG)keys_sub);
 		SendMessageW(l, EM_SETSEL, 0, 0);
 		SetFocus(l);
 		(void)col;
@@ -224,15 +241,6 @@ help_proc(HWND d, UINT msg, WPARAM wp, LPARAM lp)
 			keys_init(d);
 		}
 		return FALSE;
-#ifdef PM_CE_WM
-	case WM_CTLCOLORSTATIC:
-		/* The read-only keys text on white. */
-		if ((HWND)lp == GetDlgItem(d, IDC_KEYS)) {
-			SetBkColor((HDC)wp, GetSysColor(COLOR_WINDOW));
-			return (BOOL)GetSysColorBrush(COLOR_WINDOW);
-		}
-		break;
-#endif
 	case WM_KEYDOWN:
 	case WM_CHAR:
 		EndDialog(d, IDOK);

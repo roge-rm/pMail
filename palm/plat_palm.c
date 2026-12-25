@@ -1134,6 +1134,29 @@ pm_plat_store_get(long h, unsigned long idx, void *buf, unsigned long max,
 	return PM_OK;
 }
 
+#ifdef PM_CACHE_PART
+int
+pm_plat_store_read(long h, unsigned long idx, unsigned long off, void *buf,
+	unsigned long n)
+{
+	MemHandle mh;
+
+	if (h < 0 || h >= MAX_STORES || stores[h] == NULL) {
+		return PM_ERR_PARAM;
+	}
+	if (idx >= DmNumRecords(stores[h])) {
+		return PM_ERR_NOENT;
+	}
+	mh = DmQueryRecord(stores[h], (UInt16)idx);
+	if (mh == NULL || off > MemHandleSize(mh) || n > MemHandleSize(mh) - off) {
+		return PM_ERR_STORE;
+	}
+	MemMove(buf, (char *)MemHandleLock(mh) + off, (Int32)n);
+	MemHandleUnlock(mh);
+	return PM_OK;
+}
+#endif
+
 int
 pm_plat_store_put(long h, unsigned long idx, const void *a, unsigned long alen,
 	const void *b, unsigned long blen)

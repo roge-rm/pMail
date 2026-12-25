@@ -656,6 +656,101 @@ test_cache_sealed(void)
 	printf("sealed cache\n");
 }
 
+
+/*
+ * A body kept with a bigger buffer than this launch's (the lowres build's
+ * shrinks with the free heap): it opens cut, and a lock change keeps it.
+ */
+static void
+test_cache_shrink(void)
+{
+	static unsigned char conv[6032];
+	static char big[20000], buf[PM_CACHE_BODY_BUF];
+	const char *store = "test-lock-shrink";
+	unsigned long keep = pm_cache_body_buf, len;
+	pm_lock_key k1, k2;
+	pm_cache c;
+	pm_imap_hdr h[1];
+	pm_imap_msg m;
+	pm_imap_body b;
+	pm_rand rnd;
+	unsigned char seed[32];
+	int i, restart, pass;
+
+	memset(seed, 7, sizeof seed);
+	pm_rand_mix(&rnd, seed, 32, NULL, 0);
+	memset(k1.key, 0x41, 32);
+	memset(k2.key, 0x42, 32);
+	for (i = 0; i < (int)sizeof big; i ++) {
+		big[i] = (char)('a' + i % 23);
+	}
+	memcpy(big, "The vault code is 1234", 22);
+	for (pass = 0; pass < 2; pass ++) {
+		memset(&pm_lock_stores, 0, sizeof pm_lock_stores);
+		pm_lock_stores.seal = pass ? NULL : &k1;
+		pm_lock_stores.open[0] = &k1;
+		pm_lock_stores.rnd = &rnd;
+		pm_cache_body_buf = keep;
+		CHECK(pm_cache_open(&c, store, 1000000UL, 30000UL) == PM_OK);
+		CHECK(pm_cache_clear(&c) == PM_OK);
+		CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+		mk_hdr(&h[0], 1);
+		CHECK(pm_cache_hdr_add(&c, h, 1) == PM_OK);
+		CHECK(put_body(&c, 1, big, sizeof big) == PM_OK);
+		pm_cache_close(&c);
+
+		/* Opened with a smaller buffer: the start of the text, more to load. */
+		pm_cache_body_buf = 6000;
+		CHECK(pm_cache_open(&c, store, 1000000UL, 30000UL) == PM_OK);
+		CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+		CHECK(pm_cache_body_get(&c, 1, &m, &b, buf, 6000, &len, &restart) == PM_OK);
+		CHECK(len > 5000 && len < 6000 && memcmp(buf, big, len) == 0 && buf[len] == 0);
+		CHECK(b.more && restart && b.offset == 0);
+
+		/* A lock change with the small buffer keeps it, whole. */
+		pm_lock_stores.seal = pass ? &k1 : &k2;
+		pm_lock_stores.open[0] = pm_lock_stores.seal;
+		pm_lock_stores.open[1] = &k1;
+		CHECK(pm_cache_convert(&c, conv, sizeof conv) == PM_OK);
+		pm_cache_close(&c);
+		CHECK(!store_has(store, "vault code"));
+		pm_lock_stores.open[1] = NULL;
+		CHECK(pm_cache_open(&c, store, 1000000UL, 30000UL) == PM_OK);
+		CHECK(pm_cache_folder(&c, "INBOX") == PM_OK && pm_cache_body_count(&c) == 1);
+		CHECK(pm_cache_body_get(&c, 1, &m, &b, buf, 6000, &len, &restart) == PM_OK);
+		CHECK(len > 5000 && memcmp(buf, big, len) == 0 && b.more);
+		pm_cache_body_buf = keep;
+		CHECK(pm_cache_body_get(&c, 1, &m, &b, buf, sizeof buf, &len, &restart) == PM_OK);
+		CHECK(len == sizeof big && memcmp(buf, big, len) == 0 && !b.more);
+
+		/* To plain with the small buffer, then a changed byte in the sealed one. */
+		pm_cache_body_buf = 6000;
+		pm_lock_stores.seal = NULL;
+		CHECK(pm_cache_convert(&c, conv, sizeof conv) == PM_OK);
+		pm_cache_close(&c);
+		CHECK(store_has(store, "vault code"));
+		pm_lock_stores.seal = &k2;
+		pm_lock_stores.open[0] = &k2;
+		CHECK(pm_cache_open(&c, store, 1000000UL, 30000UL) == PM_OK);
+		CHECK(pm_cache_convert(&c, conv, sizeof conv) == PM_OK);
+		CHECK(!store_has(store, "vault code"));
+		CHECK(pm_cache_folder(&c, "INBOX") == PM_OK);
+		{
+			static unsigned char raw[PM_STORE_REC_MAX];
+			unsigned long rec = c.dir.body[0].rec;
+
+			CHECK(pm_plat_store_get(c.store, rec, raw, sizeof raw, &len) == PM_OK);
+			raw[len / 2] ^= 1;
+			CHECK(pm_plat_store_put(c.store, rec, raw, len, NULL, 0) == PM_OK);
+		}
+		CHECK(pm_cache_body_get(&c, 1, &m, &b, buf, 6000, &len, &restart) == PM_ERR_CORRUPT);
+		pm_cache_close(&c);
+	}
+	pm_cache_body_buf = keep;
+	memset(&pm_lock_stores, 0, sizeof pm_lock_stores);
+	printf("cache read with a smaller buffer\n");
+}
+
 /* Strict: a plain record where a sealed one belongs reads as missing. */
 /* A header convert can't open is fetched again: it and the newer ones go, highuid below it. */
 static void
@@ -875,6 +970,7 @@ main(void)
 	test_rec_seal();
 	test_cache_sealed();
 	test_cache_strict();
+	test_cache_shrink();
 	test_convert_refetch();
 	if (failures != 0) {
 		printf("%d failed\n", failures);

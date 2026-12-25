@@ -179,4 +179,22 @@ void pm_lock_stream_data(pm_lock_stream *s, unsigned char *data,
 	unsigned long len);
 void pm_lock_stream_end(pm_lock_stream *s, unsigned char tag[16]);
 
+#ifdef PM_CACHE_PART
+/*
+ * A sealed record too big to read whole: rd reads n bytes of it from off.
+ * pm_lock_rec_check checks the tag of the len-byte record in pieces with
+ * each open key and gives the one that opened it in *which (same errors as
+ * pm_lock_rec_open). pm_lock_rec_xor then decrypts n bytes of its plain
+ * text from offset off (a multiple of 64) in place, with key which.
+ */
+typedef int (*pm_lock_reader)(void *arg, unsigned long off, unsigned char *b,
+	unsigned long n);
+
+int pm_lock_rec_check(const pm_lock_ctx *ctx, unsigned char kind, pm_u32 id,
+	pm_lock_reader rd, void *arg, unsigned long len, int *which);
+void pm_lock_rec_xor(const pm_lock_ctx *ctx, int which,
+	const unsigned char nonce[12], unsigned long off, unsigned char *data,
+	unsigned long n);
+#endif
+
 #endif

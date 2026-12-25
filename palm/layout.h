@@ -103,7 +103,7 @@ void lay_secret_kbd(FieldPtr fp, char *secret, UInt16 max, EventPtr e);
 #endif
 
 #ifdef PM_LOWRES
-/* At exit: Sony's screen mode back as it was and its HR library closed. */
+/* At exit: Sony's screen mode and the screen depth back as they were, and its HR library closed. */
 void lay_stop(void);
 #else
 #define lay_stop()

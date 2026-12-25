@@ -204,7 +204,9 @@ int pm_cache_body_put(pm_cache *c, const pm_imap_msg *m, const pm_imap_body *b,
  * dropping it and fetching from b->offset 0 again. PM_ERR_NOENT if the
  * message isn't cached. m->text is 0 if there's text, else -1, and only
  * the attachments are in m->part. m->env.have is 0 for a body kept
- * before the reply fields were (record version 1).
+ * before the reply fields were (record version 1). In PM_CACHE_PART builds
+ * a record bigger than max (kept when the buffer was bigger) gives the start
+ * of its text, with b->more and *restart set.
  */
 int pm_cache_body_get(pm_cache *c, unsigned long uid, pm_imap_msg *m,
 	pm_imap_body *b, char *buf, unsigned long max, unsigned long *len,
@@ -215,7 +217,8 @@ int pm_cache_body_get(pm_cache *c, unsigned long uid, pm_imap_msg *m,
  * pm_lock_stores says (sealed with an older key counts as not), leaving
  * those already right. buf is scratch of max bytes, at least
  * pm_cache_body_buf + 32. A record that can't be opened, or a body too big to
- * seal, is dropped. Calls pm_prog(PM_PROG_COUNT) as it goes. No folder is
+ * seal, is dropped (in PM_CACHE_PART builds a body bigger than max is
+ * rewritten in pieces instead). Calls pm_prog(PM_PROG_COUNT) as it goes. No folder is
  * current afterwards. PM_ERR_LOCKED if the key is gone midway; run it
  * again to finish.
  */

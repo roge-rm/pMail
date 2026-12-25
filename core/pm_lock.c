@@ -446,3 +446,77 @@ pm_lock_rec_open(const pm_lock_ctx *ctx, unsigned char kind, pm_u32 id,
 	}
 	return tried ? PM_ERR_CORRUPT : PM_ERR_LOCKED;
 }
+
+#ifdef PM_CACHE_PART
+
+int
+pm_lock_rec_check(const pm_lock_ctx *ctx, unsigned char kind, pm_u32 id,
+	pm_lock_reader rd, void *arg, unsigned long len, int *which)
+{
+	static const unsigned char zeros[16] = { 0 };
+	unsigned char head[PM_LOCK_REC_HEAD], piece[256], tag[16], lens[16], aad[5];
+	pm_poly1305 mac;
+	unsigned long off, n, clen;
+	int i, tried, err;
+	unsigned char d;
+
+	if (len < PM_LOCK_REC_OVERHEAD || rd(arg, 0, head, sizeof head) != PM_OK
+		|| head[0] != PM_LOCK_MARK)
+	{
+		return PM_ERR_CORRUPT;
+	}
+	clen = len - PM_LOCK_REC_OVERHEAD;
+	make_aad(aad, kind, id);
+	tried = 0;
+	err = PM_ERR_CORRUPT;
+	for (i = 0; i < 2 && err != PM_OK; i ++) {
+		if (ctx->open[i] == NULL || !pm_lock_key_ok(ctx->open[i])) {
+			continue;
+		}
+		tried = 1;
+		/* As pm_aead_open: the Poly1305 key from block 0, over the ciphertext. */
+		pm_chacha20_block(ctx->open[i]->key, 0, head + 1, piece);
+		pm_poly1305_init(&mac, piece);
+		pm_poly1305_update(&mac, aad, 5);
+		pm_poly1305_update(&mac, zeros, 11);
+		for (off = 0; off < clen; off += n) {
+			n = clen - off < sizeof piece ? clen - off : sizeof piece;
+			if (rd(arg, PM_LOCK_REC_HEAD + off, piece, n) != PM_OK) {
+				pm_wipe(&mac, sizeof mac);
+				return PM_ERR_CORRUPT;
+			}
+			pm_poly1305_update(&mac, piece, n);
+		}
+		pm_poly1305_update(&mac, zeros, (16 - (clen & 15)) & 15);
+		memset(lens, 0, sizeof lens);
+		put_le32(lens, 5);
+		put_le32(lens + 8, (pm_u32)clen);
+		pm_poly1305_update(&mac, lens, 16);
+		pm_poly1305_final(&mac, lens);
+		if (rd(arg, len - 16, tag, 16) != PM_OK) {
+			return PM_ERR_CORRUPT;
+		}
+		d = 0;
+		for (n = 0; n < 16; n ++) {
+			d |= (unsigned char)(lens[n] ^ tag[n]);
+		}
+		if (d == 0) {
+			err = PM_OK;
+			if (which != NULL) {
+				*which = i;
+			}
+		}
+	}
+	pm_wipe(piece, sizeof piece);
+	pm_wipe(&mac, sizeof mac);
+	return tried ? err : PM_ERR_LOCKED;
+}
+
+void
+pm_lock_rec_xor(const pm_lock_ctx *ctx, int which, const unsigned char nonce[12],
+	unsigned long off, unsigned char *data, unsigned long n)
+{
+	pm_chacha20_xor(ctx->open[which]->key, (pm_u32)(1 + off / 64), nonce, data, data, n);
+}
+
+#endif

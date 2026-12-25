@@ -358,6 +358,30 @@ pm_plat_store_get(long h, unsigned long idx, void *buf, unsigned long max,
 	return PM_OK;
 }
 
+int
+pm_plat_store_read(long h, unsigned long idx, unsigned long off, void *buf,
+	unsigned long n)
+{
+	char path[STORE_PATH];
+	FILE *f;
+	int ok;
+
+	if (h < 0 || h >= MAX_STORES || !stores[h].used) {
+		return PM_ERR_PARAM;
+	}
+	if ((long)idx >= stores[h].count) {
+		return PM_ERR_NOENT;
+	}
+	rec_path(h, idx, path);
+	f = fopen(path, "rb");
+	if (f == NULL) {
+		return PM_ERR_STORE;
+	}
+	ok = fseek(f, (long)off, SEEK_SET) == 0 && fread(buf, 1, n, f) == n;
+	fclose(f);
+	return ok ? PM_OK : PM_ERR_STORE;
+}
+
 long pm_plat_fail_after = -1;
 unsigned long pm_posix_store_cap;
 
