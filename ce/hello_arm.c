@@ -177,7 +177,32 @@ net_test(void)
 	log_add(clock_line);
 	set_net(0, "Network: link");
 	prog(0, 0, 0);
+#ifndef WIN32_PLATFORM_PSPC
+	/* H/PC 2000: a dial-up entry on the modem line on COM1 (Frond's --serial modem), then dial it. */
+	{
+		static char lines[512];
+		char *at, *end;
+
+		pm_ce_lines(lines, sizeof lines);
+		log_add(lines);
+		err = PM_ERR_CONNECT;
+		for (at = lines; at != NULL && *at; at = end != NULL ? end + 1 : NULL) {
+			end = strchr(at, ',');
+			if (end != NULL)
+				*end = 0;
+			if (strstr(at, "COM1") != NULL && strstr(at, "Serial") == NULL) {
+				err = pm_ce_ras_make("pMail Modem", "modem", at, "5551234");
+				sprintf(line, "Entry on %s: %d", at, err);
+				log_add(line);
+				break;
+			}
+		}
+		if (err == PM_OK)
+			err = pm_ce_net_open("pMail Modem", 90000UL);
+	}
+#else
 	err = pm_ce_net_open(NULL, 60000UL);
+#endif
 	if (err == PM_OK) {
 		set_net(0, "Network: seed");
 		prog(0, 0, 0);

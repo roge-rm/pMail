@@ -102,18 +102,18 @@ void
 wm_shell_msg(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
 	/* Each window keeps its own SIP state: the main window and compose. */
-	static HWND who[2];
-	static SHACTIVATEINFO two[2];
+	static HWND who[4];
+	static SHACTIVATEINFO two[4];
 	SHACTIVATEINFO *a = &sai;
 	int i;
 
 	if (w != app_main) {
-		for (i = 0; i < 2 && who[i] != w; i++) {
+		for (i = 0; i < 4 && who[i] != w; i++) {
 		}
-		if (i == 2) {
-			for (i = 0; i < 2 && who[i] != NULL && IsWindow(who[i]); i++) {
+		if (i == 4) {
+			for (i = 0; i < 4 && who[i] != NULL && IsWindow(who[i]); i++) {
 			}
-			if (i == 2) {
+			if (i == 4) {
 				i = 0;
 			}
 			who[i] = w;
@@ -273,6 +273,19 @@ wm_scroll_to(HWND d, HWND c)
 		scroll_by(d, scroll_pos + p.y - WM_S(4));
 	} else if (p.y + (cr.bottom - cr.top) > r.bottom) {
 		scroll_by(d, scroll_pos + p.y + (cr.bottom - cr.top) - r.bottom + WM_S(4));
+	}
+}
+
+void
+wm_scroll_sip(HWND d, UINT msg, WPARAM wp, LPARAM lp)
+{
+	if (msg == WM_SETTINGCHANGE) {
+		if (wp == SPI_SETSIPINFO) {
+			wm_shell_msg(d, msg, wp, lp);
+		}
+	} else if (msg == WM_SIZE && scroll_pick(d)) {
+		scroll_by(d, scroll_pos);
+		wm_scroll_to(d, GetFocus());
 	}
 }
 

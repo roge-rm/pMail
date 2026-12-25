@@ -448,8 +448,13 @@ $(CAB)/pMail.exe: $(CA_UI_OBJ) $(CA_BASE_OBJ)
 	$(CA_LINK) /stack:0x20000 /map:$(call win,$(CAB)/pMail.map) /out:$(call win,$@) \
 	  $(call win,$^) $(CA_SYSLIBS)
 
+# plat_ce with the tests' extras (the dial-up entry and the modem lines) for the hello.
+$(CAB)/plat_ce_test.obj: ce/plat_ce.c $(wildcard ce/*.h core/*.h)
+	@mkdir -p $(@D)
+	$(CA_CC) /W3 /D_CRTIMP= /I"$(CA_INC)" /Icore /Ice\\libc /DPM_CE /DPM_CE_ARM /DPM_CE_TEST /Fo$(call win,$@) $(call win,$<)
+
 # The 14a/14b self-test and network check, for the Frond runs: make WM=1 hello or HPC=1 hello.
-$(CAB)/hello.exe: $(CAB)/hello_arm.obj $(CAB)/plat_ce.obj $(CAB)/libc.obj $(CAB)/core.lib $(CAB)/mbedtls.lib
+$(CAB)/hello.exe: $(CAB)/hello_arm.obj $(CAB)/plat_ce_test.obj $(CAB)/libc.obj $(CAB)/core.lib $(CAB)/mbedtls.lib
 	$(CA_LINK) /stack:0x20000 /map:$(call win,$(CAB)/hello.map) /out:$(call win,$@) \
 	  $(call win,$^) "$(CA_LIB)\COREDLL.LIB" "$(CA_LIB)\CORELIBC.LIB"
 

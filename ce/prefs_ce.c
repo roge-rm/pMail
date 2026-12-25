@@ -322,6 +322,10 @@ prefs_proc(HWND d, UINT msg, WPARAM wp, LPARAM lp)
 #ifdef PM_CE_WM
 	case WM_VSCROLL:
 		return wm_scroll_msg(d, msg, wp);
+	case WM_SETTINGCHANGE:
+	case WM_SIZE:
+		wm_scroll_sip(d, msg, wp, lp);
+		return FALSE;
 #endif
 	case WM_COMMAND:
 		if (LOWORD(wp) == IDOK) {

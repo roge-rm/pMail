@@ -1,7 +1,7 @@
 /*
  * The log: \pMail\log.txt, started again at each launch and cut at
- * LOG_MAX bytes. With a pmail-log.txt beside the exe (a test's card) it
- * goes there instead. A line at a time, opened and closed each time, so
+ * LOG_MAX bytes. With a pmail-log.txt beside the exe (a test's card), or on
+ * Pocket PC in \Storage Card\2577, it goes there instead. A line at a time, opened and closed each time, so
  * nothing is lost if pMail stops. While the lock is on, addresses are
  * left out here and subjects where they're logged.
  */
@@ -27,6 +27,12 @@ applog_open(void)
 	for (i = wcslen(path); i > 0 && path[i] != L'\\'; i--) {
 	}
 	wcscpy(path + i, L"\\pmail-log.txt");
+#ifdef PM_CE_WM
+	/* The shell runs a card's autorun.exe from a copy in \Windows: the test card's 2577 folder. */
+	if (GetFileAttributesW(path) == 0xffffffffUL) {
+		wcscpy(path, L"\\Storage Card\\2577\\pmail-log.txt");
+	}
+#endif
 	if (GetFileAttributesW(path) == 0xffffffffUL) {
 		CreateDirectoryW(L"\\pMail", NULL);
 		wcscpy(path, L"\\pMail\\log.txt");

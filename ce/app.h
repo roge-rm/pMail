@@ -328,6 +328,8 @@ void wm_flow(HWND d);
  * wm_scroll_msg for WM_VSCROLL, nonzero when it was handled. */
 void wm_scroll_set(HWND d, int h);
 int wm_scroll_msg(HWND d, UINT msg, WPARAM wp);
+/* A scrolled dialog's WM_SETTINGCHANGE and WM_SIZE: fits d above the SIP and keeps the focus in view. */
+void wm_scroll_sip(HWND d, UINT msg, WPARAM wp, LPARAM lp);
 /* Scrolls d so its control c shows. */
 void wm_scroll_to(HWND d, HWND c);
 /* b scaled whole times to the screen's DPI (b itself at 96 dpi); b is deleted when a copy is made. */

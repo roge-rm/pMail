@@ -74,7 +74,40 @@ keys_init(HWND d)
 
 	SetWindowTextW(d, L"Keys");
 #ifdef PM_CE_WM
-	wm_dialog(d, NULL);
+	/* Too narrow for two columns: "Key: what it does" per line in a read-only edit that wraps and scrolls. */
+	{
+		static WCHAR text[2200];
+		int n = 0, k;
+
+		wm_dialog(d, NULL);
+		GetClientRect(d, &cr);
+		for (i = 0; i < (int)(sizeof keys / sizeof keys[0]); i += 2) {
+			if (keys[i] == NULL) {
+				k = 2;
+				if (n + k < (int)(sizeof text / sizeof text[0])) {
+					memcpy(text + n, L"\r\n", k * sizeof(WCHAR));
+					n += k;
+				}
+				continue;
+			}
+			k = wcslen(keys[i]) + 2 + wcslen(keys[i + 1]) + 2;
+			if (n + k >= (int)(sizeof text / sizeof text[0])) {
+				break;
+			}
+			n += wsprintfW(text + n, L"%s: %s\r\n", keys[i], keys[i + 1]);
+		}
+		text[n] = 0;
+		l = CreateWindowExW(0, L"EDIT", text, WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | ES_MULTILINE
+			| ES_READONLY | ES_AUTOVSCROLL, WM_S(4), WM_S(4), cr.right - WM_S(8), cr.bottom - WM_S(8), d,
+			(HMENU)IDC_KEYS, app_inst, NULL);
+		SendMessageW(l, WM_SETFONT, (WPARAM)app_ui, 0);
+		SendMessageW(l, EM_SETSEL, 0, 0);
+		SetFocus(l);
+		(void)col;
+		(void)it;
+		(void)row;
+		return;
+	}
 #else
 	centre(d, 440, 200);
 #endif
@@ -87,11 +120,7 @@ keys_init(HWND d)
 	memset(&col, 0, sizeof col);
 	col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT | LVCF_SUBITEM;
 	col.fmt = LVCFMT_LEFT;
-#ifdef PM_CE_WM
-	col.cx = cr.right * 2 / 5;
-#else
 	col.cx = 130;
-#endif
 	col.pszText = L"Key";
 	SendMessageW(l, LVM_INSERTCOLUMNW, 0, (LPARAM)&col);
 	col.cx = cr.right - 4 - col.cx - GetSystemMetrics(SM_CXVSCROLL) - 4;
@@ -195,6 +224,15 @@ help_proc(HWND d, UINT msg, WPARAM wp, LPARAM lp)
 			keys_init(d);
 		}
 		return FALSE;
+#ifdef PM_CE_WM
+	case WM_CTLCOLORSTATIC:
+		/* The read-only keys text on white. */
+		if ((HWND)lp == GetDlgItem(d, IDC_KEYS)) {
+			SetBkColor((HDC)wp, GetSysColor(COLOR_WINDOW));
+			return (BOOL)GetSysColorBrush(COLOR_WINDOW);
+		}
+		break;
+#endif
 	case WM_KEYDOWN:
 	case WM_CHAR:
 		EndDialog(d, IDOK);
