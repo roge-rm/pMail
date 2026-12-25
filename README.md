@@ -1,12 +1,12 @@
 # pMail
 
-pMail is a mail client for Palm OS, made first for the AlphaSmart Dana and its 560 x 160 screen and full keyboard. There's also a build for Palm OS 5 devices like the T|X, and one for Windows CE 2.0 handhelds like the HP 360LX. It works with Gmail or any other IMAP and SMTP server.
+pMail is a mail client for Palm OS, made first for the AlphaSmart Dana and its 560 x 160 screen and full keyboard. There are also builds for other 68k Palms on OS 3.5 and later, Palm OS 5 devices like the T|X, Windows CE 2.0 handhelds like the HP 360LX, Pocket PCs and H/PC 2000 handhelds like the Jornada 720. It works with Gmail or any other IMAP and SMTP server.
 
 <img src="screenshots/dana-list.png" alt="Inbox on the Dana" width="560">
 
 Read, write, reply and forward, archive, delete and label, across your folders and more than one account. What you've read stays on the device, so you can read it again offline.
 
-Version 0.9.7 is a beta. It's been tested in the Frond emulator against fake mail servers and tried on a real Dana with Gmail through Pollen, but not much yet. The Palm OS 5 build has only been tried in Frond's T|X. The Windows CE build has been tried on a real 360LX through Pollen over IR.
+Version 0.10.0 is a beta. It's been tested in the Frond emulator against fake mail servers and tried on a real Dana with Gmail through Pollen, but not much yet. The Windows CE 2.0 build has been tried on a real 360LX through Pollen over IR. The Palm OS 5, 160 x 160, Pocket PC and H/PC 2000 builds have only been tried in Frond.
 
 [Quick start](#quick-start) · [Devices](#supported-devices) · [Get online](#get-online) · [Install pMail](#install-pmail) · [Read and write mail](#read-and-write-mail) · [Accounts and Preferences](#accounts-and-preferences) · [Screenshots](#screenshots) · [Build from source](#build-from-source)
 
@@ -20,9 +20,12 @@ Version 0.9.7 is a beta. It's been tested in the Frond emulator against fake mai
 
 | Device | File | Notes |
 | --- | --- | --- |
-| AlphaSmart Dana | `pMail-X.Y.Z-68k.prc` | Other 68k Palms aren't supported yet. |
+| AlphaSmart Dana | `pMail-X.Y.Z-68k.prc` | |
+| Other 68k Palms on OS 3.5 or later, like the m505, IIIc or a Clié | `pMail-X.Y.Z-68k-lowres.prc` | Needs 4 MB or more. Colour screens and Clié hi-res work. |
 | Palm OS 5 with a 320 x 320 or 320 x 480 screen, like the T\|X | `pMail-X.Y.Z-os5-arm.prc` | |
 | HP 360LX, or another SH3 handheld with Windows CE 2.0 | `pMail-X.Y.Z-ce-sh3.cab` | |
+| Pocket PC 2003, Windows Mobile 5 or 6 on ARM | `pMail-X.Y.Z-wm-arm.cab` | VGA and landscape work. |
+| H/PC 2000 on ARM, like the Jornada 720 | `pMail-X.Y.Z-hpc2000-arm.cab` | |
 
 You also need:
 
@@ -31,7 +34,7 @@ You also need:
 
 ## Get online
 
-The Dana is too slow for TLS, so it goes through Pollen, an IR to Wi-Fi bridge. The Dana dials Pollen over IR as a modem and Pollen makes the TLS connection.
+The Dana and other 68k Palms are too slow for TLS, so they go through Pollen, an IR to Wi-Fi bridge. The Palm dials Pollen over IR as a modem and Pollen makes the TLS connection.
 
 1. Turn on TLS offload in Pollen's settings.
 2. Pair the Palm with Pollen (**Settings** > **Pair a device**). Without a pairing the IR leg isn't encrypted, so your password passes through Pollen in the clear.
@@ -43,19 +46,19 @@ On Palm OS 5, pMail can also do the TLS itself (**TLS: On the device**) over the
 
 ### Palm OS
 
-Install `pMail-X.Y.Z-68k.prc` on the Dana or `pMail-X.Y.Z-os5-arm.prc` on Palm OS 5, with HotSync or by beaming it. Installing one replaces the other.
+Install `pMail-X.Y.Z-68k.prc` on the Dana, `pMail-X.Y.Z-68k-lowres.prc` on other 68k Palms or `pMail-X.Y.Z-os5-arm.prc` on Palm OS 5, with HotSync or by beaming it. Installing one replaces another.
 
 The first time you open pMail it walks you through adding an account, then tries to log in.
 
 ### Windows CE
 
-The CAB only installs on CE 2.0. Copy it to a CompactFlash card or over ActiveSync or H/PC Explorer, and tap it. It installs in `\Program Files\pMail`, and **Remove Programs** takes it off. Your mail in `\pMail` stays.
+Use `pMail-X.Y.Z-ce-sh3.cab` on CE 2.0, `pMail-X.Y.Z-wm-arm.cab` on a Pocket PC and `pMail-X.Y.Z-hpc2000-arm.cab` on an H/PC 2000. Copy it to a CompactFlash card or over ActiveSync or H/PC Explorer, and tap it. It installs in `\Program Files\pMail`, and **Remove Programs** takes it off. Your mail in `\pMail` stays.
 
-Make a dial-up entry in **Remote Networking**, or a **Direct Connection on Infrared Port** for Pollen, and pick it in the account's **Dial**. TLS goes through Pollen or is done on the device, as on Palm OS 5. With TLS on the device, a server with only an ECDSA certificate won't connect yet (Gmail is fine).
+On CE 2.0 and H/PC 2000, make a dial-up entry in **Remote Networking**, or a **Direct Connection on Infrared Port** for Pollen, and pick it in the account's **Dial**. A Pocket PC uses its own connections, like Wi-Fi. TLS goes through Pollen or is done on the device, as on Palm OS 5. With TLS on the device, a server with only an ECDSA certificate won't connect yet (Gmail is fine).
 
 ## Read and write mail
 
-The keys follow Gmail's, and **?** shows them all. Windows CE works as on the Palm, with the same keys. The main ones:
+The keys follow Gmail's, and **?** shows them all. Windows CE and Pocket PC work as on the Palm, with the same keys. The main ones:
 
 | Keys | What it does |
 | --- | --- |
@@ -116,7 +119,9 @@ The Dana has no lock, so set a passphrase. It locks pMail and keeps passwords, p
 
 - `make` builds build/pMail.prc for the Dana.
 - `make OS5=1` builds build/os5/pMail-os5.prc, with core/ and Mbed TLS in ARM through PceNativeCall.
+- `make LOWRES=1` builds build/lowres/pMail-lowres.prc for 68k Palms on OS 3.5 and later.
 - `make CE=1` builds build/ce/pMail.exe with the Windows CE Toolkit under Wine. `make CE=1 cab` makes build/ce/pMail.cab.
+- `make WM=1` and `make HPC=1` build the Pocket PC and H/PC 2000 apps in build/wm and build/hpc, and `cab` makes their CABs.
 - `make host` builds `tlsprobe` and `imapcat` in build/host for testing TLS and IMAP from Linux.
 - `make host-test` runs the offline tests of core/.
 

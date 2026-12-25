@@ -141,14 +141,13 @@ PilotMain(UInt16 cmd, void *params, UInt16 flags)
 	stack_paint();
 	pm_palm_status = NULL;
 	applog_test = pm_palm_debug_load();
-#ifdef PM_CRYPTO_CHECK
-	applog_open();
-	cryptocheck_run();
-#endif
 
 	prefs_load();
 	/* With Keep a log off this deletes any log left from before. */
 	applog_open();
+#ifdef PM_CRYPTO_CHECK
+	cryptocheck_run();
+#endif
 	lay_init();
 
 	/* The OS 5 build runs only where its ARM blob can. */
